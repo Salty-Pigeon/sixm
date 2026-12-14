@@ -17,10 +17,18 @@ use larp_net::update::{Checked, FROM, Failure, Validator, check};
 #[path = "update_policy.rs"]
 mod policy;
 
-/// This build. Raised for every release: only a higher one replaces it.
+/// The upstream SixM build this fork is based on. It is sent to servers on
+/// joining (for their oldest-build check), so it stays upstream's number:
+/// kept equal to `larp_net::BUILD`.
 pub const BUILD: u32 = 188;
+/// This fork's releases on that base: raised for every fork release, and set
+/// back to 1 when `BUILD` moves to a newer upstream base.
+pub const FORK_RELEASE: u32 = 1;
+/// What self-updates compare, and what a release's `update.json` holds as
+/// its `build`: only a higher one replaces this.
+pub const RELEASE: u32 = BUILD * 100 + FORK_RELEASE;
 /// The release key's public half.
-const KEY: &str = "4ff860b1fac61cad8bddc5d74929ec740df2a81506e20d71ad8309efe26e0377";
+const KEY: &str = "68cedb2e4e3e7bea4e1b7e61ba2d13d7d50d207f1d19bd55116c379d59ff6163";
 
 type Found = Result<Checked, Failure>;
 struct State {
@@ -137,7 +145,7 @@ fn ask(s: &mut State, manual: bool) -> String {
         return "a check is already running".into();
     }
     let from = from();
-    let have = s.waiting.as_ref().map_or(BUILD, |(b, _)| BUILD.max(*b));
+    let have = s.waiting.as_ref().map_or(RELEASE, |(b, _)| RELEASE.max(*b));
     let prior = s.validator.clone();
     match std::thread::Builder::new()
         .name("sixm-update".into())
@@ -297,7 +305,7 @@ pub fn tick(m: &Mod, playing: bool) {
                 s.validator = got.validator;
                 let mut new = false;
                 if let Some((b, dll)) = got.asset
-                    && b > BUILD
+                    && b > RELEASE
                     && s.waiting.as_ref().is_none_or(|(had, _)| b > *had)
                 {
                     s.waiting = Some((b, dll));
@@ -306,7 +314,7 @@ pub fn tick(m: &Mod, playing: bool) {
                 }
                 (
                     s.waiting.as_ref().map_or_else(
-                        || format!("no newer build advertised (running {BUILD})"),
+                        || format!("no newer build advertised (running {RELEASE})"),
                         |(b, _)| format!("build {b} ready; F9: update now to load it"),
                     ),
                     new || manual,
@@ -430,7 +438,7 @@ fn manual(m: &Mod, apply: bool) -> String {
     if !disabled && apply && s.waiting.is_some() && s.check.is_none() {
         drop(s);
         install_waiting(m);
-        return format!("sixm build {BUILD}: {}", state().said);
+        return format!("sixm build {RELEASE}: {}", state().said);
     }
     match policy::manual(disabled, s.check.is_some(), s.finished.map(|t| t.elapsed()), s.failures, s.server_wait) {
         policy::Manual::Disabled => {
@@ -562,7 +570,7 @@ pub fn command(m: &Mod, arg: Option<&str>) -> String {
                 (Some((build, _)), Some(error)) => error.notice(*build),
                 _ => s.said.clone(),
             };
-            format!("sixm build {BUILD}: {status}")
+            format!("sixm build {RELEASE}: {status}")
         }
     }
 }

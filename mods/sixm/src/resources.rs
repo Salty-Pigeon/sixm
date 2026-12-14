@@ -593,6 +593,8 @@ fn say(m: &Mod, text: &str, tone: Tone) {
 pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
     with_rt(|rt| {
         rt.finish_change(|rt, name| rt.stop(m, name));
+        let typing = rt.shared.borrow().typist().is_some() || crate::console::is_open() || crate::menu::is_open();
+        crate::gamemode::tick(m, typing);
         {
             let mut s = rt.shared.borrow_mut();
             s.me = view.as_ref().and_then(|v| v.id).map(|id| (id, crate::net::name(m)));
@@ -1024,6 +1026,7 @@ impl Runtime {
             self.player_blips.retire(m);
         }
         if name == "car-tools" { s.car_tool = None; s.repair = None; }
+        crate::gamemode::release(m, name);
         s.release_input(name);
         let ks: Vec<u32> = s.panels.keys().copied().collect();
         for k in ks {
@@ -1616,6 +1619,46 @@ impl Runtime {
             Ok(())
         })?;
         vm.function("teleport", "busy", move |_, ()| Ok(crate::tp::pending()))?;
+        // This fork's gamemode functions (`crate::gamemode`): the local player.
+        let mm = m.clone();
+        vm.function("ped", "health", move |_, ()| Ok(crate::gamemode::health(&mm)))?;
+        let mm = m.clone();
+        vm.function("ped", "max_health", move |_, ()| Ok(crate::gamemode::max_health(&mm)))?;
+        let mm = m.clone();
+        vm.function("ped", "set_health", move |_, value: f64| {
+            if !value.is_finite() {
+                return Err(mlua::Error::runtime("not a number"));
+            }
+            crate::gamemode::set_health(&mm, value.clamp(0.0, 100_000.0) as i32).map_err(mlua::Error::runtime)
+        })?;
+        let mm = m.clone();
+        vm.function("ped", "kill", move |_, ()| crate::gamemode::kill(&mm).map_err(mlua::Error::runtime))?;
+        let (mm, owner) = (m.clone(), name.clone());
+        vm.function("ped", "freeze", move |_, on: bool| {
+            crate::gamemode::set_frozen(&mm, &owner, on).map_err(mlua::Error::runtime)
+        })?;
+        let (mm, owner) = (m.clone(), name.clone());
+        vm.function("ped", "invincible", move |_, on: bool| {
+            crate::gamemode::set_invincible(&mm, &owner, on).map_err(mlua::Error::runtime)
+        })?;
+        let (mm, owner) = (m.clone(), name.clone());
+        vm.function("ped", "noclip", move |_, on: bool| {
+            crate::gamemode::set_noclip(&mm, &owner, on).map_err(mlua::Error::runtime)
+        })?;
+        let mm = m.clone();
+        vm.function("ped", "vehicle", move |_, ()| {
+            Ok(match crate::gamemode::vehicle(&mm) {
+                None => Value::Nil,
+                Some(None) => Value::Boolean(false),
+                Some(Some(id)) => Value::Integer(id.into()),
+            })
+        })?;
+        let mm = m.clone();
+        vm.function("ped", "leave_vehicle", move |_, ()| {
+            crate::gamemode::leave_vehicle(&mm).map_err(mlua::Error::runtime)
+        })?;
+        vm.set("FORK", crate::gamemode::FORK)?;
+        vm.set("FORK_BUILD", crate::update::RELEASE)?;
         if b.name == "car-tools" {
             let shared = self.shared.clone();
             vm.function("", "car_tool", move |_, action: String| {

@@ -12,8 +12,11 @@ use ureq::ResponseExt;
 
 use crate::identity::verify;
 
+/// The GitHub repository whose releases carry the signed updates. A fork
+/// changes this, `FROM` and the release key (in the launcher and the mod).
+pub const REPO: &str = "Salty-Pigeon/sixm";
 /// Where the latest release's files are.
-pub const FROM: &str = "https://github.com/traidy2222/sixm/releases/latest/download";
+pub const FROM: &str = "https://github.com/Salty-Pigeon/sixm/releases/latest/download";
 /// The largest files read.
 const MOST_DLL: u64 = 64 << 20;
 const MOST_TEXT: u64 = 4096;
@@ -96,8 +99,8 @@ fn tagged_release(uri: &ureq::http::Uri) -> Option<String> {
     if uri.scheme_str() != Some("https") || uri.authority()?.as_str() != "github.com" || uri.query().is_some() {
         return None;
     }
-    let root = "/traidy2222/sixm/releases/download/";
-    let tag = uri.path().strip_prefix(root)?.strip_suffix("/update.json")?;
+    let root = format!("/{REPO}/releases/download/");
+    let tag = uri.path().strip_prefix(root.as_str())?.strip_suffix("/update.json")?;
     if tag.is_empty() || tag.len() > 80 || matches!(tag, "." | "..")
         || !tag.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)) {
         return None;
@@ -268,18 +271,27 @@ mod tests {
     }
 
     #[test]
+    fn from_is_the_repo_latest_release() {
+        assert_eq!(FROM, format!("https://github.com/{REPO}/releases/latest/download"));
+    }
+
+    #[test]
     fn canonical_redirect_can_pin_a_release_but_not_another_origin() {
-        let good="https://github.com/traidy2222/sixm/releases/download/p11.109/update.json".parse().unwrap();
-        assert_eq!(tagged_release(&good).as_deref(),Some("https://github.com/traidy2222/sixm/releases/download/p11.109"));
+        let good = format!("https://github.com/{REPO}/releases/download/p11.109/update.json");
+        assert_eq!(
+            tagged_release(&good.parse().unwrap()),
+            Some(format!("https://github.com/{REPO}/releases/download/p11.109"))
+        );
         for invalid in [
-            "http://github.com/traidy2222/sixm/releases/download/v5/update.json",
-            "https://github.com.example/traidy2222/sixm/releases/download/v5/update.json",
-            "https://github.com/other/sixm/releases/download/v5/update.json",
-            "https://github.com/traidy2222/sixm/releases/download/../update.json",
-            "https://github.com/traidy2222/sixm/releases/download/v5/sub/update.json",
-            "https://github.com/traidy2222/sixm/releases/download/v5/update.json?q=1"
+            format!("http://github.com/{REPO}/releases/download/v5/update.json"),
+            format!("https://github.com.example/{REPO}/releases/download/v5/update.json"),
+            "https://github.com/other/sixm/releases/download/v5/update.json".to_owned(),
+            "https://github.com/traidy2222/sixm/releases/download/v5/update.json".to_owned(),
+            format!("https://github.com/{REPO}/releases/download/../update.json"),
+            format!("https://github.com/{REPO}/releases/download/v5/sub/update.json"),
+            format!("https://github.com/{REPO}/releases/download/v5/update.json?q=1"),
         ] {
-            assert_eq!(tagged_release(&invalid.parse().unwrap()),None);
+            assert_eq!(tagged_release(&invalid.parse().unwrap()), None, "{invalid}");
         }
     }
 

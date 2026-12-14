@@ -1,0 +1,329 @@
+//! What this fork adds for gamemodes, on the client: a resource can read and
+//! set the local player's health, kill them, make them invincible or freeze
+//! them, let them fly through walls (noclip), and see or leave the vehicle
+//! they are in. A server's resource asks
+//! for these with `net.emit`; the client script that receives it calls them.
+//!
+//! Everything here acts on the local player only, as `teleport.to` does:
+//! what others see follows through SixM's own sync (a death is a death).
+//!
+//! Freezing and invincibility are holds, kept per resource: the player is
+//! frozen while any resource holds it, and a resource's holds end when it
+//! stops (or the server changes). They are put on again if the ped changes
+//! (a respawn, a skin), and freezing waits while a teleport runs.
+
+use std::collections::BTreeSet;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use larp_mod_api::{Args, Guid, Mod, Vector3, game, natives as n};
+
+use crate::world;
+
+/// The fork's name, for a server's scripts to tell our client from another
+/// SixM's (`FORK` in every client VM).
+pub const FORK: &str = "gameroo";
+
+/// How often holds are put on again.
+const REAPPLY: Duration = Duration::from_millis(250);
+
+/// Noclip speed, in metres a second; Shift goes `FAST` times quicker.
+const FLY_SPEED: f32 = 12.0;
+const FAST: f32 = 4.0;
+
+// Virtual keys for noclip.
+const VK_W: u32 = 0x57;
+const VK_A: u32 = 0x41;
+const VK_S: u32 = 0x53;
+const VK_D: u32 = 0x44;
+const VK_Q: u32 = 0x51;
+const VK_E: u32 = 0x45;
+const VK_SPACE: u32 = 0x20;
+const VK_SHIFT: u32 = 0x10;
+const VK_CONTROL: u32 = 0x11;
+
+struct Holds {
+    frozen: BTreeSet<String>,
+    invincible: BTreeSet<String>,
+    noclip: BTreeSet<String>,
+    /// The ped they were last put on, and when.
+    ped: Option<Guid>,
+    at: Option<Instant>,
+    /// When noclip last moved the player.
+    flown: Option<Instant>,
+}
+
+static HOLDS: Mutex<Holds> = Mutex::new(Holds {
+    frozen: BTreeSet::new(),
+    invincible: BTreeSet::new(),
+    noclip: BTreeSet::new(),
+    ped: None,
+    at: None,
+    flown: None,
+});
+
+fn holds() -> std::sync::MutexGuard<'static, Holds> {
+    HOLDS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn me(m: &Mod) -> Result<Guid, String> {
+    game::player_ped(m).ok_or_else(|| "no player ped".to_owned())
+}
+
+fn freeze(m: &Mod, ped: Guid, on: bool) {
+    // A teleport freezes and lets go of the ped itself: not under it.
+    if !crate::tp::pending() {
+        m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(ped).bool(on));
+    }
+}
+
+fn invincible(m: &Mod, ped: Guid, on: bool) {
+    m.call(n::SET_ENTITY_INVINCIBLE, &Args::new().guid(ped).bool(on));
+}
+
+/// `ped.health()`: the local player's health, nil without a ped.
+pub fn health(m: &Mod) -> Option<i32> {
+    game::player_ped(m).and_then(|ped| world::health(m, ped))
+}
+
+/// `ped.max_health()`.
+pub fn max_health(m: &Mod) -> Option<i32> {
+    game::player_ped(m).and_then(|ped| world::max_health(m, ped))
+}
+
+/// `ped.set_health(n)`: from 0 (dead) to the ped's most.
+pub fn set_health(m: &Mod, value: i32) -> Result<(), String> {
+    let ped = me(m)?;
+    let most = world::max_health(m, ped).filter(|h| *h > 0).unwrap_or(i32::MAX);
+    world::set_health(m, ped, value.clamp(0, most)).ok_or_else(|| "the game refused".to_owned())
+}
+
+/// `ped.kill()`: as a death from any other cause; SixM tells the server and
+/// brings the player back as after any death. Invincibility is let go first.
+pub fn kill(m: &Mod) -> Result<(), String> {
+    let ped = me(m)?;
+    if !holds().invincible.is_empty() {
+        invincible(m, ped, false);
+    }
+    world::set_health(m, ped, 0).ok_or_else(|| "the game refused".to_owned())
+}
+
+/// Takes or gives back `owner`'s holds; the ped changes only when the first
+/// hold starts or the last one ends.
+fn hold(m: &Mod, owner: &str, frozen: Option<bool>, inv: Option<bool>) -> Result<(), String> {
+    let ped = me(m)?;
+    let mut h = holds();
+    if let Some(on) = frozen {
+        let was = !h.frozen.is_empty();
+        if on { h.frozen.insert(owner.to_owned()); } else { h.frozen.remove(owner); }
+        if was != !h.frozen.is_empty() { freeze(m, ped, !was); }
+    }
+    if let Some(on) = inv {
+        let was = !h.invincible.is_empty();
+        if on { h.invincible.insert(owner.to_owned()); } else { h.invincible.remove(owner); }
+        if was != !h.invincible.is_empty() { invincible(m, ped, !was); }
+    }
+    Ok(())
+}
+
+/// `ped.freeze(on)`.
+pub fn set_frozen(m: &Mod, owner: &str, on: bool) -> Result<(), String> {
+    hold(m, owner, Some(on), None)
+}
+
+/// `ped.invincible(on)`.
+pub fn set_invincible(m: &Mod, owner: &str, on: bool) -> Result<(), String> {
+    hold(m, owner, None, Some(on))
+}
+
+/// `ped.noclip(on)`: flies the player through walls with the camera. W A S D
+/// move, Space or E go up, Ctrl or Q go down, Shift goes faster. The player
+/// cannot be hurt while flying. A hold, kept per resource like freezing.
+pub fn set_noclip(m: &Mod, owner: &str, on: bool) -> Result<(), String> {
+    let ped = me(m)?;
+    let landed = {
+        let mut h = holds();
+        let was = !h.noclip.is_empty();
+        if on { h.noclip.insert(owner.to_owned()); } else { h.noclip.remove(owner); }
+        h.flown = None;
+        was && h.noclip.is_empty()
+    };
+    if landed {
+        land(m, ped);
+    }
+    Ok(())
+}
+
+/// Ends noclip: collision back, and the freeze and invincibility it put on
+/// let go unless a resource holds them.
+fn land(m: &Mod, ped: Guid) {
+    m.call(n::SET_ENTITY_COLLISION, &Args::new().guid(ped).bool(true).bool(true));
+    let (frozen, inv) = {
+        let h = holds();
+        (!h.frozen.is_empty(), !h.invincible.is_empty())
+    };
+    if !frozen { freeze(m, ped, false); }
+    if !inv { invincible(m, ped, false); }
+}
+
+/// The way to fly, for camera `pitch` and `heading` (radians, heading 0 is
+/// north and turns to the west) and the keys: `forward`, `right` and `up`,
+/// each -1, 0 or 1. Not normalized.
+fn fly_direction(pitch: f32, heading: f32, forward: f32, right: f32, up: f32) -> [f32; 3] {
+    let (sh, ch) = heading.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    let ahead = [-sh * cp, ch * cp, sp];
+    let side = [ch, sh, 0.0];
+    [
+        ahead[0] * forward + side[0] * right,
+        ahead[1] * forward + side[1] * right,
+        ahead[2] * forward + up,
+    ]
+}
+
+fn axis(m: &Mod, plus: &[u32], minus: &[u32]) -> f32 {
+    let down = |keys: &[u32]| keys.iter().any(|k| m.key_down(*k));
+    f32::from(u8::from(down(plus))) - f32::from(u8::from(down(minus)))
+}
+
+/// One step of noclip: every tick, so the flight is smooth.
+fn fly(m: &Mod, ped: Guid, typing: bool) {
+    if crate::tp::pending() || world::vehicle_of(m, ped).is_some() {
+        return;
+    }
+    let now = Instant::now();
+    let dt = {
+        let mut h = holds();
+        let dt = h.flown.map_or(0.0, |at| now.duration_since(at).as_secs_f32().min(0.1));
+        h.flown = Some(now);
+        dt
+    };
+    m.call(n::SET_ENTITY_COLLISION, &Args::new().guid(ped).bool(false).bool(false));
+    m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(ped).bool(true));
+    invincible(m, ped, true);
+    let Some(rot) = m.call(n::GET_FINAL_RENDERED_CAM_ROT, &Args::new().int(2)).map(|r| r.vector()) else { return };
+    let Some(at) = game::coords(m, ped) else { return };
+    let keys = !typing && crate::controller::foreground();
+    let (fwd, right, up) = if keys {
+        (axis(m, &[VK_W], &[VK_S]), axis(m, &[VK_D], &[VK_A]), axis(m, &[VK_SPACE, VK_E], &[VK_CONTROL, VK_Q]))
+    } else {
+        (0.0, 0.0, 0.0)
+    };
+    let fast = if keys && m.key_down(VK_SHIFT) { FAST } else { 1.0 };
+    let d = fly_direction(rot.x, rot.z, fwd, right, up);
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let step = if len > 0.0 { FLY_SPEED * fast * dt / len } else { 0.0 };
+    let to = Vector3::new(at.x + d[0] * step, at.y + d[1] * step, at.z + d[2] * step);
+    // Face where the camera looks, so the player is seen flying that way.
+    world::set_coords_heading_no_offset(m, ped, to, rot.z.to_degrees());
+}
+
+/// A stopped resource's holds end.
+pub fn release(m: &Mod, owner: &str) {
+    let (unfreeze, vulnerable, landed) = {
+        let mut h = holds();
+        let f = h.frozen.remove(owner) && h.frozen.is_empty();
+        let i = h.invincible.remove(owner) && h.invincible.is_empty();
+        let l = h.noclip.remove(owner) && h.noclip.is_empty();
+        (f, i, l)
+    };
+    if let Some(ped) = game::player_ped(m) {
+        if landed { land(m, ped); }
+        if unfreeze { freeze(m, ped, false); }
+        if vulnerable { invincible(m, ped, false); }
+    }
+}
+
+/// Once a tick: flies a noclipping player, puts the holds on a new ped, and
+/// again now and then (the game or SixM may have let go of them). `typing`:
+/// a text box has the keys, so noclip does not move.
+pub fn tick(m: &Mod, typing: bool) {
+    let (frozen, inv, noclip) = {
+        let h = holds();
+        (!h.frozen.is_empty(), !h.invincible.is_empty(), !h.noclip.is_empty())
+    };
+    if noclip {
+        if let Some(ped) = game::player_ped(m) {
+            fly(m, ped, typing);
+        }
+    }
+    if !frozen && !inv {
+        return;
+    }
+    let Some(ped) = game::player_ped(m) else { return };
+    let now = Instant::now();
+    {
+        let mut h = holds();
+        let fresh = h.ped != Some(ped);
+        if !fresh && h.at.is_some_and(|at| now.duration_since(at) < REAPPLY) {
+            return;
+        }
+        h.ped = Some(ped);
+        h.at = Some(now);
+    }
+    if frozen { freeze(m, ped, true); }
+    if inv { invincible(m, ped, true); }
+}
+
+/// `ped.vehicle()`: the server's object id of the vehicle the player is in,
+/// `false` for one that is not a server object, nil on foot.
+pub fn vehicle(m: &Mod) -> Option<Option<u32>> {
+    let ped = game::player_ped(m)?;
+    let car = world::vehicle_of(m, ped)?;
+    Some(crate::objects::object_id_for_vehicle(car))
+}
+
+/// `ped.leave_vehicle()`: out at once, beside it. False when on foot.
+pub fn leave_vehicle(m: &Mod) -> Result<bool, String> {
+    let ped = me(m)?;
+    if crate::tp::pending() {
+        return Err("a teleport is under way".into());
+    }
+    if world::vehicle_of(m, ped).is_none() {
+        return Ok(false);
+    }
+    let at = game::coords(m, ped).ok_or("no position")?;
+    game::teleport(m, ped, Vector3::new(at.x + 2.5, at.y, at.z + 0.5)).ok_or("the game refused")?;
+    crate::ride::left_local_vehicle();
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn holds_are_per_resource() {
+        let mut h = Holds {
+            frozen: BTreeSet::new(),
+            invincible: BTreeSet::new(),
+            noclip: BTreeSet::new(),
+            ped: None,
+            at: None,
+            flown: None,
+        };
+        h.frozen.insert("a".into());
+        h.frozen.insert("b".into());
+        assert!(h.frozen.remove("a") && !h.frozen.is_empty(), "b still holds");
+        assert!(!h.frozen.remove("a"), "a has nothing left to release");
+        assert!(h.frozen.remove("b") && h.frozen.is_empty());
+    }
+
+    fn near(a: [f32; 3], b: [f32; 3]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5)
+    }
+
+    #[test]
+    fn noclip_flies_where_the_camera_looks() {
+        use std::f32::consts::FRAC_PI_2;
+        // Heading 0 looks north (+y); its right is east (+x).
+        assert!(near(fly_direction(0.0, 0.0, 1.0, 0.0, 0.0), [0.0, 1.0, 0.0]));
+        assert!(near(fly_direction(0.0, 0.0, 0.0, 1.0, 0.0), [1.0, 0.0, 0.0]));
+        // Heading turns west: a quarter turn looks west, its right is north.
+        assert!(near(fly_direction(0.0, FRAC_PI_2, 1.0, 0.0, 0.0), [-1.0, 0.0, 0.0]));
+        assert!(near(fly_direction(0.0, FRAC_PI_2, 0.0, 1.0, 0.0), [0.0, 1.0, 0.0]));
+        // Looking straight up, forward climbs; up and back cancel out.
+        assert!(near(fly_direction(FRAC_PI_2, 0.0, 1.0, 0.0, 0.0), [0.0, 0.0, 1.0]));
+        assert!(near(fly_direction(FRAC_PI_2, 0.0, -1.0, 0.0, 1.0), [0.0, 0.0, 0.0]));
+    }
+}

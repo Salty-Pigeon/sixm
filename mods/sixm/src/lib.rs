@@ -26,6 +26,7 @@ mod crash;
 mod crash_place;
 mod crash_receipt;
 mod fatal;
+mod gamemode;
 mod ending;
 mod recorder;
 mod crashfix;

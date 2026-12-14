@@ -1,5 +1,23 @@
-SIXM FOR WINDOWS | FIRST-TIME INSTALL
-====================================
+GAMEROO LAUNCHER (SIXM FORK) | FIRST-TIME INSTALL
+=================================================
+
+This is the GameRoo build of SixM: SixM with the extras the GameRoo game
+modes need. It installs beside any other SixM you have and never replaces
+it: its copy lives in %LOCALAPPDATA%\larp\mods-gameroo, and only games
+started from this launcher use it. Your other SixM launcher keeps working.
+
+Double-click sixm-launcher.exe to open the GameRoo window: pick your runner
+(VODKA is found by itself), type a server to join if you like, and press
+Play. launcher.bat with options is the command-line version
+(launcher.bat --help).
+
+VODKA: VODKA's own launcher keeps your graphics settings, saves and shader
+cache, so GameRoo doesn't start the game itself. Play installs GameRoo's
+SixM into its own folder, sets VODKA's "extra mods folder" to it (once,
+when you tick the box; VODKA's settings are backed up beside them as
+launcher-config.json.before-gameroo.bak), and opens VODKA's launcher:
+press Play there. VODKA's own mods folder is left alone. To stop using
+GameRoo in VODKA, clear the extra mods folder under Mods in VODKA.
 
 SixM is a mod, not the game. Before you start, make sure your compatible
 LARP runner can launch your own local game files. The SixM launcher includes
@@ -85,4 +103,6 @@ build (-Offline avoids downloads). Release builds require an embedded host;
 the packaging script verifies it. apps/sixm-launcher/host-source.json links
 the exact host source commit. No host binaries are stored in Git.
 
-Official releases: https://github.com/traidy2222/sixm/releases
+GameRoo releases: https://github.com/Salty-Pigeon/sixm/releases
+Upstream SixM: https://github.com/traidy2222/sixm (GPL-3.0; this fork's
+source is published at the GameRoo link above).

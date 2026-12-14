@@ -1,5 +1,24 @@
+// Double-clicked, it opens a window (`gui`); given options, it is the
+// command-line launcher, writing to the console it was started from.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 use larp_net::update::{FROM, Manifest, fetch, sha256_hex};
+
+/// Says something: on the console, and in the window's log while one is open.
+macro_rules! say {
+    ($($arg:tt)*) => { $crate::emit(format!($($arg)*)) };
+}
+mod gui;
 mod portable_host;
+mod vodka;
+
+/// Where `say!` also goes: the window's log, while a task runs from it.
+static SINK: std::sync::Mutex<Option<std::sync::mpsc::Sender<String>>> = std::sync::Mutex::new(None);
+fn emit(text: String) {
+    println!("{text}");
+    if let Some(tx) = SINK.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let _ = tx.send(text);
+    }
+}
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -12,7 +31,15 @@ use std::{
     process::{Command, ExitCode},
 };
 
-const RELEASE_KEY: &str = "4ff860b1fac61cad8bddc5d74929ec740df2a81506e20d71ad8309efe26e0377";
+/// The fork's release key (public half); must match `KEY` in mods/sixm/src/update.rs.
+const RELEASE_KEY: &str = "68cedb2e4e3e7bea4e1b7e61ba2d13d7d50d207f1d19bd55116c379d59ff6163";
+/// The launcher's name in what it says, and its settings folder in LOCALAPPDATA.
+const BRAND: &str = "GameRoo Launcher";
+const SETTINGS_FOLDER: &str = "GameRooLauncher";
+/// The mods folder, in `LOCALAPPDATA\larp`, apart from plain larp's `mods`,
+/// so this fork's `sixm.dll` sits beside no other SixM. The file keeps its
+/// name: the bundled host loads a client called `sixm.dll` and nothing else.
+const MODS_FOLDER: &str = "mods-gameroo";
 const JSON_LIMIT: u64 = 1024 * 1024;
 const DLL_LIMIT: u64 = 64 * 1024 * 1024;
 
@@ -26,6 +53,12 @@ struct Profile {
     cache: Option<PathBuf>,
     shader_replace: Option<PathBuf>,
     skip_pipeline_replay: Option<bool>,
+    /// A server (`ip[:port]` or invite code) to join once the game is up.
+    server: Option<String>,
+    /// False: keep `server` but don't join it (the window's tick box).
+    join_server: Option<bool>,
+    /// The player allowed pointing VODKA's extra mods folder at ours.
+    vodka_mods: Option<bool>,
 }
 fn path(p: Option<PathBuf>) -> Option<PathBuf> {
     p.filter(|p| p.is_absolute())
@@ -254,12 +287,10 @@ fn plan(p: Profile, a: &Americas, local: &Path, adjacent: &Path) -> Result<Plan,
             .map_or_else(|| local.to_owned(), |root| root.join("Local"))
     });
     let d = local.join("larp");
-    let mods = path(p.mods)
-        .or_else(|| env_path("LARP_MODS"))
-        .or_else(|| env_path("LARP_MODS_DIR"))
-        .or_else(|| opt_path("LARP_MODS"))
-        .or_else(|| opt_path("LARP_MODS_DIR"))
-        .unwrap_or_else(|| d.join("mods"));
+    // Our own folder, never another SixM's: `LARP_MODS` and the runner's
+    // options name the folder another launcher (or plain larp) uses, and our
+    // `sixm.dll` there would replace theirs. Only an explicit choice moves it.
+    let mods = path(p.mods).unwrap_or_else(|| d.join(MODS_FOLDER));
     let data = path(p.data)
         .or_else(|| env_path("LARP_DATA_DIR"))
         .or_else(|| opt_path("LARP_DATA_DIR"))
@@ -311,7 +342,35 @@ fn prepare_port_profile(selected: &Plan) -> Result<(), String> {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(format!("Cannot prepare the Neo menu binding: {e}")),
         }
-        println!("Neo: Home opens SixM for new profiles; existing key bindings are preserved.");
+        say!("Neo: Home opens SixM for new profiles; existing key bindings are preserved.");
+    }
+    Ok(())
+}
+/// What the mod accepts after `connect`: one word, no control characters.
+fn valid_server(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 255 && s.chars().all(|c| c.is_ascii_graphic())
+}
+/// Has the mod join `server` once the world is up: it rejoins the server in
+/// `last-server.txt` at start (joined online, see `net::rejoin`). A note for
+/// the same server is kept, since it may carry the server's pinned key.
+fn queue_join(data: &Path, server: &str) -> Result<(), String> {
+    if !valid_server(server) {
+        return Err(format!("Not a server address: {server:?}"));
+    }
+    fs::create_dir_all(data).map_err(|e| format!("{}: {e}", data.display()))?;
+    let last = data.join("last-server.txt");
+    let same = fs::read_to_string(&last)
+        .ok()
+        .is_some_and(|note| note.split_whitespace().next() == Some(server));
+    if !same {
+        atomic(&last, server.as_bytes()).map_err(|e| format!("Could not set the server to join: {e}"))?;
+    }
+    atomic(&data.join("last-server-mode.txt"), b"free")
+        .map_err(|e| format!("Could not set the server to join: {e}"))?;
+    if data.join("no-autojoin.txt").exists() {
+        say!("Joining at start is turned off in SixM (F9: mod sixm autojoin on); join {server} from the server list.");
+    } else {
+        say!("Will join {server} once the game is up.");
     }
     Ok(())
 }
@@ -359,11 +418,11 @@ fn update(mods: &Path, game_is_running: impl Fn() -> Result<bool, String>) -> Re
         .ok()
         .filter(|m| old_hash.as_ref() == Some(&m.sha256));
     let have = known.as_ref().map_or(0, |m| m.build);
-    println!("Checking the signed SixM release...");
+    say!("Checking the signed SixM release...");
     let offer = match fetch(FROM, RELEASE_KEY, have) {
         Ok(r) => r,
         Err(e) if have > 0 => {
-            println!("Update unavailable ({e}); keeping verified SixM build {have}.");
+            say!("Update unavailable ({e}); keeping verified SixM build {have}.");
             return Ok(());
         }
         Err(e) => {
@@ -376,7 +435,7 @@ fn update(mods: &Path, game_is_running: impl Fn() -> Result<bool, String>) -> Re
         if have == 0 {
             return Err("No verified installation found.".into());
         }
-        println!("SixM build {have} is up to date.");
+        say!("SixM build {have} is up to date.");
         return Ok(());
     };
     if !dll.starts_with(b"MZ") {
@@ -397,11 +456,16 @@ fn update(mods: &Path, game_is_running: impl Fn() -> Result<bool, String>) -> Re
     let s = serde_json::to_vec(&Manifest { build, sha256 }).map_err(|e| e.to_string())?;
     atomic(&state, &s)
         .map_err(|e| format!("SixM installed, but version record could not be written: {e}"))?;
-    println!("SixM build {build} verified and ready.");
+    say!("SixM build {build} verified and ready.");
     Ok(())
 }
-#[cfg(windows)]
+/// The game runs under any of these runners.
+const RUNNERS: &[&str] = &["larp.exe", "vodka.exe"];
 fn game_running() -> Result<bool, String> {
+    running(RUNNERS)
+}
+#[cfg(windows)]
+fn running(names: &[&str]) -> Result<bool, String> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
         System::Diagnostics::ToolHelp::*,
@@ -409,7 +473,7 @@ fn game_running() -> Result<bool, String> {
     unsafe {
         let s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if s == INVALID_HANDLE_VALUE {
-            return Err("Could not check for a running LARP process.".into());
+            return Err("Could not check for a running game process.".into());
         }
         let mut p = PROCESSENTRY32W {
             dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
@@ -427,7 +491,8 @@ fn game_running() -> Result<bool, String> {
                 .iter()
                 .position(|x| *x == 0)
                 .unwrap_or(p.szExeFile.len());
-            if String::from_utf16_lossy(&p.szExeFile[..n]).eq_ignore_ascii_case("larp.exe") {
+            let exe = String::from_utf16_lossy(&p.szExeFile[..n]);
+            if names.iter().any(|name| exe.eq_ignore_ascii_case(name)) {
                 running = true;
                 break;
             }
@@ -438,7 +503,7 @@ fn game_running() -> Result<bool, String> {
     }
 }
 #[cfg(not(windows))]
-fn game_running() -> Result<bool, String> {
+fn running(_: &[&str]) -> Result<bool, String> {
     Err("This launcher requires Windows.".into())
 }
 
@@ -459,95 +524,82 @@ fn open_mods_folder(_: &Path) -> Result<(), String> {
     Err("Opening the mods folder requires Windows.".into())
 }
 
-fn run() -> Result<(), String> {
-    let mut args = env::args_os().skip(1);
-    let mut check = false;
-    let mut install_only = false;
-    let mut setup = false;
-    let mut open_mods = false;
-    let mut mods_arg = None;
-    let mut profile_arg = None;
-    let mut americas_arg = None;
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--verify-host-package") => {
-                portable_host::verify()?;
-                println!("Bundled SixM host verified (API v4).");
-                return Ok(());
-            }
-            Some("--help" | "-h" | "/?") => {
-                println!(
-                    "launcher.bat [--check | --install-only | --setup | --open-mods] [--profile FILE] [--mods-dir FOLDER]"
-                );
-                return Ok(());
-            }
-            Some("--check") => check = true,
-            Some("--install-only") => install_only = true,
-            Some("--setup") => setup = true,
-            Some("--open-mods") => open_mods = true,
-            Some("--mods-dir") => {
-                let arg = args.next().ok_or("--mods-dir requires a folder")?;
-                let mut folder = env::current_dir().map_err(|e| e.to_string())?;
-                folder.push(arg);
-                mods_arg = Some(folder);
-            }
-            Some("--profile") => {
-                profile_arg = Some(PathBuf::from(
-                    args.next().ok_or("--profile requires a file")?,
-                ))
-            }
-            Some("--americas-dir") => {
-                americas_arg = Some(PathBuf::from(
-                    args.next().ok_or("--americas-dir requires a folder")?,
-                ))
-            }
-            _ => return Err(format!("Unknown option: {}", arg.to_string_lossy())),
-        }
-    }
-    if open_mods && (check || setup || install_only) {
-        return Err(
-            "--open-mods cannot be combined with --check, --setup or --install-only.".into(),
-        );
-    }
-    if check && setup {
-        return Err("--check and --setup cannot be combined.".into());
-    }
-    let local = env_path("LOCALAPPDATA").ok_or("Windows LOCALAPPDATA is unavailable.")?;
-    let default_profile = local.join("SixMLauncher/settings.json");
-    let mut p = match profile_arg.as_ref() {
-        Some(f) => json(f)?,
-        None if default_profile.exists() => json(&default_profile)?,
-        None => Profile::default(),
-    };
+/// What a launch is asked to do: from the command line or the window.
+#[derive(Clone, Default)]
+pub(crate) struct Opts {
+    pub check: bool,
+    pub install_only: bool,
+    pub open_mods: bool,
+    /// Ask for the runner and game on the console (`--setup`, or when they
+    /// can't be found and the console can answer).
+    pub setup: bool,
+    pub interactive: bool,
+    /// A server to join this time, over the saved one.
+    pub join: Option<String>,
+    /// May point VODKA's extra mods folder at ours (`--set-vodka-mods`).
+    pub set_vodka_mods: bool,
+    pub mods_override: Option<PathBuf>,
+    pub americas: Option<PathBuf>,
+}
+
+pub(crate) fn local_app_data() -> Result<PathBuf, String> {
+    env_path("LOCALAPPDATA").ok_or_else(|| "Windows LOCALAPPDATA is unavailable.".into())
+}
+pub(crate) fn settings_file(local: &Path) -> PathBuf {
+    local.join(SETTINGS_FOLDER).join("settings.json")
+}
+pub(crate) fn load_settings(file: &Path) -> Result<Profile, String> {
+    if file.exists() { json(file) } else { Ok(Profile::default()) }
+}
+
+/// The server to join: this launch's, else the saved one if joining is on.
+fn server_to_join(p: &Profile, o: &Opts) -> Option<String> {
+    o.join.clone().or_else(|| {
+        (p.join_server != Some(false))
+            .then(|| p.server.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+            .flatten()
+    })
+}
+
+/// Installs or updates SixM and starts the game (or, with VODKA, its launcher).
+pub(crate) fn launch(mut p: Profile, settings: &Path, o: &Opts) -> Result<(), String> {
+    let local = local_app_data()?;
+    let join = server_to_join(&p, o);
     let saved_mods = p.mods.clone();
-    if let Some(folder) = mods_arg {
+    if let Some(folder) = o.mods_override.clone() {
         p.mods = Some(folder);
     }
-    let a = Americas::load(americas_arg.unwrap_or_else(|| local.join("AmericasLauncher")));
+    if let Some(runner) = vodka::runner(&p, &local) {
+        return vodka::launch(&runner, &p, o, &local, join.as_deref());
+    }
+    let a = Americas::load(o.americas.clone().unwrap_or_else(|| local.join("AmericasLauncher")));
     let exe = env::current_exe().map_err(|e| e.to_string())?;
     let adjacent = exe.parent().ok_or("Missing launcher folder")?;
     let chosen = plan(p.clone(), &a, &local, adjacent);
-    let selected = if setup
-        || (chosen.is_err() && !check && profile_arg.is_none() && io::stdin().is_terminal())
-    {
+    let selected = if o.setup || (chosen.is_err() && !o.check && o.interactive) {
         if let Err(e) = chosen.as_ref() {
-            println!("{e}");
+            say!("{e}");
         }
-        println!("Paste the full paths. Only the SixM launcher preferences will be saved.");
-        p.larp = Some(parse_input("LARP runner (larp.exe)")?);
+        say!("Paste the full paths. Only the launcher's preferences will be saved.");
+        p.larp = Some(parse_input("Runner (larp.exe or vodka.exe)")?);
+        if let Some(runner) = vodka::runner(&p, &local) {
+            p.mods = saved_mods;
+            save_profile(&p, settings)?;
+            return vodka::launch(&runner, &p, o, &local, join.as_deref());
+        }
         p.game = Some(parse_input("Game executable")?);
         let selected = plan(p.clone(), &a, &local, adjacent)?;
         // A per-launch override must not replace the saved mods preference.
         p.mods = saved_mods;
-        save_profile(&p, &default_profile)?;
+        save_profile(&p, settings)?;
         selected
     } else {
         chosen?
     };
     if let Some((id, rev)) = &selected.runner {
-        println!("Americas runner: {id} ({rev})");
+        say!("Americas runner: {id} ({rev})");
     }
-    println!(
+    say!(
         "Runner: {}\nGame: {}\nMods: {}\nSave data: {}\nShader cache: {}",
         selected.larp.display(),
         selected.game.display(),
@@ -555,24 +607,25 @@ fn run() -> Result<(), String> {
         selected.data.display(),
         selected.cache.display()
     );
-    println!("Host: {}", portable_host::target(&selected.larp)?.display());
-    if open_mods {
+    say!("Host: {}", portable_host::target(&selected.larp)?.display());
+    if o.open_mods {
         return open_mods_folder(&selected.mods);
     }
-    if check {
+    if o.check {
         return Ok(());
     }
     if game_running()? {
-        return Err(
-            "Close LARP before installing or launching SixM. No files were changed.".into(),
-        );
+        return Err("Close the game before installing or launching SixM. No files were changed.".into());
     }
     portable_host::verify()?;
     update(&selected.mods, game_running)?;
     portable_host::install(&selected.larp, game_running)?;
     prepare_port_profile(&selected)?;
-    if install_only {
+    if o.install_only {
         return Ok(());
+    }
+    if let Some(server) = &join {
+        queue_join(&selected.local.join("larp/mods-data/sixm"), server)?;
     }
     let folder = selected.game.parent().ok_or("Missing game folder")?;
     let work = selected.larp.parent().ok_or("Missing runner folder")?;
@@ -599,7 +652,7 @@ fn run() -> Result<(), String> {
             .map_err(|e| format!("Could not open the game log: {e}"))?;
         writeln!(
             log,
-            "\n[SixM Launcher] Startup mod folder: {}",
+            "\n[{BRAND}] Startup mod folder: {}",
             selected.mods.display()
         )
         .map_err(|e| format!("Could not write the game log: {e}"))?;
@@ -629,19 +682,115 @@ fn run() -> Result<(), String> {
         .env("LARP_DATA_DIR", &selected.data)
         .env("LARP_CACHE_DIR", &selected.cache)
         .spawn()
-        .map_err(|e| format!("Could not launch LARP: {e}"))?;
-    println!(
+        .map_err(|e| format!("Could not launch the runner: {e}"))?;
+    say!(
         "Runner started with the bundled SixM host. Startup errors: {}",
         selected.local.join("larp/logs/sixm-host.log").display()
     );
     Ok(())
 }
+
+/// The command line.
+fn run() -> Result<(), String> {
+    let mut args = env::args_os().skip(1);
+    let mut o = Opts::default();
+    let mut profile_arg = None;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--verify-host-package") => {
+                portable_host::verify()?;
+                say!("Bundled SixM host verified (API v4).");
+                return Ok(());
+            }
+            Some("--help" | "-h" | "/?") => {
+                say!(
+                    "{BRAND}: run it with no options for the window.\n\
+                     sixm-launcher [--check | --install-only | --setup | --open-mods] [--profile FILE] [--mods-dir FOLDER]\n\
+                     \x20             [--join SERVER] [--set-vodka-mods]\n\
+                     --join SERVER     join this server (ip[:port] or invite code) once the game is up\n\
+                     --set-vodka-mods  let the launcher point VODKA's extra mods folder at GameRoo's"
+                );
+                return Ok(());
+            }
+            Some("--check") => o.check = true,
+            Some("--install-only") => o.install_only = true,
+            Some("--setup") => o.setup = true,
+            Some("--open-mods") => o.open_mods = true,
+            Some("--set-vodka-mods") => o.set_vodka_mods = true,
+            Some("--mods-dir") => {
+                let arg = args.next().ok_or("--mods-dir requires a folder")?;
+                let mut folder = env::current_dir().map_err(|e| e.to_string())?;
+                folder.push(arg);
+                o.mods_override = Some(folder);
+            }
+            Some("--profile") => {
+                profile_arg = Some(PathBuf::from(
+                    args.next().ok_or("--profile requires a file")?,
+                ))
+            }
+            Some("--join") => {
+                let server = args.next().ok_or("--join requires a server")?;
+                let server = server.to_str().ok_or("--join: not a server address")?.trim().to_owned();
+                if !valid_server(&server) {
+                    return Err(format!("--join: not a server address: {server:?}"));
+                }
+                o.join = Some(server);
+            }
+            Some("--americas-dir") => {
+                o.americas = Some(PathBuf::from(
+                    args.next().ok_or("--americas-dir requires a folder")?,
+                ))
+            }
+            _ => return Err(format!("Unknown option: {}", arg.to_string_lossy())),
+        }
+    }
+    if o.open_mods && (o.check || o.setup || o.install_only) {
+        return Err(
+            "--open-mods cannot be combined with --check, --setup or --install-only.".into(),
+        );
+    }
+    if o.check && o.setup {
+        return Err("--check and --setup cannot be combined.".into());
+    }
+    let local = local_app_data()?;
+    let settings = settings_file(&local);
+    let p = match profile_arg.as_ref() {
+        Some(f) => json(f)?,
+        None => load_settings(&settings)?,
+    };
+    o.interactive = profile_arg.is_none() && io::stdin().is_terminal();
+    launch(p, &settings, &o)
+}
+
+/// A program built for the window has no console of its own: given options,
+/// write to the one it was started from.
+#[cfg(windows)]
+fn attach_console() {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+#[cfg(not(windows))]
+fn attach_console() {}
+
 fn main() -> ExitCode {
-    if let Err(e) = run() {
-        eprintln!("SixM Launcher: {e}");
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
+    if env::args_os().len() > 1 {
+        attach_console();
+        return match run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{BRAND}: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    match gui::run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            gui::error_box(&e);
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -665,9 +814,12 @@ mod tests {
             dir: root.into(),
             config: serde_json::json!({"SelectedRunnerId":"custom2","CustomRunnersDir":root.join("runner root"),
                 "GameFolder":folder,"GameExe":"Game.exe","InstalledVersions":{"custom2":"r42"}}),
-            options: serde_json::json!({"runners":{"custom2":{"env":{"LARP_CACHE_DIR":cache,"PATH":"denied"}}}}),
+            options: serde_json::json!({"runners":{"custom2":{"env":{"LARP_CACHE_DIR":cache,"PATH":"denied",
+                "LARP_MODS":root.join("their mods")}}}}),
         };
         let got = plan(Profile::default(), &a, root, root).unwrap();
+        // Another SixM's mods folder is never ours.
+        assert_eq!(got.mods, root.join("larp").join(MODS_FOLDER));
         assert_eq!(got.larp, larp);
         assert_eq!(got.game, game);
         assert_eq!(got.cache, cache);
@@ -737,6 +889,24 @@ mod tests {
             fs::read(regular_cache.join("pipelines/created-pipelines.bin")).unwrap(),
             b"keep"
         );
+    }
+    #[test]
+    fn join_queues_the_server_and_keeps_a_pin_for_the_same_one() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("mods-data/sixm");
+        queue_join(&data, "127.0.0.1:7777").unwrap();
+        assert_eq!(fs::read_to_string(data.join("last-server.txt")).unwrap(), "127.0.0.1:7777");
+        assert_eq!(fs::read_to_string(data.join("last-server-mode.txt")).unwrap(), "free");
+        fs::write(data.join("last-server.txt"), "127.0.0.1:7777 abcd").unwrap();
+        fs::write(data.join("last-server-mode.txt"), "story").unwrap();
+        queue_join(&data, "127.0.0.1:7777").unwrap();
+        assert_eq!(fs::read_to_string(data.join("last-server.txt")).unwrap(), "127.0.0.1:7777 abcd");
+        assert_eq!(fs::read_to_string(data.join("last-server-mode.txt")).unwrap(), "free");
+        queue_join(&data, "10.0.0.2").unwrap();
+        assert_eq!(fs::read_to_string(data.join("last-server.txt")).unwrap(), "10.0.0.2");
+        for bad in ["", "a b", "x\ny", &"x".repeat(256)] {
+            assert!(queue_join(&data, bad).is_err(), "{bad:?}");
+        }
     }
     #[test]
     #[ignore = "downloads the current signed SixM release, without changing the real game"]

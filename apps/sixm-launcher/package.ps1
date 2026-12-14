@@ -6,8 +6,9 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $target = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR) } else { Join-Path $root 'target' }
 $exe = Join-Path $target 'release/sixm-launcher.exe'
 if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Build sixm-launcher in release mode first.' }
-& $exe --verify-host-package
-if ($LASTEXITCODE) { throw 'The launcher does not contain the verified portable host; rebuild with tools/build_launcher.ps1.' }
+# A window program: PowerShell would not wait for it or see its exit code.
+$verify = Start-Process -FilePath $exe -ArgumentList '--verify-host-package' -Wait -PassThru -NoNewWindow
+if ($verify.ExitCode) { throw 'The launcher does not contain the verified portable host; rebuild with tools/build_launcher.ps1.' }
 $dist = Join-Path $root 'dist'
 [void][IO.Directory]::CreateDirectory($dist)
 $zip = Join-Path $dist 'SixM-Windows-Launcher.zip'

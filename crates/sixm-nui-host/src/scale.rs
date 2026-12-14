@@ -27,16 +27,42 @@ fn overlay_fits((w, h): (i32, i32), scale: f64) -> bool {
         && f64::from(h / 4) >= 180.0 * scale
 }
 
+/// GameRoo fork: the player's interface size (`ui size` in the F8 console,
+/// kept in `ui-scale.txt`) applies to these pages too. `percent` is from
+/// that file; anything unreadable or out of 50..=250 counts as 100.
+fn with_player_size(zoom: f64, percent: Option<u32>) -> f64 {
+    let p = percent.filter(|p| (50..=250).contains(p)).unwrap_or(100);
+    (zoom * f64::from(p) / 100.0).clamp(0.25, 5.0)
+}
+
+/// SixM's data folder, where `ui-scale.txt` lives.
+fn data_dir() -> Option<std::path::PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA")?;
+    Some(std::path::PathBuf::from(local).join("larp").join("mods-data").join("sixm"))
+}
+
+fn player_size() -> Option<u32> {
+    let text = std::fs::read_to_string(data_dir()?.join("ui-scale.txt")).ok()?;
+    text.trim().trim_end_matches('%').parse().ok()
+}
+
 #[cfg(windows)]
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Controller, ICoreWebView2Controller3,
 };
+
+/// How often `ui-scale.txt` is read again.
+#[cfg(windows)]
+const REREAD: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[cfg(windows)]
 pub struct MenuScale {
     controller: ICoreWebView2Controller3,
     overlay: bool,
     last: Option<f64>,
+    size: Option<u32>,
+    read: Option<std::time::Instant>,
+    noted: bool,
 }
 
 #[cfg(windows)]
@@ -48,10 +74,17 @@ impl MenuScale {
             controller: controller.cast().ok()?,
             overlay,
             last: None,
+            size: None,
+            read: None,
+            noted: false,
         })
     }
 
     pub fn update(&mut self, client: (i32, i32)) {
+        if self.read.is_none_or(|at| at.elapsed() >= REREAD) {
+            self.size = player_size();
+            self.read = Some(std::time::Instant::now());
+        }
         // Monitor scale can change without a resize. Use the controller's
         // own scale, not a guess based on the game's DPI awareness.
         let mut raster = 0.0;
@@ -59,11 +92,34 @@ impl MenuScale {
         unsafe {
             if self.controller.RasterizationScale(&mut raster).is_ok()
                 && let Some(zoom) = menu_zoom(client, raster, self.overlay)
-                && self.last != Some(zoom)
-                && self.controller.SetZoomFactor(zoom).is_ok()
             {
-                self.last = Some(zoom);
+                let zoom = with_player_size(zoom, self.size);
+                if self.last != Some(zoom) && self.controller.SetZoomFactor(zoom).is_ok() {
+                    self.last = Some(zoom);
+                    self.note(client, raster, zoom);
+                }
             }
+        }
+    }
+
+    /// Writes what was chosen once, for working out a wrong size
+    /// (`nui-scale.txt` beside `ui-scale.txt`).
+    fn note(&mut self, client: (i32, i32), raster: f64, zoom: f64) {
+        if self.noted {
+            return;
+        }
+        self.noted = true;
+        if let Some(dir) = data_dir() {
+            let _ = std::fs::write(
+                dir.join("nui-scale.txt"),
+                format!(
+                    "client {}x{}, windows scale {raster}, zoom {zoom}, ui size {:?}, so 1 css px = {} screen px\n",
+                    client.0,
+                    client.1,
+                    self.size,
+                    raster * zoom
+                ),
+            );
         }
     }
 }
@@ -140,6 +196,17 @@ mod tests {
         for client in [(1920, 2160), (3840, 1080), (1921, 1081)] {
             assert_eq!(menu_zoom(client, 1.5, true), Some(1.0));
         }
+    }
+
+    #[test]
+    fn the_players_size_scales_the_page() {
+        use super::with_player_size;
+        assert_eq!(with_player_size(2.0, None), 2.0);
+        assert_eq!(with_player_size(1.0, Some(50)), 0.5);
+        assert_eq!(with_player_size(1.0, Some(150)), 1.5);
+        assert_eq!(with_player_size(1.0, Some(900)), 1.0, "out of range counts as 100");
+        assert_eq!(with_player_size(1.0, Some(10)), 1.0);
+        assert_eq!(with_player_size(4.0, Some(250)), 5.0, "clamped");
     }
 
     #[test]

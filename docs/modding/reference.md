@@ -91,12 +91,23 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}`. 
 | `waypoint` | none | Three numbers x, y, z or nil if unavailable. Read only; map z is not ground. | `local x,y,z = waypoint()` |
 | `teleport.to` | `x, y, z, ground?` | Void. Request a move. Optional true ignores map height and requires a ground reading from above before landing. Finite numbers with magnitude below 100000 each, otherwise error. | `teleport.to(pos.x, pos.y, pos.z)` |
 | `teleport.busy` | none | Boolean: move pending. | `teleport.busy()` |
+| `ped.health` | none | GameRoo fork. Local player's health, or nil without a ped. | `ped.health()` |
+| `ped.max_health` | none | GameRoo fork. Local player's most health, or nil. | `ped.max_health()` |
+| `ped.set_health` | `n` | GameRoo fork. Void. Clamped to 0 (dead) through the most. Not a finite number, or no ped: error. | `ped.set_health(100)` |
+| `ped.kill` | none | GameRoo fork. Void. A death like any other: the server is told and the player comes back as usual. Lets go of invincibility first. | `ped.kill()` |
+| `ped.freeze` | `on` | GameRoo fork. Void. Held per resource; released when it stops. Not applied during a teleport. | `ped.freeze(true)` |
+| `ped.invincible` | `on` | GameRoo fork. Void. Held per resource; released when it stops. | `ped.invincible(true)` |
+| `ped.noclip` | `on` | GameRoo fork. Void. Fly through walls with the camera: W A S D, Space or E up, Ctrl or Q down, Shift faster; unhurt meanwhile. Held per resource; released when it stops. | `ped.noclip(true)` |
+| `ped.vehicle` | none | GameRoo fork. Server object id of the vehicle the player is in, false for one that is not a server object, nil on foot. | `ped.vehicle()` |
+| `ped.leave_vehicle` | none | GameRoo fork. Boolean: was in a vehicle and is now beside it. Error during a teleport. | `ped.leave_vehicle()` |
 | `car_tool` | `action` | Only in car-tools. `fix` or `flip` for the car you drive; the result is shown as a notice. | `car_tool("fix")` |
 | `IsTitleOverlayOpen` | none | Boolean: title map/overlay state. | `IsTitleOverlayOpen()` |
 | `ui.page` | `page?` | Client boolean. [F3 page](menu-pages.md) for this VM; nil removes. Reserved for the menu directory in peds. | `ui.page(nil)` |
 | `ui.show` | `surface, columns, rows` | Boolean success. HUD unavailable while console open. Invalid surface raises. | `ui.show("left", 20, {{spans={{0,"Hi"}}}})` |
 | `ui.hide` | `surface` | Void. Only clears a panel still owned by this resource. | `ui.hide("left")` |
 | `ui.notify` | `text, ms?` | Void. First 300 characters, 500–15000 ms, default 4000. | `ui.notify("Ready", 2000)` |
+
+The `ped` functions exist only on the GameRoo fork's client, which also sets the globals `FORK` (`"gameroo"`) and `FORK_BUILD`; check `type(ped) == "table"` before using them. See [GAMEROO.md](../../GAMEROO.md).
 
 Surfaces: `left`/`menu` or `hud`/`right`. Width clamped to 4–120 columns. Up to 40 rows like `{band="title", spans={{0,"Score","good"}}}`. Bands: plain (default), title, selected, rule, head. First 32 spans per row: column 0–200, text up to 200 characters, optional colour (text, heading, dim, value, good, warn, accent, red or `{r,g,b}` with channels 0–255). Prefer ASCII for the fallback renderer.
 

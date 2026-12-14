@@ -35,11 +35,19 @@ pub fn install(
     runner: &Path,
     game_is_running: impl Fn() -> Result<bool, String>,
 ) -> Result<PathBuf, String> {
+    install_at(&target(runner)?, game_is_running)
+}
+
+/// Into a given file: with VODKA, beside our `sixm.dll` in GameRoo's own
+/// folder (VODKA's extra mods folder), so VODKA's `mods` stays untouched.
+pub fn install_at(
+    dest: &Path,
+    game_is_running: impl Fn() -> Result<bool, String>,
+) -> Result<PathBuf, String> {
     verify()?;
-    let dest = target(runner)?;
-    install_bytes(&dest, DLL, EXPECTED.trim(), game_is_running)?;
-    println!("SixM host verified: {}", dest.display());
-    Ok(dest)
+    install_bytes(dest, DLL, EXPECTED.trim(), game_is_running)?;
+    say!("SixM host verified: {}", dest.display());
+    Ok(dest.to_owned())
 }
 
 fn install_bytes(
