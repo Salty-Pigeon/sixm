@@ -1,14 +1,15 @@
 # gameroo-hub
 
-The GameRoo hub: the official server list, signed channel manifests, and the files they name.
+The GameRoo hub: the official server list, signed channel manifests, the files they name, and optional player accounts.
 The contract is [GAMEROO-HUB.md](../../GAMEROO-HUB.md).
 
-One binary, four commands:
+One binary, five commands:
 
 - `gameroo-hub serve --config hub.toml` runs the hub.
 - `gameroo-hub token` prints a new admin token and its hash.
 - `gameroo-hub publish ...` runs on the release PC, where the release key is.
 - `gameroo-hub show --hub URL --release-key HEX` prints the live manifest after verifying it.
+- `gameroo-hub user --config hub.toml ...` looks after player accounts (see [Accounts](#accounts)).
 
 Build it with `cargo build --release -p gameroo-hub`.
 
@@ -35,6 +36,8 @@ Build it with `cargo build --release -p gameroo-hub`.
    trusted_proxy = "127.0.0.1"      # whose X-Forwarded-For is believed; omit to believe none
    extra_server_keys = []           # servers allowed to heartbeat besides the manifests' ones
    max_file_mib = 128
+   accounts = true                  # player accounts (default true)
+   registration_open = true         # new accounts may be made (default true)
    ```
 
    - `trusted_proxy` takes IPs or CIDRs, comma separated, or `loopback`.
@@ -51,9 +54,57 @@ Build it with `cargo build --release -p gameroo-hub`.
 Everything is kept under `data_dir`:
 - `channels/<name>/manifest.json` and `manifest.sig`;
 - `channels/<name>/history/<seq>.json` and `.sig`, every manifest ever published;
-- `files/<sha256>`.
+- `files/<sha256>`;
+- `accounts.db`, with `accounts.db-wal` and `accounts.db-shm` beside it: player accounts, in SQLite.
 
 Back up `data_dir`. Live listings are only in memory; servers list themselves again within 30 s of a restart.
+
+## Accounts
+
+Players can make an account in the launcher: a display name, an email and a password. It is optional, and nobody needs one to play. Each account is linked to the player's SixM key, and game servers can look up a key's display name with `GET /v1/players/<key>`. The API and the rules are in [GAMEROO-HUB.md](../../GAMEROO-HUB.md#accounts).
+
+- Turn accounts off with `accounts = false`: the account routes answer `404`, and no `accounts.db` is made.
+- Stop new sign-ups with `registration_open = false`. Existing accounts can still sign in.
+
+### What is stored (privacy)
+
+`accounts.db` holds, for each account:
+- the display name. It is public: `/v1/players/<key>` gives it out.
+- the email, in lower case. It is never shown to other players or given out by the API. Nothing is sent to it, because the hub sends no email yet.
+- an argon2id hash of the password, never the password itself.
+- the sessions: the SHA-256 of each token (never the token), when it was made and last used, when it ends, and a label such as `GameRoo Launcher`.
+- the linked SixM public keys, and when each was linked.
+
+The hub keeps no IP addresses in it. The per-IP rate limits and sign-in failure counts are only in memory. The hub prints only account ids to its log, never names, emails or tokens.
+
+### Back it up
+
+`accounts.db` is in WAL mode, so copying the file while the hub runs can miss recent changes. Either:
+- stop the hub and copy `accounts.db` (and `-wal`, `-shm` if they are there); or
+- take a consistent copy while it runs: `sqlite3 data/accounts.db ".backup 'accounts-backup.db'"`.
+
+The backup holds emails and password hashes, so keep it private: `chmod 600`, on encrypted storage.
+
+### Admin commands
+
+They work on `data_dir/accounts.db` directly. They are safe to run while the hub is running, because SQLite takes turns. `<who>` is a display name, in any case, or an email.
+
+```
+gameroo-hub user --config hub.toml list
+gameroo-hub user --config hub.toml show <who>            # the account, its sessions and SixM keys
+gameroo-hub user --config hub.toml reset-password <who>  # prints a temporary password; ends all its sessions
+gameroo-hub user --config hub.toml disable <who>         # can't sign in; sessions end; its name isn't given out
+gameroo-hub user --config hub.toml enable <who>
+gameroo-hub user --config hub.toml rename <who> <new name>
+gameroo-hub user --config hub.toml delete <who>          # with its sessions and key links
+```
+
+There is no reset by email. A player who forgot their password asks an admin:
+1. The admin runs `reset-password`.
+2. The admin gives the temporary password to the player privately.
+3. The player signs in with it and changes it under the account panel's **Password**.
+
+On Linux, run the commands as the service user, so the files stay its own: `sudo -u gameroo /srv/gameroo-hub/gameroo-hub user --config /srv/gameroo-hub/hub.toml list`.
 
 ## Production
 
@@ -81,6 +132,8 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 ReadWritePaths=/srv/gameroo-hub/data
+# New files (accounts.db among them) readable by the service user only.
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target
@@ -209,8 +262,10 @@ gameroo-hub show --hub https://hub.example.com --release-key <public hex>
 
 ## Limits
 
-- Requests are rate-limited per IP, with separate token buckets for reads, heartbeats and admin requests. Over the limit the hub answers `429` with `Retry-After`.
+- Requests are rate-limited per IP, with separate token buckets for reads, heartbeats, admin requests, account changes and new accounts. Over the limit the hub answers `429` with `Retry-After`.
+- Sign-in failures are also counted per account. After five, each try waits longer, up to 15 minutes.
 - Bodies are capped:
+  - account requests at 4 KiB;
   - heartbeats at 32 KiB;
   - a publish at 1 MiB;
   - uploads at `max_file_mib`.

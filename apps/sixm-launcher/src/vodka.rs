@@ -12,8 +12,8 @@ use std::process::Command;
 use serde_json::Value;
 
 use super::{
-    MODS_FOLDER, Opts, Profile, atomic, env_path, game_running, hub, is_exe, json, open_mods_folder,
-    path, portable_host, queue_join, running, update,
+    Launched, MODS_FOLDER, Opts, Profile, atomic, env_path, game_running, hub, is_exe, json, open_mods_folder,
+    path, play_while_running, portable_host, queue_join, running, update,
 };
 
 pub(crate) const LAUNCHER: &str = "vodka-launcher.exe";
@@ -121,14 +121,14 @@ pub(crate) fn launch(
     o: &Opts,
     local: &Path,
     join: Option<(&str, Option<&str>)>,
-) -> Result<(), String> {
+) -> Result<Launched, String> {
     let mods = path(p.mods.clone()).unwrap_or_else(|| local.join("larp").join(MODS_FOLDER));
     let config = config_file().ok_or("Windows APPDATA is unavailable.")?;
     let launcher = vodka.with_file_name(LAUNCHER);
     say!("Runner: VODKA ({})", vodka.display());
     say!("Mods: {}", mods.display());
     if o.open_mods {
-        return open_mods_folder(&mods);
+        return open_mods_folder(&mods).map(|()| Launched::Done);
     }
     let settings: Option<Value> = if config.exists() { Some(json(&config)?) } else { None };
     let pointed = settings
@@ -140,16 +140,19 @@ pub(crate) fn launch(
         say!("Warning: native mods are turned off in VODKA. Turn them on under Mods in VODKA's launcher, or SixM won't load.");
     }
     if o.check {
-        return Ok(());
+        return Ok(Launched::Done);
     }
     if !is_exe(&launcher) {
         return Err(format!("VODKA's launcher is missing: {}", launcher.display()));
     }
+    let offer = hub::client_offer(p, local);
     if game_running()? {
-        return Err("Close the game before installing or launching SixM. No files were changed.".into());
+        // VODKA's game runs with the player's own LOCALAPPDATA, where SixM's data is.
+        let join = join.filter(|_| !o.install_only);
+        return play_while_running(&mods, local, offer.as_ref().map(|o| o.client.file.sha256.as_str()), join);
     }
     portable_host::verify()?;
-    update(&mods, game_running, hub::client_offer(p, local).as_ref())?;
+    update(&mods, game_running, offer.as_ref())?;
     portable_host::install_at(&mods.join("sixm_host.dll"), game_running)?;
     let open = running(&[LAUNCHER])?;
     if !pointed {
@@ -176,21 +179,21 @@ pub(crate) fn launch(
         );
     }
     if o.install_only {
-        return Ok(());
+        return Ok(Launched::Done);
     }
     if let Some((server, pin)) = join {
         queue_join(&local.join("larp/mods-data/sixm"), server, pin)?;
     }
     if open {
         say!("VODKA's launcher is already open: press Play there.");
-        return Ok(());
+        return Ok(Launched::Done);
     }
     Command::new(&launcher)
         .current_dir(vodka.parent().ok_or("Missing VODKA folder")?)
         .spawn()
         .map_err(|e| format!("Could not open VODKA's launcher: {e}"))?;
     say!("Opened VODKA's launcher: press Play there.");
-    Ok(())
+    Ok(Launched::Done)
 }
 
 #[cfg(test)]

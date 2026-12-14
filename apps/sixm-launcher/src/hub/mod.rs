@@ -1,11 +1,13 @@
 //! The GameRoo hub (GAMEROO-HUB.md): the official server list and updates
 //! (the launcher, `sixm.dll`, `sixm-server.exe`, the `forge` resource), all
-//! named in one channel manifest signed with the release key.
+//! named in one channel manifest signed with the release key; and the
+//! player's optional account there (ccount).
 //!
 //! The hub's address is fixed into the build (`GAMEROO_HUB`); it is never in
 //! the source. A build without one, and no developer override, works as
 //! before: GitHub updates and a server box.
 
+pub(crate) mod account;
 pub(crate) mod channel;
 pub(crate) mod content;
 pub(crate) mod fetch;

@@ -16,6 +16,7 @@
 mod ambient_registry;
 pub mod client;
 mod feed;
+pub mod game_api;
 pub mod identity;
 mod keyfile;
 mod line;
@@ -25,6 +26,7 @@ pub mod meet;
 pub mod nearby;
 mod outbox;
 pub mod portmap;
+pub mod probe;
 pub mod socket;
 pub mod proto;
 pub mod server;

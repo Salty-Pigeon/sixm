@@ -1,9 +1,67 @@
 //! The server browser's cards: the manifest's official servers, with what
 //! their live listings say (only listings that check out, see
-//! `gameroo_channel::verify_live`).
+//! `gameroo_channel::verify_live`), and the player's ping to each.
+
+use std::collections::HashMap;
+use std::time::Duration;
 
 use super::fetch::{self, TEXT_LIMIT};
 use super::format::{LiveList, LiveServer, Manifest, verify_live};
+
+/// Round trips measured per server, the shortest kept.
+pub(crate) const PING_SAMPLES: usize = 3;
+/// How long one round trip is waited for.
+pub(crate) const PING_WAIT: Duration = Duration::from_millis(1500);
+
+/// The round trip to a server's game port: extra information only, whether
+/// it is online comes from the hub.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Ping {
+    /// Not measured yet.
+    Measuring,
+    Ms(u32),
+    /// No answer: down, or a firewall in the way.
+    Unreachable,
+}
+
+impl Ping {
+    /// Signal strength, 1 to 3 bars: under 80 ms is good, under 150 fair.
+    pub fn bars(self) -> Option<u8> {
+        match self {
+            Ping::Ms(ms) if ms < 80 => Some(3),
+            Ping::Ms(ms) if ms < 150 => Some(2),
+            Ping::Ms(_) => Some(1),
+            _ => None,
+        }
+    }
+
+    pub fn text(self) -> String {
+        match self {
+            Ping::Ms(0) => "<1 ms".into(),
+            Ping::Ms(ms) => format!("{ms} ms"),
+            _ => "—".into(),
+        }
+    }
+
+    /// For sorting: lower is nearer; unknown last. In 25 ms steps, so two
+    /// servers about as near as each other don't swap at every measurement.
+    fn order(self) -> u32 {
+        match self {
+            Ping::Ms(ms) => ms / 25,
+            _ => u32::MAX,
+        }
+    }
+}
+
+/// The ping to the server joined at `join` (`host:port`), in whole ms, or
+/// `None` if it didn't answer. Blocks: the name lookup, then up to
+/// [`PING_SAMPLES`] round trips (`larp_net::probe`: QUIC version
+/// negotiation, which joins nothing and which every server answers).
+pub(crate) fn measure(join: &str) -> Option<u32> {
+    let at = larp_net::probe::resolve(join)?;
+    let t = larp_net::probe::rtt(at, PING_SAMPLES, PING_WAIT)?;
+    Some(u32::try_from(t.as_millis()).unwrap_or(u32::MAX))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Status {
@@ -27,6 +85,7 @@ pub(crate) struct Card {
     /// else the manifest's.
     pub join: String,
     pub fingerprint: String,
+    pub ping: Ping,
 }
 
 /// The live listings of the manifest's servers.
@@ -37,8 +96,9 @@ pub(crate) fn fetch(hub: &str, m: &Manifest) -> Result<Vec<LiveServer>, String> 
 }
 
 /// One card per official server; `live` is `None` when the hub couldn't be
-/// reached. Online first, then the most players, then by name.
-pub(crate) fn cards(m: &Manifest, live: Option<&[LiveServer]>) -> Vec<Card> {
+/// reached; `pings` by join address (`None`: no answer). Online first, then
+/// the lowest ping, then the most players, then by name.
+pub(crate) fn cards(m: &Manifest, live: Option<&[LiveServer]>, pings: &HashMap<String, Option<u32>>) -> Vec<Card> {
     let mut out: Vec<Card> = m
         .servers
         .iter()
@@ -53,6 +113,14 @@ pub(crate) fn cards(m: &Manifest, live: Option<&[LiveServer]>) -> Vec<Card> {
                 let l = &x.live;
                 (l.description.clone(), l.tags.clone(), Some((l.players.len(), l.max_players)))
             });
+            // The listing is signed by a key the signed manifest lists, so
+            // its address and fingerprint are as good as the manifest's.
+            let join = found.map_or_else(|| s.join.clone(), |x| x.live.join.clone());
+            let ping = match pings.get(&join) {
+                None => Ping::Measuring,
+                Some(Some(ms)) => Ping::Ms(*ms),
+                Some(None) => Ping::Unreachable,
+            };
             Card {
                 key: s.key.to_ascii_lowercase(),
                 name: s.name.clone(),
@@ -61,16 +129,16 @@ pub(crate) fn cards(m: &Manifest, live: Option<&[LiveServer]>) -> Vec<Card> {
                 tags,
                 players,
                 status,
-                // The listing is signed by a key the signed manifest lists, so
-                // its fingerprint is as good as the manifest's.
-                join: found.map_or_else(|| s.join.clone(), |x| x.live.join.clone()),
+                join,
                 fingerprint: found.map_or_else(|| s.fingerprint.clone(), |x| x.live.fingerprint.clone()),
+                ping,
             }
         })
         .collect();
     out.sort_by(|a, b| {
         (b.status == Status::Online)
             .cmp(&(a.status == Status::Online))
+            .then(a.ping.order().cmp(&b.ping.order()))
             .then(b.players.map_or(0, |p| p.0).cmp(&a.players.map_or(0, |p| p.0)))
             .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
@@ -146,12 +214,12 @@ mod tests {
         let (a, b, c) = (Identity::generate().unwrap(), Identity::generate().unwrap(), Identity::generate().unwrap());
         let m = manifest(vec![entry(&a, "Alpha"), entry(&b, "Bravo"), entry(&c, "Charlie")]);
         // Unreachable hub: all unknown, the manifest's address and pin.
-        let unknown = cards(&m, None);
+        let unknown = cards(&m, None, &HashMap::new());
         assert!(unknown.iter().all(|c| c.status == Status::Unknown && c.players.is_none()));
         assert_eq!(unknown[0].join, "play.example.com:30120");
         assert_eq!(unknown[0].fingerprint, "a".repeat(64));
         let live = verify_live(&[beat(&c, 1), beat(&b, 5)], &m);
-        let got = cards(&m, Some(&live));
+        let got = cards(&m, Some(&live), &HashMap::new());
         let names: Vec<_> = got.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["Bravo", "Charlie", "Alpha"], "online first, then players; the manifest's names");
         assert_eq!(got[0].status, Status::Online);
@@ -162,6 +230,52 @@ mod tests {
         assert_eq!(got[0].description, "Free roam");
         assert_eq!(got[2].status, Status::Offline);
         assert_eq!(got[2].join, "play.example.com:30120");
+    }
+
+    #[test]
+    fn pings_show_and_break_ties_after_online() {
+        let (a, b, c, d) = (Identity::generate().unwrap(), Identity::generate().unwrap(), Identity::generate().unwrap(), Identity::generate().unwrap());
+        let mut far = entry(&d, "Delta");
+        far.join = "far.example.com:30120".into();
+        let m = manifest(vec![entry(&a, "Alpha"), entry(&b, "Bravo"), entry(&c, "Charlie"), far]);
+        // Bravo and Charlie online with the same players; Alpha and Delta offline.
+        let live = verify_live(&[beat(&b, 2), beat(&c, 2)], &m);
+        let mut beats = live.clone();
+        beats[1].live.join = "127.0.0.1:30122".into();
+        let pings: HashMap<String, Option<u32>> = [
+            ("127.0.0.1:30121".to_owned(), Some(160)),
+            ("127.0.0.1:30122".to_owned(), Some(42)),
+            ("far.example.com:30120".to_owned(), Some(5)),
+            ("play.example.com:30120".to_owned(), None),
+        ]
+        .into();
+        let got = cards(&m, Some(&beats), &pings);
+        let order: Vec<_> = got.iter().map(|c| (c.name.as_str(), c.ping)).collect();
+        assert_eq!(
+            order,
+            [("Charlie", Ping::Ms(42)), ("Bravo", Ping::Ms(160)), ("Delta", Ping::Ms(5)), ("Alpha", Ping::Unreachable)],
+            "online first whatever the ping; then the lowest"
+        );
+        // Within one 25 ms step, the ping doesn't reorder: players and name do.
+        assert_eq!(Ping::Ms(51).order(), Ping::Ms(74).order());
+        assert!(Ping::Ms(74).order() < Ping::Ms(75).order());
+        // Not measured yet.
+        assert!(cards(&m, Some(&live), &HashMap::new()).iter().all(|c| c.ping == Ping::Measuring));
+        let show = |p: Ping| (p.bars(), p.text());
+        assert_eq!(show(Ping::Ms(0)), (Some(3), "<1 ms".into()));
+        assert_eq!(show(Ping::Ms(79)), (Some(3), "79 ms".into()));
+        assert_eq!(show(Ping::Ms(80)), (Some(2), "80 ms".into()));
+        assert_eq!(show(Ping::Ms(149)), (Some(2), "149 ms".into()));
+        assert_eq!(show(Ping::Ms(150)), (Some(1), "150 ms".into()));
+        assert_eq!(show(Ping::Measuring), (None, "—".into()));
+        assert_eq!(show(Ping::Unreachable), (None, "—".into()));
+    }
+
+    #[test]
+    fn a_server_that_does_not_answer_has_no_ping() {
+        let quiet = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        assert_eq!(measure(&quiet.local_addr().unwrap().to_string()), None);
+        assert_eq!(measure("not an address"), None);
     }
 
     #[test]

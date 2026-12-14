@@ -63,7 +63,7 @@ if (!$SkipBuild) {
 # A launcher can't be replaced while it is open.
 function Assert-LauncherClosed([string]$folder) {
     $folder = [IO.Path]::GetFullPath($folder).TrimEnd('\') + '\'
-    $open = Get-Process -Name 'sixm-launcher' -ErrorAction SilentlyContinue |
+    $open = Get-Process -Name 'sixm-launcher', 'GameRoo Launcher' -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -and $_.Path.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase) }
     if ($open) { Stop-Build "The GameRoo Launcher is open from $folder - close it, then run this again (add -SkipBuild to skip rebuilding)." }
 }
@@ -98,7 +98,8 @@ try {
 }
 $null = New-Item -ItemType Directory -Path $out
 $launcher = Join-Path $root 'apps/sixm-launcher'
-Copy-Item -LiteralPath $exe, (Join-Path $launcher 'launcher.bat'), (Join-Path $launcher 'Open Mods Folder.bat'), (Join-Path $launcher 'README.txt') -Destination $out
+Copy-Item -LiteralPath $exe -Destination (Join-Path $out 'GameRoo Launcher.exe')
+Copy-Item -LiteralPath (Join-Path $launcher 'README.txt') -Destination $out
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $out 'LICENSE.txt')
 Copy-Item -LiteralPath $dll -Destination $out
 $sha = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -151,4 +152,4 @@ if ($Server -and !$NoServer) {
 
 $took = [int]((Get-Date) - $started).TotalSeconds
 Write-Host ''
-Write-Host "Done in $took s. Run the launcher: $out\sixm-launcher.exe" -ForegroundColor Green
+Write-Host "Done in $took s. Run the launcher: $out\GameRoo Launcher.exe" -ForegroundColor Green

@@ -1,0 +1,669 @@
+//! Player accounts: kept in SQLite at `data_dir/accounts.db`, used by the
+//! web service (`auth`) and by the admin's `gameroo-hub user ...` alike.
+//!
+//! What is kept: a display name, an email (never sent anywhere, never
+//! shown to anyone else), an argon2id hash of the password, sessions (only
+//! the SHA-256 of each token), and the SixM keys linked to the account.
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::{Algorithm, Argon2, Params, Version};
+use ring::rand::{SecureRandom, SystemRandom};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+
+use gameroo_channel::account::{check_display_name, check_email, check_password, display_key};
+
+/// A session lasts this long after it was last used.
+pub const SESSION_DAYS: u64 = 90;
+pub const SESSION_SECS: u64 = SESSION_DAYS * 24 * 3600;
+/// A session's last use is written at most this often (fewer writes).
+const TOUCH_EVERY: u64 = 3600;
+/// The most SixM keys one account holds.
+pub const MAX_KEYS: usize = 8;
+/// The longest session label (`"GameRoo Launcher"` and such).
+pub const MAX_LABEL: usize = 64;
+
+/// The argon2id cost: OWASP's 19 MiB, 2 passes, one lane.
+const M_COST: u32 = 19 * 1024;
+const T_COST: u32 = 2;
+const P_COST: u32 = 1;
+
+/// The schema, one step per version. Applied in order, each once.
+const MIGRATIONS: &[&str] = &[
+    // 1: users, their sessions, their SixM keys.
+    "CREATE TABLE users (
+        id INTEGER PRIMARY KEY,
+        display_name TEXT NOT NULL,
+        display_key TEXT NOT NULL UNIQUE,
+        email TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        updated INTEGER NOT NULL,
+        disabled INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE sessions (
+        token_sha256 BLOB PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created INTEGER NOT NULL,
+        last_used INTEGER NOT NULL,
+        expires INTEGER NOT NULL,
+        label TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX sessions_user ON sessions(user_id);
+    CREATE TABLE player_keys (
+        key TEXT NOT NULL UNIQUE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        linked INTEGER NOT NULL
+    );
+    CREATE INDEX player_keys_user ON player_keys(user_id);",
+    // 2: each account's game progress, kept for the game servers.
+    "CREATE TABLE profiles (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        data TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        updated INTEGER NOT NULL,
+        updated_by TEXT NOT NULL DEFAULT ''
+    );",
+    // 3: super admins: admins on every official server, and of the hub's admin page.
+    "ALTER TABLE users ADD COLUMN super_admin INTEGER NOT NULL DEFAULT 0;",
+];
+
+/// The most a profile's JSON may take.
+pub const MAX_PROFILE: usize = 64 * 1024;
+
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Where the accounts are kept.
+pub fn db_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("accounts.db")
+}
+
+/// Why something was refused: an HTTP status, the field it was about (for
+/// the launcher to show it there), and what to tell the player.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fail {
+    pub status: u16,
+    pub field: Option<&'static str>,
+    pub message: String,
+}
+
+impl Fail {
+    pub fn new(status: u16, field: Option<&'static str>, message: impl Into<String>) -> Fail {
+        Fail { status, field, message: message.into() }
+    }
+    fn bad(field: &'static str, message: String) -> Fail {
+        Fail::new(400, Some(field), message)
+    }
+    fn db(e: rusqlite::Error) -> Fail {
+        eprintln!("accounts.db: {e}");
+        Fail::new(500, None, "the account store failed; try again later")
+    }
+}
+
+impl std::fmt::Display for Fail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// An account, as its owner (and the admin) sees it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct User {
+    pub id: i64,
+    pub display_name: String,
+    pub email: String,
+    pub created: u64,
+    pub updated: u64,
+    pub disabled: bool,
+    /// An admin on every official server, and of the hub's admin page.
+    pub super_admin: bool,
+}
+
+/// A SixM key linked to an account.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct LinkedKey {
+    pub key: String,
+    pub linked: u64,
+}
+
+/// An account's game progress: JSON text (an object), and its version,
+/// which goes up by one with each write.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Profile {
+    pub data: String,
+    pub version: u64,
+    pub updated: u64,
+    /// The game server's key that wrote it last (`admin` for `user reset-profile`).
+    pub updated_by: String,
+}
+
+/// A profile write: done (the new version), or refused because the
+/// version given isn't the one kept (the profile as it is).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Written {
+    Done(u64),
+    Stale(Profile),
+}
+
+/// What a game server learns about a SixM key: the account and its name.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Linked {
+    pub account: String,
+    pub display_name: String,
+    /// A super admin: an admin on the server asking.
+    pub admin: bool,
+}
+
+/// A session, for the admin's `user show`.
+#[derive(Debug, Clone, Serialize)]
+pub struct Session {
+    pub created: u64,
+    pub last_used: u64,
+    pub expires: u64,
+    pub label: String,
+}
+
+const USER_COLUMNS: &str = "id, display_name, email, created, updated, disabled, super_admin";
+
+fn user_row(r: &rusqlite::Row) -> rusqlite::Result<User> {
+    Ok(User {
+        id: r.get(0)?,
+        display_name: r.get(1)?,
+        email: r.get(2)?,
+        created: r.get::<_, i64>(3)?.max(0) as u64,
+        updated: r.get::<_, i64>(4)?.max(0) as u64,
+        disabled: r.get::<_, i64>(5)? != 0,
+        super_admin: r.get::<_, i64>(6)? != 0,
+    })
+}
+
+/// A UNIQUE constraint broken: which one.
+fn taken(e: &rusqlite::Error) -> Option<Fail> {
+    let text = e.to_string();
+    if !text.contains("UNIQUE") {
+        return None;
+    }
+    if text.contains("users.display_key") {
+        Some(Fail::new(409, Some("display_name"), "That display name is taken."))
+    } else if text.contains("users.email") {
+        Some(Fail::new(409, Some("email"), "There is already an account with that email."))
+    } else {
+        None
+    }
+}
+
+/// A session label: printable, short.
+pub fn clean_label(label: Option<&str>) -> String {
+    label.unwrap_or_default().chars().filter(|c| !c.is_control()).take(MAX_LABEL).collect::<String>().trim().to_owned()
+}
+
+pub struct Db {
+    conn: Connection,
+}
+
+impl Db {
+    /// Opens (or makes) the store at `path`, up to the newest schema.
+    pub fn open(path: &Path) -> Result<Db, String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        let conn = Connection::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let db = Db { conn };
+        db.setup().map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(db)
+    }
+
+    fn setup(&self) -> rusqlite::Result<()> {
+        let c = &self.conn;
+        c.busy_timeout(std::time::Duration::from_secs(5))?;
+        // WAL: readers don't wait for the writer, and the admin's CLI can
+        // work while the hub runs.
+        let _: String = c.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+        c.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
+        c.execute_batch("CREATE TABLE IF NOT EXISTS migrations (version INTEGER PRIMARY KEY, applied INTEGER NOT NULL);")?;
+        let have: i64 = c.query_row("SELECT COALESCE(MAX(version), 0) FROM migrations", [], |r| r.get(0))?;
+        for (i, sql) in MIGRATIONS.iter().enumerate() {
+            let version = i as i64 + 1;
+            if version <= have {
+                continue;
+            }
+            let tx = c.unchecked_transaction()?;
+            tx.execute_batch(sql)?;
+            tx.execute("INSERT INTO migrations (version, applied) VALUES (?1, ?2)", params![version, now() as i64])?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    /// A new account. The name, email and password are checked here.
+    pub fn create_user(&self, name: &str, email: &str, password_hash: &str, at: u64) -> Result<User, Fail> {
+        let name = check_display_name(name).map_err(|e| Fail::bad("display_name", e))?;
+        let email = check_email(email).map_err(|e| Fail::bad("email", e))?;
+        let done = self.conn.execute(
+            "INSERT INTO users (display_name, display_key, email, password_hash, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            params![name, display_key(&name), email, password_hash, at as i64],
+        );
+        match done {
+            Ok(_) => self.user(self.conn.last_insert_rowid()).and_then(|u| u.ok_or_else(|| Fail::new(500, None, "the account vanished"))),
+            Err(e) => Err(taken(&e).unwrap_or_else(|| Fail::db(e))),
+        }
+    }
+
+    pub fn user(&self, id: i64) -> Result<Option<User>, Fail> {
+        self.conn
+            .query_row(&format!("SELECT {USER_COLUMNS} FROM users WHERE id = ?1"), [id], user_row)
+            .optional()
+            .map_err(Fail::db)
+    }
+
+    /// The account `login` names (its email, or its display name in any
+    /// case), and its password hash.
+    pub fn find(&self, login: &str) -> Result<Option<(User, String)>, Fail> {
+        let login = login.trim();
+        let (column, value) = if login.contains('@') { ("email", login.to_lowercase()) } else { ("display_key", display_key(login)) };
+        self.conn
+            .query_row(&format!("SELECT {USER_COLUMNS}, password_hash FROM users WHERE {column} = ?1"), [value], |r| Ok((user_row(r)?, r.get(7)?)))
+            .optional()
+            .map_err(Fail::db)
+    }
+
+    pub fn list(&self) -> Result<Vec<User>, Fail> {
+        let mut st = self.conn.prepare(&format!("SELECT {USER_COLUMNS} FROM users ORDER BY id")).map_err(Fail::db)?;
+        let rows = st.query_map([], user_row).map_err(Fail::db)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Fail::db)
+    }
+
+    pub fn set_password_hash(&self, id: i64, hash: &str, at: u64) -> Result<(), Fail> {
+        self.conn.execute("UPDATE users SET password_hash = ?2, updated = ?3 WHERE id = ?1", params![id, hash, at as i64]).map_err(Fail::db)?;
+        Ok(())
+    }
+
+    pub fn rename(&self, id: i64, name: &str, at: u64) -> Result<User, Fail> {
+        let name = check_display_name(name).map_err(|e| Fail::bad("display_name", e))?;
+        let done = self.conn.execute(
+            "UPDATE users SET display_name = ?2, display_key = ?3, updated = ?4 WHERE id = ?1",
+            params![id, name, display_key(&name), at as i64],
+        );
+        if let Err(e) = done {
+            return Err(taken(&e).unwrap_or_else(|| Fail::db(e)));
+        }
+        self.user(id)?.ok_or_else(|| Fail::new(404, None, "no such account"))
+    }
+
+    /// Disables (or enables) an account. A disabled one can't sign in, its
+    /// sessions are gone, and its name isn't given out for its keys.
+    pub fn set_disabled(&self, id: i64, disabled: bool, at: u64) -> Result<(), Fail> {
+        self.conn.execute("UPDATE users SET disabled = ?2, updated = ?3 WHERE id = ?1", params![id, disabled as i64, at as i64]).map_err(Fail::db)?;
+        if disabled {
+            self.drop_sessions(id, None)?;
+        }
+        Ok(())
+    }
+
+    /// Makes an account a super admin, or not.
+    pub fn set_super_admin(&self, id: i64, on: bool, at: u64) -> Result<(), Fail> {
+        self.conn.execute("UPDATE users SET super_admin = ?2, updated = ?3 WHERE id = ?1", params![id, on as i64, at as i64]).map_err(Fail::db)?;
+        Ok(())
+    }
+
+    /// When any of `user`'s sessions was last used (0: none).
+    pub fn last_seen(&self, user: i64) -> Result<u64, Fail> {
+        let t: i64 = self.conn.query_row("SELECT COALESCE(MAX(last_used), 0) FROM sessions WHERE user_id = ?1", [user], |r| r.get(0)).map_err(Fail::db)?;
+        Ok(t.max(0) as u64)
+    }
+
+    /// Deletes an account, its sessions and its keys.
+    pub fn delete(&self, id: i64) -> Result<(), Fail> {
+        self.conn.execute("DELETE FROM users WHERE id = ?1", [id]).map_err(Fail::db)?;
+        Ok(())
+    }
+
+    // ---- sessions ----
+
+    pub fn new_session(&self, user: i64, token_sha256: &[u8; 32], label: &str, at: u64) -> Result<(), Fail> {
+        self.conn
+            .execute(
+                "INSERT INTO sessions (token_sha256, user_id, created, last_used, expires, label) VALUES (?1, ?2, ?3, ?3, ?4, ?5)",
+                params![&token_sha256[..], user, at as i64, (at + SESSION_SECS) as i64, label],
+            )
+            .map_err(Fail::db)?;
+        Ok(())
+    }
+
+    /// The account a session token's hash belongs to, if the session is
+    /// live and the account enabled. Using it pushes its end back.
+    pub fn session_user(&self, token_sha256: &[u8; 32], at: u64) -> Result<Option<User>, Fail> {
+        let found: Option<(i64, i64, i64)> = self
+            .conn
+            .query_row("SELECT user_id, last_used, expires FROM sessions WHERE token_sha256 = ?1", [&token_sha256[..]], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()
+            .map_err(Fail::db)?;
+        let Some((user, last_used, expires)) = found else { return Ok(None) };
+        if (expires.max(0) as u64) <= at {
+            self.drop_session(token_sha256)?;
+            return Ok(None);
+        }
+        let Some(u) = self.user(user)?.filter(|u| !u.disabled) else { return Ok(None) };
+        if at.saturating_sub(last_used.max(0) as u64) >= TOUCH_EVERY {
+            self.conn
+                .execute("UPDATE sessions SET last_used = ?2, expires = ?3 WHERE token_sha256 = ?1", params![&token_sha256[..], at as i64, (at + SESSION_SECS) as i64])
+                .map_err(Fail::db)?;
+        }
+        Ok(Some(u))
+    }
+
+    pub fn drop_session(&self, token_sha256: &[u8; 32]) -> Result<(), Fail> {
+        self.conn.execute("DELETE FROM sessions WHERE token_sha256 = ?1", [&token_sha256[..]]).map_err(Fail::db)?;
+        Ok(())
+    }
+
+    /// Ends every session of `user`, except `keep`'s. How many ended.
+    pub fn drop_sessions(&self, user: i64, keep: Option<&[u8; 32]>) -> Result<usize, Fail> {
+        let keep: &[u8] = keep.map_or(&[], |k| &k[..]);
+        self.conn.execute("DELETE FROM sessions WHERE user_id = ?1 AND token_sha256 != ?2", params![user, keep]).map_err(Fail::db)
+    }
+
+    pub fn sessions(&self, user: i64) -> Result<Vec<Session>, Fail> {
+        let mut st = self.conn.prepare("SELECT created, last_used, expires, label FROM sessions WHERE user_id = ?1 ORDER BY last_used DESC").map_err(Fail::db)?;
+        let rows = st
+            .query_map([user], |r| {
+                Ok(Session { created: r.get::<_, i64>(0)?.max(0) as u64, last_used: r.get::<_, i64>(1)?.max(0) as u64, expires: r.get::<_, i64>(2)?.max(0) as u64, label: r.get(3)? })
+            })
+            .map_err(Fail::db)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Fail::db)
+    }
+
+    /// Drops sessions that have run out.
+    pub fn tidy(&self, at: u64) -> Result<usize, Fail> {
+        self.conn.execute("DELETE FROM sessions WHERE expires <= ?1", [at as i64]).map_err(Fail::db)
+    }
+
+    // ---- SixM keys ----
+
+    /// Links `key` (64 hex, checked by the caller's signature check) to
+    /// `user`. A key is on one account only: one linked elsewhere moves here,
+    /// since whoever holds the key file just proved it.
+    pub fn link_key(&self, user: i64, key: &str, at: u64) -> Result<(), Fail> {
+        let mine = self.keys(user)?;
+        if mine.iter().any(|k| k.key == key) {
+            return Ok(());
+        }
+        if mine.len() >= MAX_KEYS {
+            return Err(Fail::new(409, Some("key"), format!("An account holds at most {MAX_KEYS} SixM keys.")));
+        }
+        self.conn
+            .execute(
+                "INSERT INTO player_keys (key, user_id, linked) VALUES (?1, ?2, ?3) ON CONFLICT(key) DO UPDATE SET user_id = excluded.user_id, linked = excluded.linked",
+                params![key, user, at as i64],
+            )
+            .map_err(Fail::db)?;
+        Ok(())
+    }
+
+    pub fn keys(&self, user: i64) -> Result<Vec<LinkedKey>, Fail> {
+        let mut st = self.conn.prepare("SELECT key, linked FROM player_keys WHERE user_id = ?1 ORDER BY linked").map_err(Fail::db)?;
+        let rows = st.query_map([user], |r| Ok(LinkedKey { key: r.get(0)?, linked: r.get::<_, i64>(1)?.max(0) as u64 })).map_err(Fail::db)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Fail::db)
+    }
+
+    /// Takes `key` off `user`'s account; false if it isn't linked to it.
+    pub fn unlink_key(&self, user: i64, key: &str) -> Result<bool, Fail> {
+        let n = self.conn.execute("DELETE FROM player_keys WHERE key = ?1 AND user_id = ?2", params![key, user]).map_err(Fail::db)?;
+        Ok(n > 0)
+    }
+
+    /// The display name of the enabled account `key` is linked to.
+    pub fn player(&self, key: &str) -> Result<Option<String>, Fail> {
+        Ok(self.linked(key)?.map(|l| l.display_name))
+    }
+
+    /// The enabled account `key` is linked to, for a game server.
+    pub fn linked(&self, key: &str) -> Result<Option<Linked>, Fail> {
+        self.conn
+            .query_row(
+                "SELECT u.id, u.display_name, u.super_admin FROM player_keys k JOIN users u ON u.id = k.user_id WHERE k.key = ?1 AND u.disabled = 0",
+                [key],
+                |r| Ok(Linked { account: r.get::<_, i64>(0)?.to_string(), display_name: r.get(1)?, admin: r.get::<_, i64>(2)? != 0 }),
+            )
+            .optional()
+            .map_err(Fail::db)
+    }
+
+    // ---- game progress ----
+
+    /// `user`'s profile, if one was ever written.
+    pub fn profile(&self, user: i64) -> Result<Option<Profile>, Fail> {
+        self.conn
+            .query_row("SELECT data, version, updated, updated_by FROM profiles WHERE user_id = ?1", [user], |r| {
+                Ok(Profile { data: r.get(0)?, version: r.get::<_, i64>(1)?.max(0) as u64, updated: r.get::<_, i64>(2)?.max(0) as u64, updated_by: r.get(3)? })
+            })
+            .optional()
+            .map_err(Fail::db)
+    }
+
+    /// Writes `user`'s profile if `version` is the one kept (0: none yet).
+    /// `data` is JSON text, checked by the caller.
+    pub fn write_profile(&self, user: i64, data: &str, version: u64, by: &str, at: u64) -> Result<Written, Fail> {
+        let tx = self.conn.unchecked_transaction().map_err(Fail::db)?;
+        let kept = self.profile(user)?;
+        let have = kept.as_ref().map_or(0, |p| p.version);
+        if have != version {
+            let p = kept.unwrap_or(Profile { data: "{}".into(), version: 0, updated: 0, updated_by: String::new() });
+            return Ok(Written::Stale(p));
+        }
+        let next = have + 1;
+        tx.execute(
+            "INSERT INTO profiles (user_id, data, version, updated, updated_by) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, version = excluded.version, updated = excluded.updated, updated_by = excluded.updated_by",
+            params![user, data, next as i64, at as i64, by],
+        )
+        .map_err(Fail::db)?;
+        tx.commit().map_err(Fail::db)?;
+        Ok(Written::Done(next))
+    }
+
+    /// Empties `user`'s profile. Its version still goes up, so a game server
+    /// holding the old one can't write it back. False if there was none.
+    pub fn reset_profile(&self, user: i64, at: u64) -> Result<bool, Fail> {
+        let n = self
+            .conn
+            .execute("UPDATE profiles SET data = '{}', version = version + 1, updated = ?2, updated_by = 'admin' WHERE user_id = ?1", params![user, at as i64])
+            .map_err(Fail::db)?;
+        Ok(n > 0)
+    }
+}
+
+// ---- passwords ----
+
+fn argon() -> Argon2<'static> {
+    // The constants are valid argon2 parameters.
+    let params = Params::new(M_COST, T_COST, P_COST, None).unwrap_or_default();
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+}
+
+/// `password`'s argon2id hash, as a PHC string.
+pub fn hash_password(password: &str) -> Result<String, String> {
+    let mut salt = [0u8; 16];
+    SystemRandom::new().fill(&mut salt).map_err(|_| "no randomness".to_owned())?;
+    let salt = SaltString::encode_b64(&salt).map_err(|e| e.to_string())?;
+    argon().hash_password(password.as_bytes(), &salt).map(|h| h.to_string()).map_err(|e| e.to_string())
+}
+
+/// Whether `password` is the one `hash` was made from.
+pub fn verify_password(hash: &str, password: &str) -> bool {
+    PasswordHash::new(hash).is_ok_and(|h| argon().verify_password(password.as_bytes(), &h).is_ok())
+}
+
+/// Whether `hash` was made with other settings than today's (then it is
+/// made again at the next sign-in).
+pub fn needs_rehash(hash: &str) -> bool {
+    let Ok(h) = PasswordHash::new(hash) else { return true };
+    let costs = Params::try_from(&h).ok().map(|p| (p.m_cost(), p.t_cost(), p.p_cost()));
+    h.algorithm != Algorithm::Argon2id.ident() || h.version != Some(Version::V0x13 as u32) || costs != Some((M_COST, T_COST, P_COST))
+}
+
+/// The checks a new password goes through.
+pub fn check_new_password(password: &str, email: &str, name: &str) -> Result<(), Fail> {
+    check_password(password, email, name).map_err(|e| Fail::bad("password", e))
+}
+
+// ---- tokens ----
+
+/// `n` random bytes.
+pub fn random<const N: usize>() -> Result<[u8; N], String> {
+    let mut b = [0u8; N];
+    SystemRandom::new().fill(&mut b).map_err(|_| "no randomness".to_owned())?;
+    Ok(b)
+}
+
+/// base64url without padding.
+pub fn base64url(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..=chunk.len() {
+            out.push(char::from(ABC[((n >> (18 - 6 * i)) & 63) as usize]));
+        }
+    }
+    out
+}
+
+/// A new session token (32 random bytes, base64url), and its SHA-256.
+pub fn new_token() -> Result<(String, [u8; 32]), String> {
+    let token = base64url(&random::<32>()?);
+    let hash = token_hash(&token);
+    Ok((token, hash))
+}
+
+pub fn token_hash(token: &str) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    out.copy_from_slice(ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref());
+    out
+}
+
+/// A temporary password for `user reset-password`: 16 letters and digits.
+pub fn temporary_password() -> Result<String, String> {
+    const ABC: &[u8] = b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let bytes = random::<16>()?;
+    Ok(bytes.iter().map(|b| char::from(ABC[usize::from(*b) % ABC.len()])).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db(name: &str) -> Db {
+        let dir = std::env::temp_dir().join(format!("gameroo-accounts-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Db::open(&db_path(&dir)).unwrap()
+    }
+
+    #[test]
+    fn base64url_matches_the_standard() {
+        assert_eq!(base64url(b""), "");
+        assert_eq!(base64url(b"f"), "Zg");
+        assert_eq!(base64url(b"fo"), "Zm8");
+        assert_eq!(base64url(b"foo"), "Zm9v");
+        assert_eq!(base64url(&[0xfb, 0xff]), "-_8");
+        assert_eq!(new_token().unwrap().0.len(), 43);
+    }
+
+    #[test]
+    fn passwords_hash_and_check() {
+        let h = hash_password("correct horse battery").unwrap();
+        assert!(h.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"), "{h}");
+        assert!(verify_password(&h, "correct horse battery"));
+        assert!(!verify_password(&h, "correct horse batterz"));
+        assert!(!needs_rehash(&h));
+        let weaker = Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::new(8 * 1024, 1, 1, None).unwrap());
+        let old = weaker.hash_password(b"pw", &SaltString::encode_b64(&[1; 16]).unwrap()).unwrap().to_string();
+        assert!(needs_rehash(&old));
+        assert!(verify_password(&old, "pw"), "old settings still verify (they are in the string)");
+        assert!(!verify_password("not a hash", "pw"));
+    }
+
+    #[test]
+    fn the_store_keeps_names_unique_and_migrates_once() {
+        let d = db("store");
+        let u = d.create_user("Roo Racer", "Roo@Example.com", "h", 10).unwrap();
+        assert_eq!((u.display_name.as_str(), u.email.as_str()), ("Roo Racer", "roo@example.com"));
+        assert_eq!(d.create_user("roo RACER", "b@example.com", "h", 10).unwrap_err().field, Some("display_name"));
+        assert_eq!(d.create_user("Other", "ROO@example.com", "h", 10).unwrap_err().status, 409);
+        assert_eq!(d.find("ROO racer").unwrap().unwrap().0.id, u.id);
+        assert_eq!(d.find("roo@EXAMPLE.com").unwrap().unwrap().0.id, u.id);
+        assert!(d.find("nobody").unwrap().is_none());
+        // Opening again runs no migration twice.
+        let path = d.conn.path().unwrap().to_owned();
+        drop(d);
+        let again = Db::open(Path::new(&path)).unwrap();
+        assert_eq!(again.list().unwrap().len(), 1);
+        let versions: i64 = again.conn.query_row("SELECT COUNT(*) FROM migrations", [], |r| r.get(0)).unwrap();
+        assert_eq!(versions, MIGRATIONS.len() as i64);
+        let mode: String = again.conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        assert_eq!(mode, "wal");
+    }
+
+    #[test]
+    fn sessions_run_out_and_keys_move() {
+        let d = db("sessions");
+        let a = d.create_user("Alpha", "a@example.com", "h", 0).unwrap();
+        let b = d.create_user("Bravo", "b@example.com", "h", 0).unwrap();
+        let (_, t) = new_token().unwrap();
+        d.new_session(a.id, &t, "test", 100).unwrap();
+        assert_eq!(d.session_user(&t, 200).unwrap().unwrap().id, a.id);
+        // Used late on: pushed back.
+        assert!(d.session_user(&t, 100 + SESSION_SECS - 1).unwrap().is_some());
+        assert!(d.session_user(&t, 100 + SESSION_SECS + 10).unwrap().is_some(), "slid");
+        assert!(d.session_user(&t, 100 + 3 * SESSION_SECS).unwrap().is_none());
+        let key = "a".repeat(64);
+        d.link_key(a.id, &key, 1).unwrap();
+        assert_eq!(d.player(&key).unwrap().as_deref(), Some("Alpha"));
+        d.link_key(b.id, &key, 2).unwrap();
+        assert_eq!(d.player(&key).unwrap().as_deref(), Some("Bravo"));
+        assert!(d.keys(a.id).unwrap().is_empty());
+        d.set_disabled(b.id, true, 3).unwrap();
+        assert_eq!(d.player(&key).unwrap(), None);
+        d.delete(b.id).unwrap();
+        assert!(d.keys(b.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn profiles_go_up_a_version_a_write() {
+        let d = db("profiles");
+        let a = d.create_user("Alpha", "a@example.com", "h", 0).unwrap();
+        assert_eq!(d.profile(a.id).unwrap(), None);
+        assert_eq!(d.write_profile(a.id, r#"{"level":2}"#, 0, "k1", 10).unwrap(), Written::Done(1));
+        assert_eq!(d.write_profile(a.id, r#"{"level":3}"#, 1, "k2", 11).unwrap(), Written::Done(2));
+        // An old version: refused, with what is kept.
+        let Written::Stale(p) = d.write_profile(a.id, r#"{"level":1}"#, 1, "k1", 12).unwrap() else { panic!("stale") };
+        assert_eq!((p.data.as_str(), p.version, p.updated_by.as_str()), (r#"{"level":3}"#, 2, "k2"));
+        assert!(matches!(d.write_profile(a.id, "{}", 0, "k1", 12).unwrap(), Written::Stale(_)));
+        // A reset empties it and still goes up.
+        assert!(d.reset_profile(a.id, 13).unwrap());
+        let p = d.profile(a.id).unwrap().unwrap();
+        assert_eq!((p.data.as_str(), p.version, p.updated_by.as_str()), ("{}", 3, "admin"));
+        assert!(matches!(d.write_profile(a.id, "{}", 2, "k1", 14).unwrap(), Written::Stale(_)));
+        let b = d.create_user("Bravo", "b@example.com", "h", 0).unwrap();
+        assert!(!d.reset_profile(b.id, 1).unwrap(), "none to reset");
+        // Deleting the account deletes its profile.
+        d.delete(a.id).unwrap();
+        assert_eq!(d.profile(a.id).unwrap(), None);
+        // A key's link and unlink.
+        let key = "c".repeat(64);
+        d.link_key(b.id, &key, 1).unwrap();
+        assert_eq!(d.linked(&key).unwrap(), Some(Linked { account: b.id.to_string(), display_name: "Bravo".into(), admin: false }));
+        d.set_super_admin(b.id, true, 2).unwrap();
+        assert!(d.linked(&key).unwrap().unwrap().admin);
+        assert!(d.user(b.id).unwrap().unwrap().super_admin);
+        assert!(d.find("bravo").unwrap().unwrap().0.super_admin, "find reads the hash after the flag");
+        assert!(!d.unlink_key(b.id + 100, &key).unwrap(), "not another account's");
+        assert!(d.unlink_key(b.id, &key).unwrap());
+        assert_eq!(d.linked(&key).unwrap(), None);
+    }
+}

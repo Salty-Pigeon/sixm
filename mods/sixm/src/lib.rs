@@ -27,6 +27,7 @@ mod crash_place;
 mod crash_receipt;
 mod fatal;
 mod gamemode;
+mod launcher_only;
 mod ending;
 mod recorder;
 mod crashfix;
@@ -320,6 +321,7 @@ fn main(m: Mod) {
         if !switching {
             timed(&ticker, "menu", || menu::tick(&ticker));
         }
+        launcher_only::tick(&ticker);
         console::focus(&ticker);
         if !switching {
             timed(&ticker, "update", || update::tick(&ticker, net::joined()));
@@ -383,7 +385,10 @@ fn main(m: Mod) {
         leftovers::save(&unloader);
     });
     leftovers::load(&m);
-    net::rejoin(&m);
+    // GameRoo: only a start by the launcher (or a reload) joins anything.
+    if launcher_only::at_load(&m, net::reload_pending(&m)) {
+        net::rejoin(&m);
+    }
     m.log("on: `mod sixm help`");
 }
 
@@ -516,6 +521,13 @@ fn queue(m: &Mod, kind: Kind, model: u64, ahead: f32, walk_to: Option<Vector3>) 
 pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
     let mut w = line.split_whitespace();
     let player_model = || game::player_ped(m).and_then(|p| world::model_of(m, p)).unwrap_or(world::PLAYER_MODEL_FALLBACK);
+    {
+        let mut all = line.split_whitespace();
+        let name = all.next().unwrap_or("help");
+        if let Some(why) = launcher_only::console_refuses(name, &all.collect::<Vec<_>>()) {
+            return Err(why.into());
+        }
+    }
     match w.next().unwrap_or("help") {
         "help" => Ok(HELP.into()),
         "peoplestate" => {

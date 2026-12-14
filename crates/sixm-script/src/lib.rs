@@ -410,6 +410,13 @@ impl Vm {
         self.guarded(|| Ok(ask_all(&self.handlers, event, &args))).unwrap_or_else(|e| (true, vec![e]))
     }
 
+    /// Calls `f`, a function the resource gave the host (a callback for an
+    /// answer that came later), with `args`, under the time limit.
+    pub fn call(&self, f: &Function, args: &[Json]) -> Result<(), String> {
+        let args = self.args(None, args)?;
+        self.guarded(|| f.call::<()>(args))
+    }
+
     /// Whether the resource listens for local event `event`.
     pub fn handles(&self, event: &str) -> bool {
         matches!(self.handlers.raw_get::<Value>(event), Ok(Value::Table(_)))

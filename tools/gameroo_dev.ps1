@@ -53,7 +53,7 @@ $building = !$Lua -and !$SkipBuild
 $gameToo = !$Lua -and !$NoGame
 
 # 1. Close what would hold the old build.
-Close-All (Get-From 'sixm-launcher' $root) 'the GameRoo launcher'
+Close-All (@(Get-From 'sixm-launcher' $root) + @(Get-From 'GameRoo Launcher' $root)) 'the GameRoo launcher'
 if ($gameToo -or $building) {
     $game = @(Get-Process -Name 'game_scarlett_master' -ErrorAction SilentlyContinue)
     if ($game.Count) {
@@ -99,7 +99,7 @@ if (!$keepServer) {
 if ($gameToo) {
     if (!$Join) { $Join = "127.0.0.1:$port" }
     Write-Step "Starting the game, joining $Join (press Play in VODKA if it asks)"
-    & (Join-Path $dist 'sixm-launcher.exe') --join $Join
+    & (Join-Path $dist 'GameRoo Launcher.exe') --join $Join
     if ($LASTEXITCODE) { Stop-Dev "The launcher stopped (exit $LASTEXITCODE)." }
 }
 

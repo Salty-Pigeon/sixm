@@ -29,17 +29,102 @@ and invincibility are held per resource and end when it stops.
 Not yet: seating a player in a vehicle (needs `ride.rs`'s seat protection),
 removing weapons and ammunition, blips and markers, a server-side death event.
 
+## Played only through the launcher
+
+`mods/sixm/src/launcher_only.rs` (`LOCKED`) makes this build GameRoo's only:
+
+- The launcher starts the game only to join a server. Each launch leaves
+  `gameroo-launch.txt` (the time) in `mods-data\sixm`. A game the DLL finds
+  without a fresh ticket (15 minutes) joins nothing. The player is told to
+  use the launcher, and the game closes. A reload in a running game is let
+  through.
+- F8 opens SixM's settings (keys, voice, name). The server browser never shows.
+  The F9 console can't `connect`, change the list `site`, open the `menu`, or
+  `join` other than as the launcher does (address and fingerprint).
+- A name is asked for before the first join, since there is no list to come
+  back to.
+- F3 is the server's `peds` resource. Its `menu` visibility row is set to
+  `admin` by the gameroo resource (`server/shop.luau`), so only admins open it.
+
 ## Launcher
 
-Double-clicked, `sixm-launcher.exe` opens a window (`apps/sixm-launcher/src/gui.rs`,
-eframe): runner, game, server to join, Play, Check, Open mods folder, and a
-log of what it did. With options it is the command-line launcher
-(`launcher.bat --help`); being a window program, PowerShell doesn't wait for
-it, so scripts use `Start-Process -Wait` or `launcher.bat`.
+Double-clicked, `GameRoo Launcher.exe` opens a window (`apps/sixm-launcher/src/gui.rs`,
+eframe): PLAY (the official servers, or a server box without a hub), FORGE
+(the map library and the local Forge server), SETTINGS (the hub and updates,
+runner, game, mods folder, Check setup, Developer), the account panel, and an
+Activity log at the bottom. Enter does the current tab's main action (on PLAY:
+the server played last); Ctrl+1/2/3 switch tabs. The window opens at
+1180 x 760 (at least 960 x 640; a saved size smaller than that is ignored).
 
-Joining: `--join SERVER`, or the window's server box, joins once the game is
-up, through the mod's "join the last server at start" (turned off by
-`no-autojoin.txt`).
+Cargo builds `sixm-launcher.exe`; players get it as `GameRoo Launcher.exe`:
+the player ZIP (`apps/sixm-launcher/package.ps1`) holds it under that name,
+with a short `README.txt`, `LICENSE` and the `content\` seed, and the hub
+lists it as `GameRoo-Launcher.exe` (hub file names have no spaces). A
+launcher updates itself in place under whatever name it has.
+
+### Command line
+
+With options the exe is the command-line launcher and writes to the console it
+was started from: `& '.\GameRoo Launcher.exe' --help`. Being a window program,
+PowerShell doesn't wait for it, so scripts use `Start-Process -Wait`.
+
+- `--check`: print the runner, game, mods, save data and shader cache paths;
+  change nothing.
+- `--install-only`, `--setup` (paste the runner and game paths),
+  `--open-mods`, `--profile FILE`, `--mods-dir FOLDER` (this launch's mods
+  folder; pass the same to `--open-mods`), `--set-vodka-mods`.
+- `--join SERVER`: join once the game is up, through the mod's "join the last
+  server at start" (turned off by `no-autojoin.txt`).
+- `--verify-host-package`, `--has-hub`: for packaging.
+
+### Play while the game is running
+
+Nothing is installed while the game runs (it holds the files). Play on a
+server card then asks the running game to join it: a line
+`<id> mod sixm join <host:port> <fingerprint>` is appended to the game's
+control file (`LARP_CONTROL`, else `larp\control.txt` in the game's local
+folder: the profile's `local_app_data`, Neo's own `Local`, or `LOCALAPPDATA`;
+for VODKA always `LOCALAPPDATA`), as `sixm-server`'s `sixm://` links do. The
+address and fingerprint are checked strictly first. If SixM isn't installed,
+or isn't the build the hub offers, the launcher says to close the game to
+update instead. Start without joining just says the game is already running.
+
+### Runners, Neo and extra mods
+
+The host bridge (`sixm_host.dll`) is embedded in the exe, verified, and
+installed where the runner's native DLL loader scans (an earlier duplicate
+that would hide it is repaired; changed files are backed up). No runner
+executable is patched; runners that already supply SixM's complete API
+initialise the client themselves. The host's startup log is
+`larp\logs\sixm-host.log` in the game's local folder.
+
+Neo defaults to its own installation's data and cache and an isolated SixM
+profile; new Neo profiles open SixM with Home (Neo uses F7 for its camera),
+and existing bindings are kept. Explicit profile paths still apply. Don't
+point Neo at the regular LARP shader cache: the formats differ.
+
+Extra LARP mods (trusted, compatible DLLs, not ZIPs or nested folders) go
+beside `sixm.dll` in `%LOCALAPPDATA%\larp\mods-gameroo` (SETTINGS → Open mods
+folder, or `--open-mods`).
+
+A manual install (no launcher) copies both `sixm_host.dll` and `sixm.dll`
+into the runner's scanned mods folder, usually the `mods` folder beside
+`larp.exe`, with the game closed; keep one host copy, and API-enabled runners
+must use that folder as `LARP_MODS`.
+
+### Building the launcher
+
+`tools/build_launcher.ps1` (in an MSVC developer shell) fetches and hash-checks
+the pinned host, or takes `-HostDll` for an existing verified build
+(`-Offline` avoids downloads). Release builds need the embedded host, and
+`package.ps1` verifies it. `apps/sixm-launcher/host-source.json` links the
+exact host source commit; no host binaries are stored in Git.
+
+The icon is `apps/sixm-launcher/assets/gameroo.ico` (made by
+`assets/make_icon.ps1`, which also writes 256 px and 32 px PNGs). `build.rs`
+links it into the exe with its version info (GameRoo Launcher, version
+`LAUNCHER_RELEASE`.0.0.0) as a `.res` for the MSVC linker, without a resource
+compiler; the window takes its 64 px image at run time.
 
 ### The GameRoo hub: server list and updates
 

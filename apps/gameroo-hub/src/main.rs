@@ -1,12 +1,13 @@
 //! `gameroo-hub`: `serve` the hub, make an admin `token`, `publish` a
-//! release from the release PC, or `show` what is live. See README.md.
+//! release from the release PC, `show` what is live, or look after player
+//! accounts (`user`). See README.md.
 
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
 use gameroo_hub::client::{Changes, Publish, load_key, new_token, parse_server, publish, show};
-use gameroo_hub::{Config, serve};
+use gameroo_hub::{Config, accounts, serve};
 
 #[derive(Parser)]
 #[command(name = "gameroo-hub", about = "The GameRoo hub: server list, signed channel manifests and their files.")]
@@ -75,6 +76,13 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Look after player accounts (works on data_dir/accounts.db directly).
+    User {
+        #[arg(long, default_value = "hub.toml")]
+        config: PathBuf,
+        #[command(subcommand)]
+        action: UserAction,
+    },
     /// Print the live manifest after verifying it.
     Show {
         #[arg(long)]
@@ -88,6 +96,31 @@ enum Command {
         #[arg(long)]
         key: Option<PathBuf>,
     },
+}
+
+/// `<who>` is an account's display name (any case) or its email.
+#[derive(Subcommand)]
+enum UserAction {
+    /// Every account: id, name, email, whether disabled.
+    List,
+    /// One account, its sessions, its SixM keys and its game progress.
+    Show { who: String },
+    /// Empties its game progress (level, credits, items) on every server.
+    ResetProfile { who: String },
+    /// Sets a temporary password (printed once) and ends its sessions.
+    ResetPassword { who: String },
+    /// Stops it signing in and ends its sessions.
+    Disable { who: String },
+    Enable { who: String },
+    /// Makes it a super admin: an admin on every official server, and of
+    /// the hub's admin page (/admin).
+    Promote { who: String },
+    /// Takes super admin away.
+    Demote { who: String },
+    /// Gives it another display name.
+    Rename { who: String, new: String },
+    /// Deletes it, its sessions and its SixM key links.
+    Delete { who: String },
 }
 
 fn main() {
@@ -130,6 +163,7 @@ fn main() {
             let p = Publish { hub, token, key: load_key(&key)?, channel, new, dry_run, changes };
             publish(&p, &mut std::io::stdout()).map(|_| ())
         })(),
+        Command::User { config, action } => user(&config, action),
         Command::Show { hub, channel, release_key, key } => (|| {
             let release_key = match (release_key, key) {
                 (Some(k), _) => k.trim().to_ascii_lowercase(),
@@ -144,6 +178,106 @@ fn main() {
         eprintln!("gameroo-hub: {e}");
         std::process::exit(1);
     }
+}
+
+/// `gameroo-hub user ...`: straight on the store, which the running hub
+/// shares (SQLite takes turns).
+fn user(config: &std::path::Path, action: UserAction) -> Result<(), String> {
+    let config = Config::load(config)?;
+    let db = accounts::Db::open(&accounts::db_path(&config.data_dir))?;
+    let find = |who: &str| -> Result<accounts::User, String> {
+        db.find(who).map_err(|e| e.to_string())?.map(|(u, _)| u).ok_or_else(|| format!("no account named or with the email `{who}`"))
+    };
+    let t = accounts::now();
+    match action {
+        UserAction::List => {
+            let all = db.list().map_err(|e| e.to_string())?;
+            for u in &all {
+                println!(
+                    "{:>6}  {:<20}  {}{}{}",
+                    u.id,
+                    u.display_name,
+                    u.email,
+                    if u.super_admin { "  (super admin)" } else { "" },
+                    if u.disabled { "  (disabled)" } else { "" }
+                );
+            }
+            println!("{} account(s)", all.len());
+        }
+        UserAction::Show { who } => {
+            let u = find(&who)?;
+            println!("id        {}", u.id);
+            println!("name      {}", u.display_name);
+            println!("email     {}", u.email);
+            println!("created   {}", u.created);
+            println!("updated   {}", u.updated);
+            println!("disabled  {}", u.disabled);
+            println!("super     {}", u.super_admin);
+            for s in db.sessions(u.id).map_err(|e| e.to_string())? {
+                println!("session   made {}, last used {}, ends {}  {}", s.created, s.last_used, s.expires, s.label);
+            }
+            for k in db.keys(u.id).map_err(|e| e.to_string())? {
+                println!("sixm key  {} (linked {})", k.key, k.linked);
+            }
+            match db.profile(u.id).map_err(|e| e.to_string())? {
+                None => println!("profile   none yet"),
+                Some(p) => {
+                    let v: serde_json::Value = serde_json::from_str(&p.data).unwrap_or_default();
+                    let field = |k: &str| v.get(k).map_or("-".to_owned(), |x| x.to_string());
+                    let by = if p.updated_by.len() > 16 { format!("server {}…", &p.updated_by[..16]) } else { p.updated_by.clone() };
+                    println!("profile   version {}, {} bytes, updated {} by {by}", p.version, p.data.len(), p.updated);
+                    println!("progress  level {}, credits {}, games {}, wins {}", field("level"), field("credits"), field("games"), field("wins"));
+                }
+            }
+        }
+        UserAction::ResetProfile { who } => {
+            let u = find(&who)?;
+            if db.reset_profile(u.id, t).map_err(|e| e.to_string())? {
+                println!("{}: game progress emptied. A server that has it loaded reloads it at its next save.", u.display_name);
+            } else {
+                println!("{}: there was no game progress to reset.", u.display_name);
+            }
+        }
+        UserAction::ResetPassword { who } => {
+            let u = find(&who)?;
+            let temporary = accounts::temporary_password()?;
+            db.set_password_hash(u.id, &accounts::hash_password(&temporary)?, t).map_err(|e| e.to_string())?;
+            let ended = db.drop_sessions(u.id, None).map_err(|e| e.to_string())?;
+            println!("{}: temporary password {temporary}", u.display_name);
+            println!("{ended} session(s) ended. Give the player this password; they should change it after signing in.");
+        }
+        UserAction::Disable { who } => {
+            let u = find(&who)?;
+            db.set_disabled(u.id, true, t).map_err(|e| e.to_string())?;
+            println!("{}: disabled; its sessions have ended.", u.display_name);
+        }
+        UserAction::Enable { who } => {
+            let u = find(&who)?;
+            db.set_disabled(u.id, false, t).map_err(|e| e.to_string())?;
+            println!("{}: enabled.", u.display_name);
+        }
+        UserAction::Promote { who } => {
+            let u = find(&who)?;
+            db.set_super_admin(u.id, true, t).map_err(|e| e.to_string())?;
+            println!("{}: super admin. Servers see it the next time the player joins.", u.display_name);
+        }
+        UserAction::Demote { who } => {
+            let u = find(&who)?;
+            db.set_super_admin(u.id, false, t).map_err(|e| e.to_string())?;
+            println!("{}: no longer a super admin. Servers see it the next time the player joins.", u.display_name);
+        }
+        UserAction::Rename { who, new } => {
+            let u = find(&who)?;
+            let renamed = db.rename(u.id, &new, t).map_err(|e| e.to_string())?;
+            println!("{} is now {}.", u.display_name, renamed.display_name);
+        }
+        UserAction::Delete { who } => {
+            let u = find(&who)?;
+            db.delete(u.id).map_err(|e| e.to_string())?;
+            println!("{} ({}) deleted.", u.display_name, u.email);
+        }
+    }
+    Ok(())
 }
 
 fn serve_with(path: &std::path::Path) -> Result<(), String> {

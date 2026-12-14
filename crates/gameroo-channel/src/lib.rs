@@ -6,11 +6,14 @@
 //! - [`FileRef::check_bytes`]: a downloaded file is the one named.
 //! - [`resource`]: resource zips, packed and unpacked by the same rules.
 //! - [`live`]: a hub's live listings, and checking one against a manifest.
+//! - [`account`]: the rules for an account's name, email and password, and
+//!   the message a SixM key signs to be linked to one.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub mod account;
 pub mod live;
 pub mod resource;
 

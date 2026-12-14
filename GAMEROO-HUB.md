@@ -1,10 +1,11 @@
 # GameRoo hub
 
-One small web service that the GameRoo launcher talks to. It does three things:
+One small web service that the GameRoo launcher talks to. It does these things:
 
 1. **Server list.** It shows only the official servers, with live status.
 2. **Updates.** It delivers the launcher, `sixm.dll`, `sixm-server.exe`, and content such as the `forge` resource.
-3. Later, it will host shared maps. That is the reason for a real service and not static files.
+3. **Accounts**, which are optional: a display name, an email and a password, linked to the player's SixM key.
+4. Later, it will host shared maps. That is the reason for a real service and not static files.
 
 It lives in `apps/gameroo-hub`, a single binary. `crates/gameroo-channel` holds the format both sides share.
 
@@ -43,7 +44,7 @@ Rollback protection:
   "seq": 7,
   "published": 1765700000,
   "notes": "Forge: snapping fixes",
-  "launcher": { "release": 3, "file": { "name": "sixm-launcher.exe", "sha256": "…", "size": 123 } },
+  "launcher": { "release": 3, "file": { "name": "GameRoo-Launcher.exe", "sha256": "…", "size": 123 } },
   "package":  { "file": { "name": "GameRoo-Launcher.zip", "sha256": "…", "size": 123 } },
   "client":   { "release": 18801, "file": { "name": "sixm.dll", "sha256": "…", "size": 123 } },
   "server":   { "release": 18801, "file": { "name": "sixm-server.exe", "sha256": "…", "size": 123 } },
@@ -175,7 +176,91 @@ Status codes for admin requests:
 
 A file upload answers `201` when the file is stored and `200` when the hub already has it.
 
-Rate limits are per IP: separate token buckets for reads, heartbeats and admin requests. Request bodies are capped.
+Rate limits are per IP: separate token buckets for reads, heartbeats, admin requests, account changes (sign-in and the like) and new accounts. Request bodies are capped.
+
+### Accounts
+
+Accounts are optional. Anyone can play without one, and the launcher never makes Play wait for one. Each account is linked to the player's SixM key. Official game servers look the key up when a player joins and keep the player's progress (level, credits, items) on the hub under the account (see [Game servers](#game-servers)). A player with no linked key plays as a guest, and a guest's progress isn't kept.
+
+Rules (`gameroo_channel::account`; the hub enforces them and the launcher checks them as the player types):
+- **Display name**: 3 to 20 characters, trimmed. Allowed are ASCII letters, digits, single spaces, `_`, `-` and `.`, with at least one letter or digit. Case doesn't count for uniqueness (`display_key` is the lower-case form). Reserved names, such as `admin`, `gameroo`, `moderator`, `staff`, `support`, `system` and `server`, are refused, whatever their case or punctuation. So is any name starting with `admin`, `gameroo`, `moderator`, `official`, `staff` or `support`.
+- **Email**: only its shape is checked, and it is at most 254 characters. It is stored in lower case and is unique. Nothing is sent to it yet and it is not verified, so there is no reset by email.
+- **Password**: 10 to 128 characters. It can't be the email, the part before the `@`, or the display name, in any case. It can't be one of a short built-in list of the most common passwords, or one character repeated.
+
+Sessions:
+- A session token is 32 random bytes, base64url, 43 characters.
+- The token is given out once. The hub keeps only its SHA-256.
+- It is sent as `Authorization: Bearer <token>`.
+- A session ends 90 days after it was last used.
+
+All bodies and answers are JSON, and bodies are at most 4 KiB. An error is `{"error": "...", "field": "..."}`. `field` is there when the error is about one field: `display_name`, `email`, `password`, `current`, `new`, `key`, `challenge` or `sig`.
+
+| | |
+|---|---|
+| `POST /v1/auth/register` | `{display_name, email, password, label?}` → `201 {token, user}`. `403` when registration is closed, `409` if the name or email is taken |
+| `POST /v1/auth/login` | `{login, password, label?}`, where `login` is the email or the display name, in any case → `{token, user}` |
+| `POST /v1/auth/logout` | Ends the current session |
+| `GET /v1/me` | `{id, display_name, email, created, linked_keys: [{key, linked}]}` |
+| `POST /v1/me/display-name` | `{display_name}` → the account, as in `/v1/me` |
+| `POST /v1/me/password` | `{current, new}` → `{ok, sessions_ended}`. Every other session of the account ends. A wrong `current` is `403`, not `401` |
+| `GET /v1/me/key-challenge` | `{challenge, expires}`. One open challenge per account, for 5 minutes, used once |
+| `POST /v1/me/keys` | `{key, challenge, sig}` → the account. `sig` is the SixM identity's signature (`larp_net::Identity::sign_hex`) of `gameroo-link-key\n<user id>\n<challenge>` |
+| `DELETE /v1/me/keys/<key>` | Unlinks one of the account's keys → the account. `404` if this account doesn't hold it. Game servers then treat that key as a guest |
+| `GET /v1/players/<key>` | Public: `{"display_name": ...}`, or `404` if the key isn't linked or its account is disabled. Never the email |
+
+`user` is the same object as `GET /v1/me`. `label` is a short note kept with the session, such as `GameRoo Launcher`.
+
+Signing in:
+- A wrong password and an unknown account get the same answer: `401 Wrong email/name or password.`
+- For an unknown account the password is still checked, against a dummy hash, so both take about as long.
+- A disabled account gets `403`, but only when the password is right.
+- Failures are counted per login, whether or not the account exists. Five are free. After that the login waits 1 s, then 2 s, 4 s and so on, up to 15 minutes, and is answered `429` with `Retry-After` until then. A success clears the count.
+- A wrong `current` password on `/v1/me/password` is throttled the same way, per account.
+
+Password hashes:
+- argon2id (19 MiB, 2 passes, 1 lane), kept as PHC strings.
+- A hash made with other settings is made again at the next sign-in.
+- At most 4 hashes are worked out at once.
+
+Linking a SixM key:
+- The signed message names the account and the purpose, so a signature can't be reused for another account or taken for something else the key signs.
+- A key belongs to one account. Proving it again from another account moves it there, because whoever holds the key file is the player.
+- An account holds at most 8 keys.
+
+Status codes: `400` for bad input, `401` for no session or one that has ended, `403` as above, `404` when `accounts = false` in `hub.toml`, `409` for a taken name or email or a stale challenge, `413` for a body that is too big, and `429` for too many tries.
+
+Per IP:
+- sign-ins and account changes: 30 a minute, 20 at once;
+- new accounts: 12 an hour, 5 at once.
+
+### Game servers
+
+Official game servers keep players' progress on the hub. Only servers whose key is allowed (the same set as heartbeats: any live channel's `servers` plus `extra_server_keys`) may call these routes, and every request is signed by the server's identity key, the one in `sixm-server.key`.
+
+Signing (`larp_net::game_api`): each request carries
+- `x-gameroo-key`: the server key (hex);
+- `x-gameroo-time`: unix seconds;
+- `x-gameroo-nonce`: 16 random bytes, hex;
+- `x-gameroo-sig`: the key's signature of `gameroo-game-request\n<key>\n<time>\n<nonce>\n<METHOD>\n<path>\n<sha256 of the body, hex>`.
+
+The path is the one the hub sees, so the hub must be served at the root of its address (a proxy may not add a prefix). The time must be within 300 s, and a nonce is accepted once per key while its time is still in range.
+
+| | |
+|---|---|
+| `POST /v1/game/lookup` | `{keys: [hex, ...]}` (at most 64) → `{players: {<key>: {account, display_name} or null}}`. `account` is the account id as a string. Unlinked keys and disabled accounts are `null` |
+| `GET /v1/game/profile/<account>` | `{data, version}`. An account with no progress yet is `{data: {}, version: 0}`. `404` for no such account or a disabled one |
+| `PUT /v1/game/profile/<account>` | `{data, version}`, where `version` is the one the server loaded → `{version}` (one higher). `data` must be a JSON object of at most 64 KiB. `409 {error, data, version}` with the hub's copy if someone else wrote first |
+
+Status codes: `400` malformed, or a clock more than 300 s off; `401` missing or bad signature, or a nonce seen before; `403` a key that isn't allowed; `404` accounts off, or no such account; `409` stale version; `413` too big; `429` too many requests; `503` if the hub is holding too many nonces.
+
+Rate limits: 1800 a minute (600 at once) per IP, and the same again per server key.
+
+What a server does with it (`apps/sixm-server/src/accounts.rs`):
+- It turns accounts on only when it is listed (`--list <hub>`) on a hub other than the public list.
+- When a player joins, it looks their key up. Until the hub answers, the player is "connecting"; if the hub can't be reached it tries again (1 s, doubling up to 60 s). A hub without accounts (`404`) makes everyone a guest.
+- Scripts load a profile once a player is known and save it whenever it changes. Saves are written behind: the newest copy goes out within about 5 s, one at a time per account, and again when the player leaves, the resource stops or the server shuts down (it waits up to 3 s then).
+- A `409` means another server wrote first: the server drops its copy, takes the hub's, logs it and tells the scripts (`account_reloaded`).
+- A failed save is kept and tried again with the same backoff; `400`, `404` and `413` are dropped and logged.
 
 ### Storage
 
@@ -183,10 +268,16 @@ Everything is kept under `data_dir`:
 - `channels/<name>/manifest.json` and `manifest.sig`
 - `channels/<name>/history/<seq>.json` and `<seq>.sig`
 - `files/<sha256>`
+- `accounts.db` (with `-wal` and `-shm` beside it): the accounts, in SQLite
 
 Every published manifest, the live one included, is also written to `history/`, and history is written first. At start the hub loads the highest `seq` that verifies, from either the live files or `history/`. So a publish that is cut short between the two files is still picked up.
 
-There is no database yet. When maps arrive, they will get SQLite under the same folder.
+`accounts.db`:
+- It is in WAL mode, and a `migrations` table records which schema steps have been applied.
+- Its tables are `users` (`id`, `display_name`, `display_key`, `email`, `password_hash`, `created`, `updated`, `disabled`), `sessions` (`token_sha256`, `user_id`, `created`, `last_used`, `expires`, `label`), `player_keys` (`key`, `user_id`, `linked`) and `profiles` (`user_id`, `data`, `version`, `updated`, `updated_by`: the game progress, as JSON, and the server key that last wrote it). `profiles` came in schema step 2, applied by itself at the first start of a hub that has it. Deleting an account deletes its profile.
+- SQLite is built into the binary (`rusqlite`'s `bundled`), so the hub needs no system library on Linux.
+
+Shared maps will go in the same database when they arrive.
 
 ### Config: `hub.toml`
 
@@ -199,6 +290,8 @@ admin_token_sha256 = "<hex>"     # `gameroo-hub token` prints a token and this
 trusted_proxy = "127.0.0.1"      # whose X-Forwarded-For is believed; omit to believe none
 extra_server_keys = []
 max_file_mib = 128
+accounts = true                  # player accounts; false: the account routes answer 404
+registration_open = true         # false: no new accounts (sign-in still works)
 ```
 
 ## The `gameroo-hub` binary
@@ -224,6 +317,18 @@ max_file_mib = 128
   5. Signs the manifest locally and publishes it.
 
   The key never leaves the PC.
+- `gameroo-hub user --config hub.toml <action>` looks after accounts. It works on `data_dir/accounts.db` directly, even while the hub runs. `<who>` is a display name, in any case, or an email:
+  - `list`
+  - `show <who>`: the account, its sessions, its SixM keys and a summary of its game progress
+  - `reset-profile <who>`: empties its game progress (level, credits, items). Servers that have it loaded get the empty copy at their next save
+  - `reset-password <who>`: prints a temporary password and ends every session. This is the only way to reset a password, because no email is sent.
+  - `disable <who>`: it can't sign in, its sessions end, and `/v1/players` stops naming it
+  - `enable <who>`
+  - `rename <who> <new>`
+  - `delete <who>`: also deletes its sessions and key links
+  - `promote <who>` / `demote <who>`: makes it a super admin, or not. A super admin:
+    - is an admin on every official server (`/v1/game/lookup` says `"admin": true`, and `sixm-server`'s `is_admin` counts it), from the next time the player joins;
+    - can sign in to the hub's admin page, `/admin`. The page lists every account with its email, progress, linked PCs and last sign-in, and can disable or enable an account, except a super admin's. It uses the account routes plus `GET /v1/staff/users` and `POST /v1/staff/users/<id>/disabled`, which answer only a super admin's session.
 - `gameroo-hub show --hub URL [--channel stable] (--release-key HEX | --key F)` prints the live manifest after verifying it. It needs the release key's public half to verify with, because the hub's word for it would prove nothing.
 
 `sixm-server` prints its key at start, on the line after the fingerprint: `server key <hex>`. That is the key `--add-server` needs. With `--list-story` it prints a second line, `server key (story mode) <hex>`.
@@ -247,7 +352,13 @@ With a hub:
 - Lists the manifest's `servers`, merged with live listings.
 - A live listing is used only if its `sig` verifies with its `key` and that key is in the manifest.
 - Each card shows the name, region, description, tags, players out of the maximum, and the status: Online, Offline, or Unknown when the hub can't be reached.
+- Each card also shows the player's ping to the server: signal bars and the time, green under 80 ms, yellow under 150 ms, red beyond, and "—" while measuring or when nothing answers. Ping is extra information only; the status still comes from the hub's heartbeats.
+  - While the tab shows, the launcher pings every server's `join` every 25 s, and at once when a card's address is new. Name lookups and probes run on background threads, one per server.
+  - The probe is QUIC version negotiation (`larp_net::probe`): a 1,200-byte long-header packet naming a reserved version goes to the game port, and the server's QUIC endpoint answers with a Version Negotiation packet of a few dozen bytes. It is stateless, so no connection is made, nothing is logged and no player is added. Every sixm server answers it, whatever its build, so servers need no change. The launcher sends up to 3 probes, waits up to 1.5 s for each, and keeps the shortest. Two misses before any answer means no answer.
+  - Online servers come first, then the lowest ping, then the most players, then by name.
 - **Play** on a card installs or updates, then starts the game. It joins `join` with the pin `fingerprint`, which goes into `last-server.txt` as `addr fp`.
+- If the game is already running, nothing is installed. When SixM is installed and is the build the channel offers, Play asks the running game to join: it appends `<id> mod sixm join <addr> <fp>` to the game's control file (`LARP_CONTROL`, else `larp\control.txt` in the game's local folder). Otherwise it says to close the game to update SixM first.
+- The server played last comes first, marked **Last played**.
 - There is no free-text server box. Direct connect is under Settings → Developer.
 
 ### Updates
@@ -275,6 +386,23 @@ The `forge` resource and `sixm-server.exe` go into `%LOCALAPPDATA%\GameRooLaunch
 
 - Shows the hub status, the channel, installed versions, the manifest's age and notes, and **Check for updates**.
 - Developer section, closed by default: a different hub, the channel, direct connect, and the `forge` resource and `sixm-server.exe` folders to use instead of the downloaded ones.
+
+### Account
+
+With a hub, the top bar has an account chip that shows **Sign in** or the player's display name. It opens the account panel:
+- **Signed out:** *Sign in* (email or display name, and password) or *Create account* (display name, email, password and confirm). Fields are checked as the player types, by the hub's own rules. Enter submits, Esc closes, and the passwords can be shown.
+- **Signed in:** the name and email, whether the SixM key is linked, change display name, change password, and sign out.
+
+How the session is kept:
+- The token is kept only in `%LOCALAPPDATA%\GameRooLauncher\account.bin`, encrypted with DPAPI for the current Windows user. It is never in `settings.json` or the log.
+- It is sent only to the hub that gave it out.
+- On a `401` the launcher forgets it and shows the player as signed out.
+
+Linking the SixM key:
+- After signing in, and at each start while the key isn't linked yet, the launcher links it in the background.
+- The key is the mod's `%LOCALAPPDATA%\larp\mods-data\sixm\identity.key`, read only with `larp_net::Identity::load`. If there is no key there, nothing is linked and nothing is said.
+
+All requests run on background threads. Play never waits for the account.
 
 ## Release flow
 

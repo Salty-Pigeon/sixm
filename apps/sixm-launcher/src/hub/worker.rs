@@ -1,8 +1,9 @@
 //! The hub for the window: checks run on threads and their results come
 //! back as messages, like the window's other tasks. One check (the
 //! manifest, then content and the launcher's own update) and one server
-//! list request at a time.
+//! list request and one round of pings at a time.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -14,10 +15,16 @@ use crate::RELEASE_KEY;
 
 /// How often the server list is asked for while the PLAY tab shows.
 pub(crate) const LIVE_EVERY: Duration = Duration::from_secs(20);
+/// How often the servers are pinged while the PLAY tab shows.
+pub(crate) const PING_EVERY: Duration = Duration::from_secs(25);
 
 pub(crate) enum Msg {
     Manifest(Box<Result<Accepted, String>>),
     Live(Result<Vec<LiveServer>, String>),
+    /// A server's ping (join address, ms; `None`: no answer).
+    Ping(String, Option<u32>),
+    /// The round of pings is over.
+    Pinged,
     /// What, bytes done, bytes in all.
     Progress(String, u64, u64),
     Note(bool, String),
@@ -38,6 +45,8 @@ pub(crate) struct Hub {
     answered: bool,
     live_busy: bool,
     live_asked: Option<Instant>,
+    ping_busy: bool,
+    ping_asked: Option<Instant>,
     /// The manifest in use, if any has checked out.
     pub accepted: Option<Accepted>,
     /// Why there is none (the hub unreachable and nothing saved).
@@ -45,6 +54,8 @@ pub(crate) struct Hub {
     /// The live listings: `None` before the first answer; `Err` when the hub
     /// couldn't be reached last time.
     pub live: Option<Result<Vec<LiveServer>, String>>,
+    /// The last ping to each server, by join address (`None`: no answer).
+    pub pings: HashMap<String, Option<u32>>,
     pub progress: Option<(String, u64, u64)>,
     pub launcher: LauncherUpdate,
 }
@@ -64,9 +75,12 @@ impl Hub {
             answered: false,
             live_busy: false,
             live_asked: None,
+            ping_busy: false,
+            ping_asked: None,
             accepted,
             error: None,
             live: None,
+            pings: HashMap::new(),
             progress: None,
             launcher: LauncherUpdate::Current,
         }
@@ -128,9 +142,53 @@ impl Hub {
         });
     }
 
-    /// Asks for the server list at the next tick.
+    /// Asks for the server list, and pings, at the next tick.
     pub fn refresh_live(&mut self) {
         self.live_asked = None;
+        self.ping_asked = None;
+    }
+
+    /// The addresses the cards join at now.
+    fn joins(&self) -> Vec<String> {
+        let Some(a) = &self.accepted else { return Vec::new() };
+        let live = match &self.live {
+            Some(Ok(l)) => Some(l.as_slice()),
+            _ => None,
+        };
+        let mut joins: Vec<String> = live::cards(&a.manifest, live, &HashMap::new()).into_iter().map(|c| c.join).collect();
+        joins.sort();
+        joins.dedup();
+        joins
+    }
+
+    /// Pings the servers now and then while `visible`, and at once when one
+    /// has no ping yet (a new address). Each on its own thread: the name
+    /// lookups and the waits never hold the window up.
+    pub fn tick_ping(&mut self, visible: bool) {
+        if !visible || self.ping_busy {
+            return;
+        }
+        let joins = self.joins();
+        let due = self.ping_asked.is_none_or(|t| t.elapsed() >= PING_EVERY);
+        if joins.is_empty() || !(due || joins.iter().any(|j| !self.pings.contains_key(j))) {
+            return;
+        }
+        self.pings.retain(|j, _| joins.contains(j));
+        self.ping_busy = true;
+        self.ping_asked = Some(Instant::now());
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            std::thread::scope(|s| {
+                for join in joins {
+                    let tx = tx.clone();
+                    s.spawn(move || {
+                        let ms = live::measure(&join);
+                        let _ = tx.send(Msg::Ping(join, ms));
+                    });
+                }
+            });
+            let _ = tx.send(Msg::Pinged);
+        });
     }
 
     /// Takes in what the threads said; gives the log lines (good?, text)
@@ -164,6 +222,10 @@ impl Hub {
                     self.live_busy = false;
                     self.live = Some(r);
                 }
+                Msg::Ping(join, ms) => {
+                    self.pings.insert(join, ms);
+                }
+                Msg::Pinged => self.ping_busy = false,
                 Msg::Progress(what, done, total) => {
                     self.progress = (done < total).then_some((what, done, total));
                 }

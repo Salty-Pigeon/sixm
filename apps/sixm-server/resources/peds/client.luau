@@ -23,6 +23,8 @@ type Screen = { title: string, items: { Item }, at: number, id: number }
 
 local stack: { Screen } = {} -- the screens open, the last one shown; empty: closed
 local open = false
+-- False once the server says this player may not open the menu.
+local menuAllowed = true
 local web = false
 local menu = nil
 local page = { title = ROOT, items = {{id="empty",label="No entries",kind="button",disabled=true,onSelect=function() end}} }
@@ -305,9 +307,20 @@ function rebuild()
     if #stack == 1 then added = nil end
 end
 
+-- Whether the server lets this player open the menu (it says when we start).
+net.on("peds:menu", function(on)
+    menuAllowed = on == true
+    if not menuAllowed and open then show(false) end
+end)
+net.emit("peds:hello")
+
 net.on("peds:pages", function(ticket, allow)
     if not open or not waiting or waiting ~= ticket or type(allow) ~= "table" then return end
     waiting = nil
+    if allow.closed == true then
+        menuAllowed = false
+        return show(false)
+    end
     if now() >= deadline then return end
     hideCharacters = allow.no_characters == true
     for _, key in {"looks", "players", "cars", "settings", "controls", "scale"} do
@@ -435,7 +448,7 @@ end
 
 on("tick", function()
     if web and type(IsNuiFocused) == "function" and not IsNuiFocused() then return show(false) end
-    if not web and action("spawn","f3","lb+left") then return show(not open) end
+    if not web and action("spawn","f3","lb+left") and (open or menuAllowed) then return show(not open) end
     if not open then return end
     if not web and input.pressed("escape") then return show(false) end
     if type(ui.page) == "function" then
@@ -474,6 +487,8 @@ end)
 register_command("ped", function(_, args)
 	if args[1] == "reset" then
 		skin.reset()
+	elseif not open and not menuAllowed then
+		return
 	elseif args[1] == "open" then
 		-- Opened from elsewhere (the chat box's F3): open, never closed.
 		if not open then show(true) end

@@ -417,7 +417,13 @@ fn cancelled_startup_cannot_be_claimed_when_the_world_appears() {
 
 /// Whether the last server is joined when the game starts.
 pub fn autojoin_on(m: &Mod) -> bool {
-    !m.data_dir().join(NO_AUTOJOIN_FILE).exists()
+    // GameRoo always joins the server the launcher chose.
+    crate::launcher_only::LOCKED || !m.data_dir().join(NO_AUTOJOIN_FILE).exists()
+}
+
+/// Whether a reload of ours in this game left a note to rejoin (no new start).
+pub fn reload_pending(m: &Mod) -> bool {
+    std::fs::metadata(m.data_dir().join(REJOIN_FILE)).and_then(|md| md.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < REJOIN_WITHIN)
 }
 
 /// Joining the last server at start turned on or off, kept in
@@ -464,6 +470,9 @@ fn autojoin_tick(m: &Mod) {
     }
     let ready = game::player_ped(m).is_some() && world::screen_faded_in(m);
     if ready && crate::update::hold_autojoin(m) { return; }
+    // GameRoo has no server list to come back to: a character name is chosen
+    // first (the menu asks for it), so the server doesn't refuse the join.
+    if crate::launcher_only::LOCKED && crate::menu::unset_name(&name(m)) { return; }
     let Some(note) = take_startup(&AUTOJOIN, ready) else { return };
     let mut parts = note.split_whitespace();
     let addr = parts.next().unwrap_or_default().to_owned();
@@ -500,7 +509,7 @@ pub fn rejoin(m: &Mod) {
             });
             return;
         }
-        if let Some(last) = last.filter(|_| !m.data_dir().join(NO_AUTOJOIN_FILE).exists()) {
+        if let Some(last) = last.filter(|_| autojoin_on(m)) {
             m.log("net: will join the last server once the world is up");
             *AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(last);
         }

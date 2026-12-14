@@ -53,6 +53,10 @@
 //! is handed to `sixm-server open <link>`, which sends `mod sixm join` to
 //! the running game.
 //!
+//! Listed on a GameRoo hub (a `--list` site other than the public list),
+//! players' accounts and progress are kept on the hub, for every official
+//! server ([`accounts`]; scripts reach them through `accounts.*`).
+//!
 //! Phase 3 bot options: `--hit <id> --hit-every S --damage N` hits player
 //! `id` every S seconds; `--die-every S` dies every S seconds (killed by
 //! the `--hit` player, if one is given) and respawns 5 s later; `--own-car`
@@ -60,6 +64,7 @@
 
 use std::time::{Duration, Instant};
 
+mod accounts;
 mod config;
 mod data;
 mod links;
@@ -336,6 +341,9 @@ fn main() {
                 Err(e) => return stop(e),
             };
             let site = args.list.clone().unwrap_or_else(|| larp_net::list::DEFAULT_LIST.to_owned());
+            // Listed on a GameRoo hub (not the public sixm list): players'
+            // accounts and progress are kept there ([`accounts`]).
+            let hub = args.list.clone().filter(|s| s.trim().trim_end_matches('/') != larp_net::list::DEFAULT_LIST);
             let who = (args.who, args.public.clone(), !args.no_open_port, args.introduce, config_path.clone());
             let cert = std::path::PathBuf::from(format!("{}.cert", args.key.trim_end_matches(".key")));
             let admins_path = config_path.parent().unwrap_or(std::path::Path::new("")).join("admins.txt");
@@ -348,7 +356,7 @@ fn main() {
             let admins = Admins { keys: std::sync::Arc::new(std::sync::RwLock::new(admins)), file: admins_path };
             let character_names = args.first_join.then(|| std::path::Path::new(&args.key).with_extension("character-names.json"));
             let builds = BuildPolicy { min_build: args.min_build, refuse: args.old_builds == config::OldBuilds::Refuse };
-            serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins), args.own_peds, character_names, rules)
+            serve(args.bind, args.max_players, builds, world, (site, to, hub), who, cert, (dir, admins), args.own_peds, character_names, rules)
         }
         Some(Command::Links { what }) => match links::links(&what) {
             Ok(said) => println!("{said}"),
@@ -607,7 +615,7 @@ fn serve(
     max_players: usize,
     builds: BuildPolicy,
     world: World,
-    (site, mut to): (String, ToList),
+    (site, mut to, hub): (String, ToList, Option<String>),
     (who, public, open_port, introduce, config_path): (Option<reach::Who>, Option<String>, bool, bool, std::path::PathBuf),
     cert: std::path::PathBuf,
     (resource_dir, admins): (std::path::PathBuf, Admins),
@@ -648,7 +656,20 @@ fn serve(
         }
         println!("{} builds: min_build={} old_builds={}", stamp(), builds.minimum(), if builds.refuse { "refuse" } else { "warn" });
         println!("{} world: {}", stamp(), show(&server.world()));
-        let resources = resources::Resources::start(&server, resource_dir, admins.keys.clone(), |line| println!("{} {line}", stamp()));
+        let accounts = match &hub {
+            Some(h) => match Identity::from_pkcs8(to.identity.pkcs8()) {
+                Ok(id) => {
+                    println!("{} accounts: players' progress is kept on the hub they sign in to", stamp());
+                    Some(accounts::Accounts::start(h, id, |line| println!("{} {line}", stamp())))
+                }
+                Err(e) => {
+                    println!("{} accounts are off: the server key: {e}", stamp());
+                    None
+                }
+            },
+            None => None,
+        };
+        let resources = resources::Resources::start_with(&server, resource_dir, admins.keys.clone(), accounts.clone(), |line| println!("{} {line}", stamp()));
         let port = server.addr.port();
         if to.listing.port == 0 {
             to.listing.port = port;
@@ -810,6 +831,13 @@ fn serve(
         let _ = router.await;
         if !store::flush(std::time::Duration::from_secs(2)) {
             println!("{} what resources stored last could not be written", stamp());
+        }
+        // Players' progress not on the hub yet: a few seconds to send it.
+        if let Some(a) = accounts {
+            let sent = tokio::task::spawn_blocking(move || a.flush(Duration::from_secs(3))).await.unwrap_or(false);
+            if !sent {
+                println!("{} some players' progress could not be saved to the hub", stamp());
+            }
         }
     });
 }

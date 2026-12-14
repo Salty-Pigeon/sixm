@@ -42,6 +42,13 @@ collapsible_match = "allow"
 manual_clamp = "allow"
 undocumented_unsafe_blocks = "allow"
 
+# Password hashing is slow unoptimised: tests (and debug hubs) would wait
+# seconds for every sign-in.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+
 # Released binaries carry no debug info or symbols, which would hold the
 # builder's paths. Build releases with the home folder mapped too
 # (RUSTFLAGS=--remap-path-prefix=<home>=~); package.ps1 checks.

@@ -8,7 +8,7 @@ cargo build --release -p sixm-server -p sixm
 cargo test --no-fail-fast -p larp-net -p sixm-script -p sixm-server -p sixm
 ```
 
-With Cargo's default output directory, look for `target/release/sixm-server.exe` and `target/release/sixm.dll`. This builds neither the launcher nor its embedded host. For the optional launcher see [build_launcher.ps1](../../tools/build_launcher.ps1), the [package README](../../apps/sixm-launcher/README.txt) and [release checks](releasing.md).
+With Cargo's default output directory, look for `target/release/sixm-server.exe` and `target/release/sixm.dll`. This builds neither the launcher nor its embedded host. For the optional launcher see [build_launcher.ps1](../../tools/build_launcher.ps1), [GAMEROO.md](../../GAMEROO.md#building-the-launcher) and [release checks](releasing.md).
 
 ## What GitHub checks
 

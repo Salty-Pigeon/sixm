@@ -42,7 +42,7 @@ Pick what you want to do. SixM is independent and is not affiliated with Rocksta
 - [Voice notes](../mods/sixm/VOICE.md): The voice transport and client behavior.
 - [Replication notes](../mods/sixm/REPLICATION.md): Client-side movement and entity replication.
 - [Client updates](UPDATES.md): How staged client updates work.
-- [Launcher packaging](../apps/sixm-launcher/README.txt): Optional launcher; not required to install the mod ZIP.
+- [Launcher](../GAMEROO.md#launcher): Optional launcher, its command line and packaging; not required to install the mod ZIP.
 - [World research](world/README.md): Engine research and proposed world work, not a promise of implemented features.
 - [Animation research](animation/README.md): Animation engine notes and validation plans.
 - [Vehicle replication design](vehicle-replication-system.md): Proposed model and engine requirements.

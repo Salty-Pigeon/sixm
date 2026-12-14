@@ -1,10 +1,10 @@
 # Makes the portable Windows launcher ZIP, dist\GameRoo-Launcher.zip. Build
 # with tools/build_launcher.ps1 first (with GAMEROO_HUB for a release).
 #
-# Beside the launcher it ships a content\ seed, used until the hub delivers
-# newer: content\forge\ (the forge resource, without data\ or store.json)
-# and content\server\sixm-server.exe (the release build). Either is left
-# out, with a warning, when it isn't there.
+# It holds GameRoo Launcher.exe (the built sixm-launcher.exe), README.txt, LICENSE and a content\ seed,
+# used until the hub delivers newer: content\forge\ (the forge resource,
+# without data\ or store.json) and content\server\sixm-server.exe (the
+# release build). Either is left out, with a warning, when it isn't there.
 #
 # -ForgeResource: the forge resource's folder (default GAMEROO_FORGE_RESOURCE,
 #   else ..\gta-gamemode-base\resources\forge beside this repository).
@@ -34,10 +34,16 @@ $dist = Join-Path $root 'dist'
 [void][IO.Directory]::CreateDirectory($dist)
 $zip = Join-Path $dist 'GameRoo-Launcher.zip'
 if (Test-Path -LiteralPath $zip) { throw 'Launcher ZIP already exists; move it aside before packaging.' }
+# Both: Windows PowerShell 5.1 has ZipArchiveMode only in the first.
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
 try {
-    $files = @($exe, (Join-Path $PSScriptRoot 'launcher.bat'), (Join-Path $PSScriptRoot 'Open Mods Folder.bat'), (Join-Path $PSScriptRoot 'README.txt'), (Join-Path $root 'LICENSE'))
+    # The launcher, a few lines for players, and the licence (GPL-3.0 needs it
+    # given with the program). The command line is the exe itself, with options.
+    # Cargo builds sixm-launcher.exe; players get it by the name they see.
+    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $exe, 'GameRoo Launcher.exe', [IO.Compression.CompressionLevel]::Optimal)
+    $files = @((Join-Path $PSScriptRoot 'README.txt'), (Join-Path $root 'LICENSE'))
     foreach ($file in $files) {
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file, (Split-Path $file -Leaf), [IO.Compression.CompressionLevel]::Optimal)
     }

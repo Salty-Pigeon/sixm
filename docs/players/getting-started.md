@@ -16,10 +16,10 @@ Close the game and runner. Use the release download from the
   no separate browser DLL. Keep only one active host: check for an older
   copy in the runner's top-level `mods` too. Start Larp with mods enabled.
 - **Optional Windows launcher:** extract `SixM-Windows-Launcher.zip`.
-  Keep `launcher.bat` with `sixm-launcher.exe`. Run the batch file and
-  leave its window open. If prompted, select the runner and game
-  executables, not folders. Use the same launcher next time. It handles
-  both DLLs. See the [launcher guide](../../apps/sixm-launcher/README.txt).
+  Double-click `GameRoo Launcher.exe`. If it can't find them, choose the
+  runner and game executables (not folders) under Settings. Use the same
+  launcher next time. It handles both DLLs. See the
+  [launcher guide](../../apps/sixm-launcher/README.txt).
 
 ## Get in
 

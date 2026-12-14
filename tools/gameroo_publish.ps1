@@ -103,6 +103,15 @@ if (!$SkipBuild) {
             & cargo build --locked --release -p sixm-server -p gameroo-hub
             if ($LASTEXITCODE) { Stop-Publish "cargo build failed ($LASTEXITCODE)." }
         } finally { Pop-Location }
+        # Bundled C code (aws-lc, Luau) keeps its source paths, which name the
+        # builder's home folder; Rust's remap doesn't reach them. The launcher's
+        # build scrubs its own exe.
+        foreach ($bin in @('sixm.dll', 'sixm-server.exe')) {
+            $file = Join-Path $target "release/$bin"
+            if (!(Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+            & python (Join-Path $root 'tools/scrub_build_paths.py') $file
+            if ($LASTEXITCODE) { Stop-Publish "Could not scrub build paths from $bin." }
+        }
     } finally {
         if ($null -ne $priorFlags) { $env:RUSTFLAGS = $priorFlags } else { Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue }
     }
@@ -117,6 +126,13 @@ $parts = @{
 if (!(Test-Path -LiteralPath $tool -PathType Leaf)) { Stop-Publish "Missing $tool; build first (run without -SkipBuild)." }
 foreach ($part in $parts.Keys) {
     if ($want[$part] -and !(Test-Path -LiteralPath $parts[$part] -PathType Leaf)) { Stop-Publish "Missing $($parts[$part]); build first (run without -SkipBuild)." }
+}
+# The hub names the launcher by the name players see (no spaces in hub file
+# names); a launcher updates itself under its own name, whatever this is.
+if ($want.launcher) {
+    $named = Join-Path $target 'release/GameRoo-Launcher.exe'
+    Copy-Item -LiteralPath $parts.launcher -Destination $named -Force
+    $parts.launcher = $named
 }
 
 $hubArgs = @('publish', '--hub', $hub, '--key', $key, '--channel', $Channel)

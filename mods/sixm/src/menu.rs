@@ -688,7 +688,9 @@ pub fn tick(m: &Mod) {
     let connected = net::has_client();
     // Offered once: when the world is first seen and no server is joined.
     if !with(|s| s.offered) {
-        if connected || m.data_dir().join("no-browser.txt").exists() {
+        // GameRoo: no browser to offer; only a name that is still unset is asked for.
+        let locked_named = crate::launcher_only::LOCKED && !unset_name(&net::name(m));
+        if connected || locked_named || crate::launcher_only::refused() || m.data_dir().join("no-browser.txt").exists() {
             with(|s| s.offered = true);
         } else if m.seconds() > 5.0
             && world::screen_faded_in(m)
@@ -704,13 +706,27 @@ pub fn tick(m: &Mod) {
     let recovery = m.key_down(vk::CTRL) && m.key_down(vk::SHIFT);
     if keys::pressed(m,keys::Action::Menu) && !recovery && !naming && !choosing_keys()
         && (is_open() || !crate::resources::resource_typing()) {
-        if console::is_open() {
+        if crate::launcher_only::LOCKED {
+            // GameRoo: the key opens SixM's settings; servers come from the launcher.
+            console::set_open(false);
+            if is_open() {
+                set_open(m, false);
+            } else {
+                open_rebinds(m, false);
+            }
+        } else if console::is_open() {
             // The browser's key over the console switches to the browser.
             console::set_open(false);
             set_open_for_name(m, true);
         } else {
             set_open_for_name(m, !is_open());
         }
+    }
+    // GameRoo: the server list never shows. What is open is the settings, a
+    // name being asked for, or a join under way (a name refused); anything
+    // that would go back to the list closes instead.
+    if crate::launcher_only::LOCKED && is_open() && with(|s| !s.rebinds && s.setup.is_none() && s.joining.is_none()) {
+        set_open(m, false);
     }
     if !is_open() {
         if crate::directory::idle() && !with(|s| std::mem::replace(&mut s.prewarmed, true)) {

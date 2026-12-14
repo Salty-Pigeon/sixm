@@ -1,16 +1,16 @@
 //! The launcher replacing itself: the new one is downloaded beside it as
-//! `sixm-launcher.new.exe` and checked; on Restart the running one becomes
-//! `sixm-launcher.old.exe` (Windows lets a running program be renamed, not
-//! deleted), the new one takes its place and is started. The next start
-//! deletes the old one.
+//! `GameRoo Launcher.new.exe` and checked; on Restart the running one becomes
+//! `GameRoo Launcher.old.exe` (Windows lets a running program be renamed, not
+//! deleted), the new one takes its place, under the running one's name, and
+//! is started. The next start deletes the old one.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::format::FileRef;
 
-pub(crate) const NEW: &str = "sixm-launcher.new.exe";
-pub(crate) const OLD: &str = "sixm-launcher.old.exe";
+pub(crate) const NEW: &str = "GameRoo Launcher.new.exe";
+pub(crate) const OLD: &str = "GameRoo Launcher.old.exe";
 
 pub(crate) fn new_file(exe: &Path) -> PathBuf {
     exe.with_file_name(NEW)

@@ -1,0 +1,19 @@
+# docker compose -f apps/gameroo-hub/docker/compose.yml up -d --build   (from the repository's root)
+# The hub listens on 127.0.0.1:8080 only; the machine's web server (nginx,
+# Caddy, ...) forwards the hub's address to it and does HTTPS.
+# In ./data/hub.toml: bind = "0.0.0.0:8080" (inside the container), data_dir = "data",
+# trusted_proxy = the Docker bridge gateway (usually 172.17.0.1, see README).
+services:
+  hub:
+    build:
+      context: ../../..
+      dockerfile: apps/gameroo-hub/docker/Dockerfile
+    image: gameroo-hub
+    container_name: gameroo-hub
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./data:/data
+    security_opt:
+      - no-new-privileges:true

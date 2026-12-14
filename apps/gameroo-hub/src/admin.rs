@@ -1,0 +1,320 @@
+//! The super admins' page (`/admin`): every account, its game progress, and
+//! disabling or enabling one. The page signs in with the account routes
+//! (`/v1/auth/login`) and asks `/v1/staff/...` with that session; only an
+//! account made a super admin (`gameroo-hub user promote <who>`) is answered.
+//!
+//! Super admins are also admins on every official server: the hub says so
+//! when a game server looks a player up (`crate::game::lookup`).
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, Path as UrlPath, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::accounts::{Fail, User, now};
+use crate::auth::{accounts, blocking, signed_in};
+use crate::serve::{Class, Hub, error, reply};
+
+/// The signed-in super admin; 401 or 403 otherwise.
+async fn super_admin(hub: &Arc<Hub>, headers: &HeaderMap) -> Result<User, Response> {
+    let (u, _) = signed_in(hub, headers).await?;
+    if !u.super_admin {
+        return Err(error(StatusCode::FORBIDDEN, "This account isn't a super admin."));
+    }
+    Ok(u)
+}
+
+/// `n` as a number from a profile, if it is one.
+fn number(v: &Value, k: &str) -> Value {
+    v.get(k).filter(|x| x.is_number()).cloned().unwrap_or(Value::Null)
+}
+
+/// `GET /v1/staff/users`: every account, newest last.
+pub async fn users(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if let Err(r) = accounts(&hub).and_then(|_| hub.admit(peer, &headers, Class::Read)) {
+        return r;
+    }
+    if let Err(r) = super_admin(&hub, &headers).await {
+        return r;
+    }
+    let all = blocking(&hub, |a| {
+        a.db(|db| {
+            let mut out = Vec::new();
+            for u in db.list()? {
+                let keys = db.keys(u.id)?;
+                let profile = db.profile(u.id)?;
+                let progress = profile.as_ref().map_or(Value::Null, |p| {
+                    let v: Value = serde_json::from_str(&p.data).unwrap_or_default();
+                    json!({
+                        "level": number(&v, "level"),
+                        "xp": number(&v, "xp"),
+                        "credits": number(&v, "credits"),
+                        "games": number(&v, "games"),
+                        "wins": number(&v, "wins"),
+                        "updated": p.updated,
+                    })
+                });
+                out.push(json!({
+                    "id": u.id,
+                    "display_name": u.display_name,
+                    "email": u.email,
+                    "created": u.created,
+                    "last_seen": db.last_seen(u.id)?,
+                    "disabled": u.disabled,
+                    "super_admin": u.super_admin,
+                    "keys": keys.len(),
+                    "progress": progress,
+                }));
+            }
+            Ok(out)
+        })
+    })
+    .await;
+    match all {
+        Ok(list) => {
+            let mut r = reply(StatusCode::OK, json!({ "now": now(), "users": list }));
+            r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            r
+        }
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+struct SetDisabled {
+    disabled: bool,
+}
+
+/// `POST /v1/staff/users/<id>/disabled {disabled}`: disables (ending its
+/// sessions) or enables an account. Not one's own, nor another super admin's.
+pub async fn set_disabled(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, UrlPath(id): UrlPath<i64>, body: Bytes) -> Response {
+    if let Err(r) = accounts(&hub).and_then(|_| hub.admit(peer, &headers, Class::Auth)) {
+        return r;
+    }
+    let me = match super_admin(&hub, &headers).await {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let Ok(want) = serde_json::from_slice::<SetDisabled>(&body) else { return error(StatusCode::BAD_REQUEST, "the body is {\"disabled\": true|false}") };
+    let done = blocking(&hub, move |a| {
+        a.db(|db| {
+            let u = db.user(id)?.ok_or_else(|| Fail::new(404, None, "no such account"))?;
+            if u.id == me.id || u.super_admin {
+                return Err(Fail::new(403, None, "A super admin's account can't be disabled here."));
+            }
+            db.set_disabled(u.id, want.disabled, now())?;
+            println!("account {}: {} by super admin {}", u.id, if want.disabled { "disabled" } else { "enabled" }, me.id);
+            Ok(())
+        })
+    })
+    .await;
+    match done {
+        Ok(()) => reply(StatusCode::OK, json!({ "ok": true })),
+        Err(r) => r,
+    }
+}
+
+/// `GET /admin` and `GET /admin.js`: the page, script kept out of the HTML so
+/// the page's policy allows no inline script.
+pub async fn page() -> Response {
+    secured(axum::response::Html(PAGE).into_response())
+}
+
+pub async fn script() -> Response {
+    let mut r = secured(SCRIPT.into_response());
+    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/javascript; charset=utf-8"));
+    r
+}
+
+fn secured(mut r: Response) -> Response {
+    let h = r.headers_mut();
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+    );
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert("x-robots-tag", HeaderValue::from_static("noindex"));
+    r
+}
+
+const PAGE: &str = r#"<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>GameRoo admin</title>
+<style>
+*{box-sizing:border-box;border-radius:0}
+body{margin:0;background:#0b0b0c;color:#e8e8e8;font-family:Bahnschrift,'DIN Alternate','Arial Narrow',sans-serif;font-stretch:condensed}
+main{max-width:1180px;margin:0 auto;padding:36px 20px}
+h1{margin:0;font-size:40px;letter-spacing:1px;text-transform:uppercase;color:#f5c518}
+header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px}
+p,.muted{color:#a8a8a8}
+form{display:grid;gap:10px;max-width:360px}
+label{font-size:13px;text-transform:uppercase;letter-spacing:1px;color:#a8a8a8}
+input{width:100%;padding:10px 12px;background:#151517;border:1px solid #333;color:#e8e8e8;font:inherit;font-size:16px}
+input:focus{outline:none;border-color:#f5c518}
+button{padding:10px 18px;background:#f5c518;color:#0b0b0c;border:0;font:inherit;font-weight:700;font-size:15px;text-transform:uppercase;letter-spacing:1px;cursor:pointer}
+button:hover{background:#ffd84d}
+button.ghost{background:transparent;color:#e8e8e8;border:1px solid #444}
+button.ghost:hover{border-color:#f5c518}
+button:disabled{opacity:.5;cursor:default}
+.bad{color:#ff6b6b}
+.bar{display:flex;gap:12px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+.bar input{max-width:320px}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{text-align:left;font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#a8a8a8;border-bottom:2px solid #f5c518;padding:8px}
+td{padding:8px;border-bottom:1px solid #222;vertical-align:top}
+tr.off td{color:#6c6c6c}
+.tag{display:inline-block;font-size:11px;padding:1px 6px;margin-left:6px;background:#f5c518;color:#0b0b0c;text-transform:uppercase;letter-spacing:1px}
+.tag.off{background:#444;color:#ccc}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+</style></head><body><main>
+<header><h1>GameRoo admin</h1><div id="who" class="muted"></div></header>
+<section id="signin" hidden>
+<p>Sign in with a super admin's GameRoo account.</p>
+<form id="form"><div><label for="login">Email or display name</label><input id="login" autocomplete="username" required></div>
+<div><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required></div>
+<button id="go" type="submit">Sign in</button><div id="err" class="bad"></div></form>
+</section>
+<section id="list" hidden>
+<div class="bar"><input id="filter" placeholder="Filter by name or email"><span id="count" class="muted"></span><button id="refresh" class="ghost" type="button">Refresh</button><button id="out" class="ghost" type="button">Sign out</button></div>
+<div id="lerr" class="bad"></div>
+<table><thead><tr><th>#</th><th>Name</th><th>Email</th><th class="num">Level</th><th class="num">Credits</th><th class="num">Games</th><th class="num">Wins</th><th class="num">PCs</th><th>Joined</th><th>Last seen</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+</section>
+<script src="/admin.js"></script>
+</main></body></html>
+"#;
+
+const SCRIPT: &str = r#""use strict";
+const $ = (id) => document.getElementById(id);
+const KEY = "gameroo-admin-token";
+let users = [];
+
+function token() { return sessionStorage.getItem(KEY) || ""; }
+
+async function api(method, path, body) {
+  const headers = { "Accept": "application/json" };
+  if (token()) headers["Authorization"] = "Bearer " + token();
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache: "no-store" });
+  let data = {};
+  try { data = await r.json(); } catch (_) {}
+  if (!r.ok) { const e = new Error(data.error || ("HTTP " + r.status)); e.status = r.status; throw e; }
+  return data;
+}
+
+function show(signedIn) {
+  $("signin").hidden = signedIn;
+  $("list").hidden = !signedIn;
+}
+
+function when(t) {
+  if (!t) return "never";
+  const d = new Date(t * 1000);
+  return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+}
+
+function cell(tr, text, cls) {
+  const td = document.createElement("td");
+  td.textContent = text === null || text === undefined ? "-" : String(text);
+  if (cls) td.className = cls;
+  tr.appendChild(td);
+  return td;
+}
+
+function tag(td, text, off) {
+  const s = document.createElement("span");
+  s.className = off ? "tag off" : "tag";
+  s.textContent = text;
+  td.appendChild(s);
+}
+
+function draw() {
+  const f = $("filter").value.trim().toLowerCase();
+  const rows = $("rows");
+  rows.replaceChildren();
+  const shown = users.filter((u) => !f || u.display_name.toLowerCase().includes(f) || u.email.toLowerCase().includes(f));
+  for (const u of shown) {
+    const tr = document.createElement("tr");
+    if (u.disabled) tr.className = "off";
+    const p = u.progress || {};
+    cell(tr, u.id);
+    const name = cell(tr, u.display_name);
+    if (u.super_admin) tag(name, "super admin");
+    if (u.disabled) tag(name, "disabled", true);
+    cell(tr, u.email);
+    cell(tr, p.level, "num");
+    cell(tr, p.credits, "num");
+    cell(tr, p.games, "num");
+    cell(tr, p.wins, "num");
+    cell(tr, u.keys, "num");
+    cell(tr, when(u.created));
+    cell(tr, when(u.last_seen));
+    const td = cell(tr, "");
+    if (!u.super_admin) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "ghost";
+      b.textContent = u.disabled ? "Enable" : "Disable";
+      b.addEventListener("click", async () => {
+        if (!u.disabled && !confirm("Disable " + u.display_name + "? They are signed out everywhere and can't sign in.")) return;
+        b.disabled = true;
+        try { await api("POST", "/v1/staff/users/" + u.id + "/disabled", { disabled: !u.disabled }); await load(); }
+        catch (e) { $("lerr").textContent = e.message; b.disabled = false; }
+      });
+      td.appendChild(b);
+    }
+    rows.appendChild(tr);
+  }
+  $("count").textContent = shown.length + " of " + users.length + " account(s)";
+}
+
+async function load() {
+  $("lerr").textContent = "";
+  try {
+    const me = await api("GET", "/v1/me");
+    if (!me.super_admin) { await signOut(); $("err").textContent = "This account isn't a super admin."; return; }
+    $("who").textContent = "Signed in as " + me.display_name;
+    const data = await api("GET", "/v1/staff/users");
+    users = data.users || [];
+    show(true);
+    draw();
+  } catch (e) {
+    if (e.status === 401 || e.status === 403) { await signOut(); $("err").textContent = e.status === 403 ? e.message : ""; }
+    else { $("lerr").textContent = e.message; }
+  }
+}
+
+async function signOut() {
+  if (token()) { try { await api("POST", "/v1/auth/logout"); } catch (_) {} }
+  sessionStorage.removeItem(KEY);
+  users = [];
+  $("rows").replaceChildren();
+  $("who").textContent = "";
+  show(false);
+}
+
+$("form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  $("err").textContent = "";
+  $("go").disabled = true;
+  try {
+    const r = await api("POST", "/v1/auth/login", { login: $("login").value, password: $("password").value, label: "Hub admin page" });
+    sessionStorage.setItem(KEY, r.token);
+    $("password").value = "";
+    await load();
+  } catch (e) { $("err").textContent = e.message; }
+  finally { $("go").disabled = false; }
+});
+$("filter").addEventListener("input", draw);
+$("refresh").addEventListener("click", load);
+$("out").addEventListener("click", signOut);
+
+if (token()) load(); else show(false);
+"#;

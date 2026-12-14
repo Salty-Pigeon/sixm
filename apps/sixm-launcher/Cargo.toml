@@ -19,7 +19,11 @@ tempfile = "3.27"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading", "Wdk_System_Threading"] }
+
+[dev-dependencies]
+# A real hub on this machine, for the account client's tests.
+gameroo-hub = { path = "../gameroo-hub" }
 
 [lints]
 workspace = true

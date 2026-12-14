@@ -15,7 +15,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as UrlPath, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -23,6 +23,9 @@ use tokio::io::AsyncWriteExt;
 use gameroo_channel::live::{BEAT_AT_MOST_EVERY, CLOCK_SLACK, KEEP_FOR, listing_of};
 use gameroo_channel::{Channel, LiveEntry, STABLE, is_channel_name, is_hex64};
 
+use crate::admin;
+use crate::auth::{self, Accounts};
+use crate::game;
 use crate::config::{Config, Net, client_ip};
 use crate::page;
 
@@ -33,10 +36,16 @@ const MAX_PUBLISH: usize = 1 << 20;
 
 /// What requests a bucket counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Class {
+pub(crate) enum Class {
     Read,
     Heartbeat,
     Admin,
+    /// Signing in, and changing an account.
+    Auth,
+    /// Making an account.
+    Register,
+    /// A game server's signed request (also limited per server key).
+    Game,
 }
 
 impl Class {
@@ -46,6 +55,10 @@ impl Class {
             Class::Read => (600.0, 120.0),
             Class::Heartbeat => (120.0, 30.0),
             Class::Admin => (120.0, 60.0),
+            Class::Auth => (30.0, 20.0),
+            // Twelve an hour, five at once.
+            Class::Register => (0.2, 5.0),
+            Class::Game => (1800.0, 600.0),
         }
     }
 }
@@ -82,6 +95,10 @@ pub struct Hub {
     buckets: Mutex<HashMap<(IpAddr, Class), Bucket>>,
     publishing: tokio::sync::Mutex<()>,
     uploads: AtomicU64,
+    /// Player accounts, unless `accounts = false`.
+    pub(crate) accounts: Option<Accounts>,
+    /// The game servers' nonces and buckets (`crate::game`).
+    pub(crate) game: crate::game::Game,
 }
 
 fn now() -> u64 {
@@ -107,13 +124,13 @@ fn same(a: &[u8; 32], b: &[u8; 32]) -> bool {
     a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
-fn reply(status: StatusCode, body: Value) -> Response {
+pub(crate) fn reply(status: StatusCode, body: Value) -> Response {
     let mut r = (status, axum::Json(body)).into_response();
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r
 }
 
-fn error(status: StatusCode, why: impl Into<String>) -> Response {
+pub(crate) fn error(status: StatusCode, why: impl Into<String>) -> Response {
     reply(status, json!({ "error": why.into() }))
 }
 
@@ -150,7 +167,10 @@ impl Hub {
     pub fn new(config: Config) -> Result<Hub, String> {
         let proxies = config.proxies()?;
         let admin_hash = unhex32(&config.admin_token_sha256).ok_or("admin_token_sha256: 64 hex digits")?;
+        let accounts = if config.accounts { Some(Accounts::open(&config.data_dir, config.registration_open)?) } else { None };
         let hub = Hub {
+            accounts,
+            game: crate::game::Game::default(),
             proxies,
             admin_hash,
             channels: RwLock::new(BTreeMap::new()),
@@ -222,6 +242,12 @@ impl Hub {
         *self.allowed.write().unwrap() = allowed;
     }
 
+    /// Whether `key` is an official server's: allowed to heartbeat, and to
+    /// ask the game routes.
+    pub(crate) fn is_server(&self, key: &str) -> bool {
+        self.allowed.read().unwrap().contains(key)
+    }
+
     /// Takes a token from `ip`'s bucket for `class`, or says how long to wait.
     fn take(&self, ip: IpAddr, class: Class) -> Result<(), Response> {
         let (per_min, burst) = class.rate();
@@ -246,7 +272,7 @@ impl Hub {
     }
 
     /// A rate-limited request's client: its bucket for `class` is charged.
-    fn admit(&self, peer: SocketAddr, headers: &HeaderMap, class: Class) -> Result<IpAddr, Response> {
+    pub(crate) fn admit(&self, peer: SocketAddr, headers: &HeaderMap, class: Class) -> Result<IpAddr, Response> {
         let ip = self.ip(peer, headers);
         self.take(ip, class)?;
         Ok(ip)
@@ -287,6 +313,10 @@ impl Hub {
             // A heartbeat's time is kept as long as one could be played again.
             now.saturating_sub(s.seen) <= KEEP_FOR + 2 * CLOCK_SLACK
         });
+        if let Some(a) = &self.accounts {
+            a.tidy(now);
+        }
+        self.game.tidy(now);
         let at = Instant::now();
         self.buckets.lock().unwrap().retain(|(_, class), b| at.duration_since(b.at) < Duration::from_secs(120).max(Duration::from_secs_f64(class.rate().1 * 60.0 / class.rate().0)));
     }
@@ -315,6 +345,22 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/heartbeat", post(heartbeat).layer(DefaultBodyLimit::max(MAX_BEAT)))
         .route("/v1/admin/files/{sha}", put(upload).layer(DefaultBodyLimit::max(max_file)))
         .route("/v1/admin/channel/{name}", put(publish).layer(DefaultBodyLimit::max(MAX_PUBLISH)))
+        .route("/v1/auth/register", post(auth::register).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
+        .route("/v1/auth/login", post(auth::login).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
+        .route("/v1/auth/logout", post(auth::logout).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
+        .route("/v1/me", get(auth::get_me))
+        .route("/v1/me/display-name", post(auth::rename).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
+        .route("/v1/me/password", post(auth::password).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
+        .route("/v1/me/key-challenge", get(auth::key_challenge))
+        .route("/v1/me/keys", post(auth::link_key).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
+        .route("/v1/me/keys/{key}", delete(auth::unlink_key))
+        .route("/v1/players/{key}", get(auth::player))
+        .route("/admin", get(admin::page))
+        .route("/admin.js", get(admin::script))
+        .route("/v1/staff/users", get(admin::users))
+        .route("/v1/staff/users/{id}/disabled", post(admin::set_disabled).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
+        .route("/v1/game/lookup", post(game::lookup).layer(DefaultBodyLimit::max(game::MAX_BODY)))
+        .route("/v1/game/profile/{account}", get(game::get_profile).put(game::put_profile).layer(DefaultBodyLimit::max(game::MAX_BODY)))
         .with_state(hub)
 }
 
@@ -329,9 +375,25 @@ pub async fn run(config: Config, listener: tokio::net::TcpListener, stop: impl F
             tidy.tidy();
         }
     });
+    // Run-out sessions, once an hour.
+    let sweep = hub.clone();
+    let sweeping = tokio::spawn(async move {
+        let mut every = tokio::time::interval(Duration::from_secs(3600));
+        loop {
+            every.tick().await;
+            let hub = sweep.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(a) = &hub.accounts {
+                    a.tidy_store(now());
+                }
+            })
+            .await;
+        }
+    });
     let app = router(hub).into_make_service_with_connect_info::<SocketAddr>();
     let served = axum::serve(listener, app).with_graceful_shutdown(stop).await.map_err(|e| e.to_string());
     tidying.abort();
+    sweeping.abort();
     served
 }
 

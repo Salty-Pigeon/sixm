@@ -1,9 +1,15 @@
 //! The GameRoo hub (GAMEROO-HUB.md): the official server list, signed
-//! channel manifests and the files they name. [`serve`] is the web service,
-//! [`client`] the release PC's `publish` and `show`.
+//! channel manifests and the files they name, and optional player accounts.
+//! [`serve`] is the web service, [`client`] the release PC's `publish` and
+//! `show`, [`accounts`] the account store (also for the admin's `user`
+//! commands) and [`auth`] its routes.
 
+pub mod accounts;
+pub mod admin;
+pub mod auth;
 pub mod client;
 pub mod config;
+pub mod game;
 pub mod page;
 pub mod serve;
 

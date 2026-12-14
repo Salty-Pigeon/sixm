@@ -1,5 +1,6 @@
 //! `hub.toml`: where the hub listens and keeps its files, the release key,
-//! the admin token's hash, and whose `X-Forwarded-For` is believed.
+//! the admin token's hash, whose `X-Forwarded-For` is believed, and whether
+//! player accounts are on.
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,16 @@ pub struct Config {
     /// The biggest file an admin may upload.
     #[serde(default = "default_max_file")]
     pub max_file_mib: u64,
+    /// Player accounts (`data_dir/accounts.db`). Off: the account routes answer 404.
+    #[serde(default = "yes")]
+    pub accounts: bool,
+    /// Whether new accounts may be made (sign-in still works when closed).
+    #[serde(default = "yes")]
+    pub registration_open: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn default_bind() -> String {
@@ -185,6 +196,7 @@ mod tests {
         c.check().unwrap();
         assert_eq!(c.admin_token_sha256, "b".repeat(64));
         assert_eq!(c.bind, "127.0.0.1:8080");
+        assert!(c.accounts && c.registration_open, "accounts are on unless turned off");
         assert!(toml::from_str::<Config>(&format!("{good}typo = 1\n")).is_err());
         let mut bad: Config = toml::from_str(&good.replace("127.0.0.1", "not an ip")).unwrap();
         assert!(bad.check().is_err());

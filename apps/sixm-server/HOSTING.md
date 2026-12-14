@@ -140,6 +140,12 @@ or advertise a friends invite.
 On a rented server (a VPS) there is no router to ask: set `open_port = false`
 and let UDP 30120 through its firewall.
 
+The GameRoo launcher shows each official server's ping. It measures it on
+this same UDP port with QUIC version negotiation, which the server answers
+without a connection or a log line. Nothing needs setting up: if players can
+join, the ping shows. A firewall that drops it only makes the launcher show
+"—".
+
 ## 4. How players join
 
 In the game, with sixm loaded: **F8**, and pick a server. Or in the F9

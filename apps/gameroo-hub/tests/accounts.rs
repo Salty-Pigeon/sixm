@@ -1,0 +1,413 @@
+//! Accounts end to end: a hub on this machine, spoken to as the launcher
+//! does. Each test client comes from an address of its own (through
+//! `X-Forwarded-For`, believed from 127.0.0.1) unless the test is about the
+//! per-address limits.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use gameroo_channel::account::link_message;
+use gameroo_hub::{Config, accounts, serve};
+use larp_net::Identity;
+use serde_json::{Value, json};
+
+struct Hub {
+    url: String,
+    data: PathBuf,
+    dir: PathBuf,
+}
+
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("gameroo-accounts-test-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn config(data: PathBuf, accounts: bool, registration_open: bool) -> Config {
+    Config {
+        bind: "127.0.0.1:0".into(),
+        data_dir: data,
+        name: "GameRoo Test".into(),
+        release_key: Identity::generate().unwrap().public_hex(),
+        admin_token_sha256: gameroo_channel::sha256_hex(b"test-token"),
+        trusted_proxy: Some("127.0.0.1".into()),
+        extra_server_keys: Vec::new(),
+        max_file_mib: 1,
+        accounts,
+        registration_open,
+    }
+}
+
+fn start_with(name: &str, accounts: bool, registration_open: bool) -> Hub {
+    let dir = folder(name);
+    let data = dir.join("data");
+    let at = serve::spawn(config(data.clone(), accounts, registration_open)).unwrap();
+    Hub { url: format!("http://{at}"), data, dir }
+}
+
+fn start(name: &str) -> Hub {
+    start_with(name, true, true)
+}
+
+/// A new client address, from the documentation range (2001:db8::/32).
+fn new_ip() -> String {
+    static N: AtomicU32 = AtomicU32::new(1);
+    format!("2001:db8::{:x}", N.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Status, `Retry-After`, and the JSON answer (Null if none).
+fn call(method: &str, url: &str, ip: &str, token: Option<&str>, body: Option<&Value>) -> (u16, Option<String>, Value) {
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let with = |mut req: ureq::RequestBuilder<ureq::typestate::WithBody>| {
+        req = req.header("X-Forwarded-For", ip).header("Content-Type", "application/json");
+        if let Some(t) = token {
+            req = req.header("Authorization", &format!("Bearer {t}"));
+        }
+        req
+    };
+    let without = |mut req: ureq::RequestBuilder<ureq::typestate::WithoutBody>| {
+        req = req.header("X-Forwarded-For", ip);
+        if let Some(t) = token {
+            req = req.header("Authorization", &format!("Bearer {t}"));
+        }
+        req
+    };
+    let res = match method {
+        "POST" => with(agent.post(url)).send(body.map(Value::to_string).unwrap_or_default().as_bytes()),
+        _ => without(agent.get(url)).call(),
+    };
+    let mut res = res.unwrap();
+    let retry = res.headers().get("retry-after").map(|v| v.to_str().unwrap().to_owned());
+    let text = res.body_mut().read_to_string().unwrap_or_default();
+    (res.status().as_u16(), retry, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+impl Hub {
+    fn post(&self, path: &str, token: Option<&str>, body: Value) -> (u16, Value) {
+        let (s, _, v) = call("POST", &format!("{}{path}", self.url), &new_ip(), token, Some(&body));
+        (s, v)
+    }
+    fn get(&self, path: &str, token: Option<&str>) -> (u16, Value) {
+        let (s, _, v) = call("GET", &format!("{}{path}", self.url), &new_ip(), token, None);
+        (s, v)
+    }
+    /// A new account: its token and id.
+    fn register(&self, name: &str, email: &str, password: &str) -> (String, i64) {
+        let (s, v) = self.post("/v1/auth/register", None, json!({ "display_name": name, "email": email, "password": password, "label": "test" }));
+        assert_eq!(s, 201, "{v}");
+        (v["token"].as_str().unwrap().to_owned(), v["user"]["id"].as_i64().unwrap())
+    }
+    fn login(&self, login: &str, password: &str) -> (u16, Value) {
+        self.post("/v1/auth/login", None, json!({ "login": login, "password": password }))
+    }
+    fn token(&self, login: &str, password: &str) -> String {
+        let (s, v) = self.login(login, password);
+        assert_eq!(s, 200, "{v}");
+        v["token"].as_str().unwrap().to_owned()
+    }
+    fn db(&self) -> accounts::Db {
+        accounts::Db::open(&accounts::db_path(&self.data)).unwrap()
+    }
+}
+
+const PW: &str = "correct horse battery";
+
+#[test]
+fn register_sign_in_and_out() {
+    let hub = start("basics");
+    let (token, id) = hub.register("  Roo Racer ", "Roo@Example.com", PW);
+    assert_eq!(token.len(), 43, "32 bytes, base64url");
+    let (s, me) = hub.get("/v1/me", Some(&token));
+    assert_eq!(s, 200);
+    assert_eq!(me["id"], id);
+    assert_eq!(me["display_name"], "Roo Racer");
+    assert_eq!(me["email"], "roo@example.com");
+    assert_eq!(me["linked_keys"], json!([]));
+    assert!(me["created"].as_u64().unwrap() > 0);
+
+    // By email or by name, in any case.
+    let by_email = hub.token("ROO@example.COM", PW);
+    let by_name = hub.token("roo racer", PW);
+    assert!(by_email != token && by_name != token);
+
+    // The generic answer, whether or not the account exists.
+    let (s, wrong) = hub.login("Roo Racer", "not the password");
+    assert_eq!((s, wrong["error"].as_str()), (401, Some("Wrong email/name or password.")));
+    let (s, nobody) = hub.login("nobody@example.com", PW);
+    assert_eq!((s, &nobody["error"]), (401, &wrong["error"]));
+
+    // Signing out ends that session only.
+    assert_eq!(hub.post("/v1/auth/logout", Some(&token), json!({})).0, 200);
+    assert_eq!(hub.get("/v1/me", Some(&token)).0, 401);
+    assert_eq!(hub.get("/v1/me", Some(&by_name)).0, 200);
+    assert_eq!(hub.get("/v1/me", None).0, 401);
+    assert_eq!(hub.get("/v1/me", Some("made-up")).0, 401);
+
+    // Tokens are kept only as hashes.
+    drop(hub.db());
+    let mut stored = std::fs::read(accounts::db_path(&hub.data)).unwrap();
+    stored.extend(std::fs::read(hub.data.join("accounts.db-wal")).unwrap_or_default());
+    assert!(!stored.windows(by_name.len()).any(|w| w == by_name.as_bytes()), "a token in the store");
+    assert!(!stored.windows(PW.len()).any(|w| w == PW.as_bytes()), "a password in the store");
+
+    // Bad bodies.
+    assert_eq!(hub.post("/v1/auth/login", None, json!({ "login": 5 })).0, 400);
+    let big = json!({ "login": "x".repeat(5000), "password": PW });
+    assert_eq!(hub.post("/v1/auth/login", None, big).0, 413);
+}
+
+#[test]
+fn names_and_emails_are_unique_and_checked() {
+    let hub = start("unique");
+    hub.register("Kanga", "kanga@example.com", PW);
+    let try_register = |name: &str, email: &str, pw: &str| {
+        let (s, v) = hub.post("/v1/auth/register", None, json!({ "display_name": name, "email": email, "password": pw }));
+        (s, v["field"].as_str().unwrap_or_default().to_owned())
+    };
+    assert_eq!(try_register("KANGA", "other@example.com", PW), (409, "display_name".into()));
+    assert_eq!(try_register("Kanga2", "Kanga@EXAMPLE.com", PW), (409, "email".into()));
+    assert_eq!(try_register("ab", "a@example.com", PW), (400, "display_name".into()));
+    assert_eq!(try_register("Admin", "a@example.com", PW), (400, "display_name".into()));
+    assert_eq!(try_register("two  spaces", "a@example.com", PW), (400, "display_name".into()));
+    assert_eq!(try_register("Joey", "not-an-email", PW), (400, "email".into()));
+    assert_eq!(try_register("Joey", "joey@example.com", "short"), (400, "password".into()));
+    assert_eq!(try_register("Joey", "joey@example.com", "Password123"), (400, "password".into()));
+    assert_eq!(try_register("Joey12345678", "joey@example.com", "joey12345678"), (400, "password".into()));
+    assert_eq!(try_register("Joey", "joey@example.com", &"x1".repeat(65)), (400, "password".into()));
+    assert_eq!(try_register("Joey", "joey@example.com", PW).0, 201);
+}
+
+#[test]
+fn rename_and_password_change() {
+    let hub = start("change");
+    let (token, _) = hub.register("Wallaby", "wallaby@example.com", PW);
+    let other = hub.token("wallaby", PW);
+    hub.register("Taken Name", "taken@example.com", PW);
+
+    let (s, v) = hub.post("/v1/me/display-name", Some(&token), json!({ "display_name": "taken name" }));
+    assert_eq!((s, v["field"].as_str()), (409, Some("display_name")));
+    assert_eq!(hub.post("/v1/me/display-name", Some(&token), json!({ "display_name": "x" })).0, 400);
+    let (s, v) = hub.post("/v1/me/display-name", Some(&token), json!({ "display_name": "Wally" }));
+    assert_eq!((s, v["display_name"].as_str()), (200, Some("Wally")));
+    // The same name in another case is fine for its owner.
+    assert_eq!(hub.post("/v1/me/display-name", Some(&token), json!({ "display_name": "WALLY" })).0, 200);
+    assert_eq!(hub.login("wallaby", PW).0, 401, "the old name is gone");
+    hub.token("wally", PW);
+    assert_eq!(hub.post("/v1/me/display-name", None, json!({ "display_name": "Nope" })).0, 401);
+
+    // A password change needs the current one, and ends the other sessions.
+    let new = "a much better passphrase";
+    let (s, v) = hub.post("/v1/me/password", Some(&token), json!({ "current": "wrong wrong wrong", "new": new }));
+    assert_eq!((s, v["field"].as_str()), (403, Some("current")));
+    let (s, v) = hub.post("/v1/me/password", Some(&token), json!({ "current": PW, "new": "1234567890" }));
+    assert_eq!((s, v["field"].as_str()), (400, Some("new")));
+    let (s, v) = hub.post("/v1/me/password", Some(&token), json!({ "current": PW, "new": new }));
+    assert_eq!(s, 200, "{v}");
+    assert!(v["sessions_ended"].as_u64().unwrap() >= 2);
+    assert_eq!(hub.get("/v1/me", Some(&token)).0, 200, "this session stays");
+    assert_eq!(hub.get("/v1/me", Some(&other)).0, 401, "the others end");
+    assert_eq!(hub.login("wally", PW).0, 401);
+    hub.token("wally", new);
+}
+
+#[test]
+fn failed_sign_ins_slow_down() {
+    let hub = start("throttle");
+    hub.register("Dingo", "dingo@example.com", PW);
+    // From many addresses: the account itself is throttled.
+    for _ in 0..5 {
+        assert_eq!(hub.login("dingo", "not it at all").0, 401);
+    }
+    let (s, retry, _) = call("POST", &format!("{}/v1/auth/login", hub.url), &new_ip(), None, Some(&json!({ "login": "DINGO", "password": PW })));
+    assert_eq!(s, 429, "even the right password waits");
+    assert!(retry.unwrap().parse::<u64>().unwrap() >= 1);
+    // Another account is not held up; nor by email, a separate login.
+    hub.register("Emu", "emu@example.com", PW);
+    hub.token("emu", PW);
+    // An account that doesn't exist is throttled the same way.
+    for _ in 0..5 {
+        assert_eq!(hub.login("ghost", PW).0, 401);
+    }
+    assert_eq!(hub.login("ghost", PW).0, 429);
+    // The wait runs out (1 s after five failures).
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    hub.token("dingo", PW);
+
+    // One address making many accounts is stopped after a few.
+    let ip = new_ip();
+    let mut codes = Vec::new();
+    for i in 0..7 {
+        let body = json!({ "display_name": format!("Bulk {i}"), "email": format!("bulk{i}@example.com"), "password": PW });
+        codes.push(call("POST", &format!("{}/v1/auth/register", hub.url), &ip, None, Some(&body)).0);
+    }
+    assert_eq!(&codes[..5], &[201; 5]);
+    assert_eq!(codes[6], 429);
+}
+
+/// Links `id`'s key to the account behind `token`: the status and answer.
+fn link(hub: &Hub, token: &str, user: i64, id: &Identity) -> (u16, Value) {
+    let (s, c) = hub.get("/v1/me/key-challenge", Some(token));
+    assert_eq!(s, 200, "{c}");
+    let challenge = c["challenge"].as_str().unwrap();
+    assert!(c["expires"].as_u64().unwrap() > 0);
+    let sig = id.sign_hex(&link_message(user, challenge));
+    hub.post("/v1/me/keys", Some(token), json!({ "key": id.public_hex(), "challenge": challenge, "sig": sig }))
+}
+
+#[test]
+fn sixm_keys_are_linked_by_signing_a_challenge() {
+    let hub = start("keys");
+    let (token, user) = hub.register("Koala", "koala@example.com", PW);
+    let id = Identity::generate().unwrap();
+    let key = id.public_hex();
+    assert_eq!(hub.get(&format!("/v1/players/{key}"), None).0, 404);
+
+    let (s, me) = link(&hub, &token, user, &id);
+    assert_eq!(s, 200, "{me}");
+    assert_eq!(me["linked_keys"][0]["key"], key.as_str());
+    let (s, p) = hub.get(&format!("/v1/players/{}", key.to_uppercase()), None);
+    assert_eq!(s, 200);
+    assert_eq!(p, json!({ "display_name": "Koala" }), "the name only, never the email");
+    assert_eq!(hub.get("/v1/players/not-a-key", None).0, 404);
+    // Again: no change.
+    assert_eq!(link(&hub, &token, user, &id).0, 200);
+    assert_eq!(hub.get("/v1/me", Some(&token)).1["linked_keys"].as_array().unwrap().len(), 1);
+
+    // A challenge is used once; a signature must be the key's, for this account.
+    let (_, c) = hub.get("/v1/me/key-challenge", Some(&token));
+    let challenge = c["challenge"].as_str().unwrap();
+    let other = Identity::generate().unwrap();
+    let forged = other.sign_hex(&link_message(user, challenge));
+    let (s, v) = hub.post("/v1/me/keys", Some(&token), json!({ "key": key, "challenge": challenge, "sig": forged }));
+    assert_eq!((s, v["field"].as_str()), (403, Some("sig")));
+    let good = id.sign_hex(&link_message(user, challenge));
+    assert_eq!(hub.post("/v1/me/keys", Some(&token), json!({ "key": key, "challenge": challenge, "sig": good })).0, 409, "used up");
+    let (_, c) = hub.get("/v1/me/key-challenge", Some(&token));
+    let challenge = c["challenge"].as_str().unwrap();
+    let for_another = id.sign_hex(&link_message(user + 1, challenge));
+    assert_eq!(hub.post("/v1/me/keys", Some(&token), json!({ "key": key, "challenge": challenge, "sig": for_another })).0, 403);
+    assert_eq!(hub.post("/v1/me/keys", None, json!({ "key": key, "challenge": challenge, "sig": good })).0, 401);
+
+    // Proven again from another account, the key moves there.
+    let (token2, user2) = hub.register("Platypus", "platypus@example.com", PW);
+    assert_eq!(link(&hub, &token2, user2, &id).0, 200);
+    assert_eq!(hub.get(&format!("/v1/players/{key}"), None).1["display_name"], "Platypus");
+    assert_eq!(hub.get("/v1/me", Some(&token)).1["linked_keys"], json!([]));
+}
+
+#[test]
+fn a_disabled_account_and_the_admin_commands() {
+    let hub = start("admin");
+    let (token, user) = hub.register("Quokka", "quokka@example.com", PW);
+    let id = Identity::generate().unwrap();
+    assert_eq!(link(&hub, &token, user, &id).0, 200);
+    let toml = hub.dir.join("hub.toml");
+    std::fs::write(
+        &toml,
+        format!(
+            "data_dir = \"data\"\nrelease_key = \"{}\"\nadmin_token_sha256 = \"{}\"\n",
+            Identity::generate().unwrap().public_hex(),
+            gameroo_channel::sha256_hex(b"x")
+        ),
+    )
+    .unwrap();
+    let cli = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_gameroo-hub")).arg("user").arg("--config").arg(&toml).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert!(cli(&["list"]).contains("quokka@example.com"));
+    let shown = cli(&["show", "QUOKKA"]);
+    assert!(shown.contains(&id.public_hex()) && shown.contains("test"), "{shown}");
+
+    // Disabled: no sign-in, no sessions, no name for its key.
+    cli(&["disable", "quokka@example.com"]);
+    assert_eq!(hub.get("/v1/me", Some(&token)).0, 401);
+    let (s, v) = hub.login("quokka", PW);
+    assert_eq!((s, v["error"].as_str()), (403, Some("This account is disabled.")));
+    assert_eq!(hub.login("quokka", "wrong password!").0, 401, "and nothing said without the password");
+    assert_eq!(hub.get(&format!("/v1/players/{}", id.public_hex()), None).0, 404);
+    cli(&["enable", "quokka"]);
+    let token = hub.token("quokka", PW);
+
+    // A reset: a temporary password, every session ended.
+    let said = cli(&["reset-password", "quokka"]);
+    let temporary = said.split("temporary password ").nth(1).unwrap().lines().next().unwrap().trim().to_owned();
+    assert_eq!(temporary.len(), 16);
+    assert_eq!(hub.get("/v1/me", Some(&token)).0, 401);
+    assert_eq!(hub.login("quokka", PW).0, 401);
+    let token = hub.token("quokka", &temporary);
+
+    cli(&["rename", "quokka", "Numbat"]);
+    assert_eq!(hub.get("/v1/me", Some(&token)).1["display_name"], "Numbat");
+    cli(&["delete", "numbat"]);
+    assert_eq!(hub.get("/v1/me", Some(&token)).0, 401);
+    assert_eq!(hub.get(&format!("/v1/players/{}", id.public_hex()), None).0, 404);
+    assert!(cli(&["list"]).contains("0 account(s)"));
+    // An unknown account is an error.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_gameroo-hub")).args(["user", "--config"]).arg(&toml).args(["show", "nobody"]).output().unwrap();
+    assert!(!out.status.success());
+}
+
+#[test]
+fn registration_closed_and_accounts_off() {
+    let closed = start_with("closed", true, false);
+    let (s, _) = closed.post("/v1/auth/register", None, json!({ "display_name": "Bilby", "email": "bilby@example.com", "password": PW }));
+    assert_eq!(s, 403);
+    // Accounts made before still sign in.
+    let db = closed.db();
+    let hash = accounts::hash_password(PW).unwrap();
+    db.create_user("Bilby", "bilby@example.com", &hash, accounts::now()).unwrap();
+    closed.token("bilby", PW);
+
+    let off = start_with("off", false, true);
+    assert_eq!(off.post("/v1/auth/register", None, json!({ "display_name": "Bilby", "email": "bilby@example.com", "password": PW })).0, 404);
+    assert_eq!(off.get("/v1/me", None).0, 404);
+    assert_eq!(off.get(&format!("/v1/players/{}", "a".repeat(64)), None).0, 404);
+    assert!(!accounts::db_path(&off.data).exists(), "no store made");
+    assert_eq!(off.get("/v1/health", None).0, 200);
+}
+
+#[test]
+fn super_admins_see_every_account() {
+    let hub = start("staff");
+    let (boss, boss_id) = hub.register("Boss Roo", "boss@example.com", PW);
+    let (joey, joey_id) = hub.register("Joey", "joey@example.com", PW);
+    // Not a super admin yet: refused, and nobody signed out is answered.
+    assert_eq!(hub.get("/v1/staff/users", Some(&boss)).0, 403);
+    assert_eq!(hub.get("/v1/staff/users", None).0, 401);
+    assert_eq!(hub.get("/v1/me", Some(&boss)).1["super_admin"], json!(false));
+    hub.db().set_super_admin(boss_id, true, accounts::now()).unwrap();
+    assert_eq!(hub.get("/v1/me", Some(&boss)).1["super_admin"], json!(true));
+    let (s, v) = hub.get("/v1/staff/users", Some(&boss));
+    assert_eq!(s, 200, "{v}");
+    let users = v["users"].as_array().unwrap();
+    assert_eq!(users.len(), 2);
+    assert_eq!(users[1]["email"], json!("joey@example.com"));
+    assert_eq!(users[0]["super_admin"], json!(true));
+    assert!(users[1]["last_seen"].as_u64().unwrap() > 0);
+    // Another account is disabled and enabled; a super admin's isn't.
+    let path = |id: i64| format!("/v1/staff/users/{id}/disabled");
+    assert_eq!(hub.post(&path(joey_id), Some(&joey), json!({ "disabled": true })).0, 403, "not by a player");
+    assert_eq!(hub.post(&path(boss_id), Some(&boss), json!({ "disabled": true })).0, 403, "not one's own");
+    assert_eq!(hub.post(&path(joey_id), Some(&boss), json!({ "disabled": true })).0, 200);
+    assert_eq!(hub.get("/v1/me", Some(&joey)).0, 401, "signed out");
+    assert_eq!(hub.login("joey", PW).0, 403);
+    assert_eq!(hub.post(&path(joey_id), Some(&boss), json!({ "disabled": false })).0, 200);
+    hub.token("joey", PW);
+    assert_eq!(hub.post(&path(9999), Some(&boss), json!({ "disabled": true })).0, 404);
+    // The page and its script are served, with no inline script allowed.
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let mut page = agent.get(&format!("{}/admin", hub.url)).header("X-Forwarded-For", &new_ip()).call().unwrap();
+    assert_eq!(page.status().as_u16(), 200);
+    assert!(page.headers().get("content-security-policy").unwrap().to_str().unwrap().contains("script-src 'self'"));
+    assert!(page.body_mut().read_to_string().unwrap().contains("/admin.js"));
+    let js = agent.get(&format!("{}/admin.js", hub.url)).header("X-Forwarded-For", &new_ip()).call().unwrap();
+    assert!(js.headers().get("content-type").unwrap().to_str().unwrap().starts_with("text/javascript"));
+    // A player's lookup says who is a super admin (tests/game.rs asks it signed).
+    let db = hub.db();
+    db.link_key(boss_id, &"b".repeat(64), 1).unwrap();
+    assert!(db.linked(&"b".repeat(64)).unwrap().unwrap().admin);
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}

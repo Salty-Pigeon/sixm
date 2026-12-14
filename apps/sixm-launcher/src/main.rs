@@ -15,7 +15,7 @@ mod vodka;
 
 /// The launcher's own release: a plain counter, raised for every launcher
 /// that goes out on the hub. A channel offering a higher one replaces it.
-pub const LAUNCHER_RELEASE: u32 = 1;
+pub const LAUNCHER_RELEASE: u32 = 5;
 
 /// Where `say!` also goes: the window's log, while a task runs from it.
 static SINK: std::sync::Mutex<Option<std::sync::mpsc::Sender<String>>> = std::sync::Mutex::new(None);
@@ -200,7 +200,7 @@ impl Americas {
         let found = matches.next();
         if matches.next().is_some() {
             return Err(
-                "Several LARP runners found; run launcher.bat --setup to choose one.".into(),
+                "Several LARP runners found; choose one under SETTINGS (or run 'GameRoo Launcher.exe' --setup).".into(),
             );
         }
         Ok(found)
@@ -383,6 +383,9 @@ fn valid_pin(s: &str) -> bool {
 /// `pin` (an official server's fingerprint) the note is `server pin` and the
 /// game checks the certificate; without, a note for the same server is kept,
 /// since it may carry the server's pinned key.
+/// The file the game's sixm.dll takes as proof the launcher started it.
+const LAUNCH_TICKET: &str = "gameroo-launch.txt";
+
 fn queue_join(data: &Path, server: &str, pin: Option<&str>) -> Result<(), String> {
     if !valid_server(server) {
         return Err(format!("Not a server address: {server:?}"));
@@ -406,13 +409,135 @@ fn queue_join(data: &Path, server: &str, pin: Option<&str>) -> Result<(), String
     }
     atomic(&data.join("last-server-mode.txt"), b"free")
         .map_err(|e| format!("Could not set the server to join: {e}"))?;
-    if data.join("no-autojoin.txt").exists() {
-        say!("Joining at start is turned off in SixM (F9: mod sixm autojoin on); join {server} from the server list.");
-    } else {
-        say!("Will join {server} once the game is up.");
-    }
+    // Online, not story mode, and a ticket: GameRoo's sixm.dll starts only a
+    // game the launcher started (mods/sixm launcher_only.rs).
+    atomic(&data.join("start-mode.txt"), b"free").map_err(|e| format!("Could not set the server to join: {e}"))?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    atomic(&data.join(LAUNCH_TICKET), now.to_string().as_bytes()).map_err(|e| format!("Could not set the server to join: {e}"))?;
+    say!("Will join {server} once the game is up.");
     Ok(())
 }
+/// What a launch did, when it didn't fail.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Launched {
+    /// What was asked: installed and started, checked, or opened.
+    Done,
+    /// The game was already running, and was asked to join this server.
+    JoinedInGame(String),
+    /// The game was already running, so nothing was changed; the server to
+    /// join by hand, if one was asked for.
+    AlreadyRunning(Option<String>),
+    /// The game is running and SixM has to be installed or updated first.
+    CloseToUpdate,
+}
+
+pub(crate) const CLOSE_TO_UPDATE: &str = "Close the game to update SixM, then press Play.";
+
+/// What Play does while the game runs.
+#[derive(Debug, PartialEq)]
+enum WhileRunning<'a> {
+    /// Ask the running game to join (an official server: it has a pin).
+    Join { server: &'a str, pin: &'a str },
+    /// SixM isn't installed, or isn't the build offered: the game holds the files.
+    CloseToUpdate,
+    /// Nothing to install and nothing the game can be asked to join.
+    AlreadyRunning(Option<&'a str>),
+}
+
+/// `installed`: the sha256 of the verified `sixm.dll` there, if any;
+/// `offered`: the hub's (none without a hub: what is installed will do).
+fn while_running<'a>(join: Option<(&'a str, Option<&'a str>)>, installed: Option<&str>, offered: Option<&str>) -> WhileRunning<'a> {
+    let current = installed.is_some_and(|have| offered.is_none_or(|want| want.eq_ignore_ascii_case(have)));
+    match join {
+        _ if !current => WhileRunning::CloseToUpdate,
+        Some((server, Some(pin))) => WhileRunning::Join { server, pin },
+        Some((server, None)) => WhileRunning::AlreadyRunning(Some(server)),
+        None => WhileRunning::AlreadyRunning(None),
+    }
+}
+
+/// The sha256 of the `sixm.dll` the launcher installed and recorded in `mods`.
+fn installed_sha(mods: &Path) -> Option<String> {
+    let dll = read(&mods.join("sixm.dll"), DLL_LIMIT).ok()?;
+    let sha = sha256_hex(&dll);
+    let state = json::<Manifest>(&mods.join(".sixm-launcher-state.json")).ok()?;
+    (state.sha256 == sha).then_some(sha)
+}
+
+/// The file the running game reads commands from (as `sixm-server`'s
+/// `sixm://` links use it): `LARP_CONTROL`, else `larp\control.txt` in the
+/// game's local folder.
+fn control_file(env: Option<std::ffi::OsString>, local: &Path) -> PathBuf {
+    match env.filter(|p| !p.is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => local.join("larp").join("control.txt"),
+    }
+}
+
+/// An address the game's `join` takes: host characters and a port, nothing else.
+fn valid_join_address(addr: &str) -> bool {
+    let host = !addr.is_empty() && addr.len() <= 260 && addr.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c));
+    let port = addr.rsplit_once(':').is_some_and(|(h, p)| !h.is_empty() && p.parse::<u16>().is_ok_and(|p| p > 0));
+    host && port
+}
+
+/// The control file's line asking the game to join `server`, checked so it
+/// can be one command and nothing more.
+fn control_line(id: &str, server: &str, pin: &str) -> Result<String, String> {
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(format!("Not a command id: {id:?}"));
+    }
+    if !valid_join_address(server) {
+        return Err(format!("Not a server address the game can join: {server:?}"));
+    }
+    if !valid_pin(pin) {
+        return Err(format!("Not a certificate fingerprint: {pin:?}"));
+    }
+    Ok(format!("{id} mod sixm join {server} {}", pin.to_ascii_lowercase()))
+}
+
+/// Appends the join to the control file, with an id of its own.
+fn send_join(control: &Path, server: &str, pin: &str) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SENT: AtomicU32 = AtomicU32::new(0);
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let id = format!("launcher{ms}n{}", SENT.fetch_add(1, Ordering::Relaxed));
+    let line = control_line(&id, server, pin)?;
+    if !control.parent().is_some_and(Path::is_dir) {
+        return Err(format!(
+            "The game's control file can't be reached ({}): join {server} from the server list in game (F8).",
+            control.display()
+        ));
+    }
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(control)
+        .map_err(|e| format!("{}: {e}", control.display()))?;
+    writeln!(f, "{line}").map_err(|e| format!("{}: {e}", control.display()))
+}
+
+/// Play while the game runs: nothing is installed (the game holds the
+/// files); an official server is joined from the running game.
+fn play_while_running(mods: &Path, local: &Path, offered: Option<&str>, join: Option<(&str, Option<&str>)>) -> Result<Launched, String> {
+    let installed = installed_sha(mods);
+    Ok(match while_running(join, installed.as_deref(), offered) {
+        WhileRunning::CloseToUpdate => {
+            say!("The game is running and SixM needs installing or updating: {CLOSE_TO_UPDATE}");
+            Launched::CloseToUpdate
+        }
+        WhileRunning::AlreadyRunning(server) => {
+            say!("The game is already running; nothing was changed.");
+            Launched::AlreadyRunning(server.map(str::to_owned))
+        }
+        WhileRunning::Join { server, pin } => {
+            send_join(&control_file(env::var_os("LARP_CONTROL"), local), server, pin)?;
+            say!("The game is already running: asked it to join {server}.");
+            Launched::JoinedInGame(server.to_owned())
+        }
+    })
+}
+
 fn parse_input(label: &str) -> Result<PathBuf, String> {
     print!("{label}: ");
     io::stdout().flush().map_err(|e| e.to_string())?;
@@ -538,8 +663,54 @@ fn update(
 }
 /// The game runs under any of these runners.
 const RUNNERS: &[&str] = &["larp.exe", "vodka.exe"];
+/// Jobs VODKA starts as `vodka.exe <job>` that load neither the game nor
+/// SixM (`nvprofile` sets the driver profile, and can linger after VODKA
+/// updates): they don't count as the game running.
+const VODKA_HELPERS: &[&str] = &["nvprofile"];
 fn game_running() -> Result<bool, String> {
     running(RUNNERS)
+}
+/// Whether a command line is `vodka.exe` doing one of [`VODKA_HELPERS`].
+fn vodka_helper(command_line: &str) -> bool {
+    let s = command_line.trim_start();
+    // The program, quoted or not, then its first argument.
+    let rest = match s.strip_prefix('"') {
+        Some(q) => q.split_once('"').map_or("", |(_, r)| r),
+        None => s.split_once(char::is_whitespace).map_or("", |(_, r)| r),
+    };
+    rest.split_whitespace()
+        .next()
+        .is_some_and(|job| VODKA_HELPERS.iter().any(|h| job.eq_ignore_ascii_case(h)))
+}
+/// A process's command line, if Windows lets us read it.
+#[cfg(windows)]
+fn command_line(pid: u32) -> Option<String> {
+    use windows_sys::Wdk::System::Threading::NtQueryInformationProcess;
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, UNICODE_STRING},
+        System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    // ProcessCommandLineInformation: a UNICODE_STRING and its text after it.
+    const COMMAND_LINE: i32 = 60;
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u64; 4096]; // 32 KiB, 8-aligned
+        let mut len = 0u32;
+        let status = NtQueryInformationProcess(h, COMMAND_LINE, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, &mut len);
+        CloseHandle(h);
+        if status < 0 {
+            return None;
+        }
+        let us = &*(buf.as_ptr() as *const UNICODE_STRING);
+        if us.Buffer.is_null() {
+            return None;
+        }
+        let text = std::slice::from_raw_parts(us.Buffer, us.Length as usize / 2);
+        Some(String::from_utf16_lossy(text))
+    }
 }
 #[cfg(windows)]
 fn running(names: &[&str]) -> Result<bool, String> {
@@ -569,7 +740,11 @@ fn running(names: &[&str]) -> Result<bool, String> {
                 .position(|x| *x == 0)
                 .unwrap_or(p.szExeFile.len());
             let exe = String::from_utf16_lossy(&p.szExeFile[..n]);
-            if names.iter().any(|name| exe.eq_ignore_ascii_case(name)) {
+            // A VODKA helper is skipped only when its command line says so;
+            // one we can't read still counts.
+            let helper = exe.eq_ignore_ascii_case("vodka.exe")
+                && command_line(p.th32ProcessID).is_some_and(|c| vodka_helper(&c));
+            if names.iter().any(|name| exe.eq_ignore_ascii_case(name)) && !helper {
                 running = true;
                 break;
             }
@@ -650,9 +825,13 @@ fn server_to_join(p: &Profile, o: &Opts) -> Option<String> {
 }
 
 /// Installs or updates SixM and starts the game (or, with VODKA, its launcher).
-pub(crate) fn launch(mut p: Profile, settings: &Path, o: &Opts) -> Result<(), String> {
+pub(crate) fn launch(mut p: Profile, settings: &Path, o: &Opts) -> Result<Launched, String> {
     let local = local_app_data()?;
     let join = server_to_join(&p, o);
+    // GameRoo is played on a server: the game is never started without one.
+    if join.is_none() && !(o.install_only || o.check || o.open_mods || o.setup) {
+        return Err("Pick a server to play on: GameRoo starts the game only to join one.".into());
+    }
     let join = join.as_deref().map(|s| (s, o.join.as_ref().and(o.pin.as_deref())));
     let saved_mods = p.mods.clone();
     if let Some(folder) = o.mods_override.clone() {
@@ -698,20 +877,22 @@ pub(crate) fn launch(mut p: Profile, settings: &Path, o: &Opts) -> Result<(), St
     );
     say!("Host: {}", portable_host::target(&selected.larp)?.display());
     if o.open_mods {
-        return open_mods_folder(&selected.mods);
+        return open_mods_folder(&selected.mods).map(|()| Launched::Done);
     }
     if o.check {
-        return Ok(());
+        return Ok(Launched::Done);
     }
+    let offer = hub::client_offer(&p, &local);
     if game_running()? {
-        return Err("Close the game before installing or launching SixM. No files were changed.".into());
+        let join = join.filter(|_| !o.install_only);
+        return play_while_running(&selected.mods, &selected.local, offer.as_ref().map(|o| o.client.file.sha256.as_str()), join);
     }
     portable_host::verify()?;
-    update(&selected.mods, game_running, hub::client_offer(&p, &local).as_ref())?;
+    update(&selected.mods, game_running, offer.as_ref())?;
     portable_host::install(&selected.larp, game_running)?;
     prepare_port_profile(&selected)?;
     if o.install_only {
-        return Ok(());
+        return Ok(Launched::Done);
     }
     if let Some((server, pin)) = join {
         queue_join(&selected.local.join("larp/mods-data/sixm"), server, pin)?;
@@ -776,7 +957,7 @@ pub(crate) fn launch(mut p: Profile, settings: &Path, o: &Opts) -> Result<(), St
         "Runner started with the bundled SixM host. Startup errors: {}",
         selected.local.join("larp/logs/sixm-host.log").display()
     );
-    Ok(())
+    Ok(Launched::Done)
 }
 
 /// The command line.
@@ -857,7 +1038,16 @@ fn run() -> Result<(), String> {
         None => load_settings(&settings)?,
     };
     o.interactive = profile_arg.is_none() && io::stdin().is_terminal();
-    launch(p, &settings, &o)
+    match launch(p, &settings, &o)? {
+        Launched::Done | Launched::JoinedInGame(_) => Ok(()),
+        Launched::AlreadyRunning(server) => {
+            if let Some(s) = server {
+                say!("Join {s} from the server list in game (F8).");
+            }
+            Ok(())
+        }
+        Launched::CloseToUpdate => Err(CLOSE_TO_UPDATE.into()),
+    }
 }
 
 /// A program built for the window has no console of its own: given options,
@@ -995,6 +1185,13 @@ mod tests {
         queue_join(&data, "127.0.0.1:7777", None).unwrap();
         assert_eq!(fs::read_to_string(data.join("last-server.txt")).unwrap(), "127.0.0.1:7777");
         assert_eq!(fs::read_to_string(data.join("last-server-mode.txt")).unwrap(), "free");
+        // Online, with a ticket for the mod (the time, in seconds).
+        assert_eq!(fs::read_to_string(data.join("start-mode.txt")).unwrap(), "free");
+        let ticket: u64 = fs::read_to_string(data.join(LAUNCH_TICKET)).unwrap().parse().unwrap();
+        assert!(ticket > 1_700_000_000);
+        // Never started without a server.
+        let none = Profile { join_server: Some(false), ..Default::default() };
+        assert!(launch(none, t.path(), &Opts::default()).unwrap_err().contains("Pick a server"));
         fs::write(data.join("last-server.txt"), "127.0.0.1:7777 abcd").unwrap();
         fs::write(data.join("last-server-mode.txt"), "story").unwrap();
         queue_join(&data, "127.0.0.1:7777", None).unwrap();
@@ -1061,6 +1258,119 @@ mod tests {
         r.lock().unwrap().insert(format!("/v1/files/{}", offer.client.file.sha256), (200, b"MZ newer".to_vec()));
         assert!(update(&mods, || Ok(true), Some(&offer)).unwrap_err().contains("LARP"));
         assert_eq!(fs::read(mods.join("sixm.dll")).unwrap(), dll);
+    }
+    #[test]
+    fn a_control_line_is_one_checked_command() {
+        let fp = "AB".repeat(32);
+        assert_eq!(
+            control_line("launcher1", "1.2.3.4:30120", &fp).unwrap(),
+            format!("launcher1 mod sixm join 1.2.3.4:30120 {}", "ab".repeat(32))
+        );
+        assert!(control_line("l1", "play.example.com:30120", &fp).is_ok());
+        assert!(control_line("l1", "[::1]:30120", &fp).is_ok());
+        for bad in [
+            "",
+            "1.2.3.4",
+            "1.2.3.4:0",
+            "1.2.3.4:70000",
+            ":30120",
+            "1.2.3.4:30120 x",
+            "1.2.3.4:30120\nmod sixm unload",
+            "1.2.3.4:30120\r",
+            "a b:1",
+            "host;x:1",
+            &format!("{}:1", "a".repeat(300)),
+        ] {
+            assert!(control_line("l1", bad, &fp).is_err(), "{bad:?}");
+        }
+        for bad in ["", "abcd", &"g".repeat(64), &format!("{fp} "), &format!("{}\n", "a".repeat(63)), &"a".repeat(65)] {
+            assert!(control_line("l1", "1.2.3.4:30120", bad).is_err(), "{bad:?}");
+        }
+        for bad in ["", "a b", "a\nb", "x-1", &"a".repeat(65)] {
+            assert!(control_line(bad, "1.2.3.4:30120", &fp).is_err(), "{bad:?}");
+        }
+    }
+    #[test]
+    fn a_join_is_appended_to_the_games_control_file() {
+        let t = tempfile::tempdir().unwrap();
+        let local = t.path();
+        let control = control_file(None, local);
+        assert_eq!(control, local.join("larp").join("control.txt"));
+        assert_eq!(control_file(Some("".into()), local), control);
+        assert_eq!(control_file(Some(local.join("c.txt").into_os_string()), local), local.join("c.txt"));
+        let fp = "cd".repeat(32);
+        // No larp folder: the game isn't set up here; nothing is made.
+        assert!(send_join(&control, "1.2.3.4:30120", &fp).is_err());
+        assert!(!control.exists());
+        fs::create_dir_all(control.parent().unwrap()).unwrap();
+        fs::write(&control, "earlier mod sixm servers\n").unwrap();
+        send_join(&control, "1.2.3.4:30120", &fp).unwrap();
+        send_join(&control, "play.example.com:30121", &fp.to_uppercase()).unwrap();
+        assert!(send_join(&control, "1.2.3.4:30120\nmod sixm x", &fp).is_err());
+        let text = fs::read_to_string(&control).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "{text:?}");
+        assert_eq!(lines[0], "earlier mod sixm servers");
+        assert!(lines[1].ends_with(&format!(" mod sixm join 1.2.3.4:30120 {fp}")), "{}", lines[1]);
+        assert!(lines[2].ends_with(&format!(" mod sixm join play.example.com:30121 {fp}")), "{}", lines[2]);
+        let id = |l: &str| l.split(' ').next().unwrap().to_owned();
+        assert_ne!(id(lines[1]), id(lines[2]), "each line has an id of its own");
+        assert!(id(lines[1]).starts_with("launcher"));
+    }
+    #[test]
+    fn play_while_the_game_runs_joins_only_when_nothing_needs_installing() {
+        let fp = "ab".repeat(32);
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let card = Some(("1.2.3.4:30120", Some(fp.as_str())));
+        let join = WhileRunning::Join { server: "1.2.3.4:30120", pin: &fp };
+        assert_eq!(while_running(card, Some(&a), Some(&a)), join);
+        assert_eq!(while_running(card, Some(&a), Some(&a.to_uppercase())), join);
+        // No hub: the build installed will do.
+        assert_eq!(while_running(card, Some(&a), None), join);
+        // Another build offered, or none installed: the game holds the files.
+        assert_eq!(while_running(card, Some(&a), Some(&b)), WhileRunning::CloseToUpdate);
+        assert_eq!(while_running(card, None, None), WhileRunning::CloseToUpdate);
+        assert_eq!(while_running(None, None, Some(&a)), WhileRunning::CloseToUpdate);
+        // Start without joining.
+        assert_eq!(while_running(None, Some(&a), Some(&a)), WhileRunning::AlreadyRunning(None));
+        // An address without a pin can't be joined from outside the game.
+        assert_eq!(while_running(Some(("1.2.3.4:7777", None)), Some(&a), None), WhileRunning::AlreadyRunning(Some("1.2.3.4:7777")));
+    }
+    #[test]
+    fn only_a_recorded_install_counts_as_installed() {
+        let t = tempfile::tempdir().unwrap();
+        let mods = t.path().join("mods");
+        assert_eq!(installed_sha(&mods), None);
+        fs::create_dir_all(&mods).unwrap();
+        fs::write(mods.join("sixm.dll"), b"MZ build").unwrap();
+        assert_eq!(installed_sha(&mods), None, "no record");
+        let sha = sha256_hex(b"MZ build");
+        let record = serde_json::to_vec(&Manifest { build: 18801, sha256: sha.clone() }).unwrap();
+        fs::write(mods.join(".sixm-launcher-state.json"), record).unwrap();
+        assert_eq!(installed_sha(&mods).as_deref(), Some(sha.as_str()));
+        // Nothing is written when the game is running: no join, nothing to update.
+        assert_eq!(play_while_running(&mods, t.path(), Some(&sha), None).unwrap(), Launched::AlreadyRunning(None));
+        assert_eq!(play_while_running(&mods, t.path(), Some(&"f".repeat(64)), None).unwrap(), Launched::CloseToUpdate);
+        fs::write(mods.join("sixm.dll"), b"MZ changed").unwrap();
+        assert_eq!(installed_sha(&mods), None, "the file isn't the one recorded");
+        assert!(!t.path().join("larp").exists());
+    }
+    #[test]
+    fn only_vodka_helpers_are_not_the_game() {
+        assert!(vodka_helper(r#""C:\Games\VODKA\vodka.exe" nvprofile"#));
+        assert!(vodka_helper(r"C:\VODKA\vodka.exe NVPROFILE --quiet"));
+        assert!(!vodka_helper(r#""C:\Games\VODKA\vodka.exe""#));
+        assert!(!vodka_helper(r#""C:\Games\VODKA\vodka.exe" run game.exe"#));
+        assert!(!vodka_helper(r#""C:\Games\nvprofile\vodka.exe""#));
+        assert!(!vodka_helper(""));
+    }
+    #[cfg(windows)]
+    #[test]
+    fn reads_a_real_command_line() {
+        let exe = env::current_exe().unwrap();
+        let name = exe.file_name().unwrap().to_string_lossy().into_owned();
+        let line = command_line(std::process::id()).expect("our own command line");
+        assert!(line.contains(&name), "{line}");
     }
     #[test]
     fn older_settings_still_load_and_new_ones_round_trip() {

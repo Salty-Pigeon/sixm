@@ -17,5 +17,9 @@ serde = { version = "1.0.229", features = ["derive"] }
 mlua = { version = "0.12.3", features = ["luau", "serialize"] }
 sixm-script = { version = "0.1.0", path = "../../crates/sixm-script" }
 
+[dev-dependencies]
+# A real hub for the accounts tests.
+gameroo-hub = { path = "../gameroo-hub" }
+
 [lints]
 workspace = true

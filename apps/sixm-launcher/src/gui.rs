@@ -2,6 +2,7 @@
 //! surfaces, one yellow accent, square corners, Bahnschrift. Three tabs:
 //! PLAY (a server to join, and Play), FORGE (the map library and the local
 //! Forge server) and SETTINGS (the runner, the game, VODKA, Forge's files).
+//! With a hub, the top bar's account chip opens the (optional) account panel.
 //! Launches run on a thread; what they say (`say!`) comes back to the
 //! activity log at the bottom.
 
@@ -16,14 +17,15 @@ use eframe::egui::{
 };
 
 use super::{
-    BRAND, LAUNCHER_RELEASE, Opts, Profile, SINK, env_path, game_running, installed_build, launch, load_settings,
-    local_app_data, save_profile, settings_file, valid_server, vodka,
+    BRAND, CLOSE_TO_UPDATE, LAUNCHER_RELEASE, Launched, Opts, Profile, SINK, env_path, game_running, installed_build, launch,
+    load_settings, local_app_data, save_profile, settings_file, valid_server, vodka,
 };
 use crate::forge::server::{self, Event, Server, State};
 use crate::forge::store::{self, Backup, Store, Summary};
+use crate::hub::account::{self, Account, KeyLink, Op, Who};
 use crate::hub::channel::{age, now};
 use crate::hub::content::{self, Kind};
-use crate::hub::live::{self, Card, Status};
+use crate::hub::live::{self, Card, Ping, Status};
 use crate::hub::worker::Hub;
 use crate::hub::{self as hubs, LauncherUpdate, selfupdate};
 
@@ -43,10 +45,36 @@ const FAINT: Color32 = Color32::from_rgb(0x5c, 0x5c, 0x63);
 const GOOD: Color32 = Color32::from_rgb(0x3d, 0xdc, 0x84);
 const WARN: Color32 = Color32::from_rgb(0xff, 0x9f, 0x1a);
 const BAD: Color32 = Color32::from_rgb(0xff, 0x4d, 0x4d);
-const BAD_BG: Color32 = Color32::from_rgb(0x24, 0x12, 0x13);
+const BAD_BG: Color32 = Color32::from_rgb(0x1f, 0x13, 0x14);
 
-const GAP: f32 = 4.0;
-const TOP_BAR: f32 = 52.0;
+// Spacing: an 8-px rhythm.
+const S1: f32 = 8.0;
+const S2: f32 = 16.0;
+const S3: f32 = 24.0;
+const S4: f32 = 32.0;
+const S5: f32 = 48.0;
+// The type scale: display faces for titles, Bahnschrift for text.
+/// The Play tab's title.
+const T_HERO: f32 = 46.0;
+/// A tab's title.
+const T_TITLE: f32 = 34.0;
+/// A card's name, a state's title.
+const T_HEADING: f32 = 24.0;
+/// Body text.
+const T_BODY: f32 = 15.0;
+/// Captions and small print.
+const T_SMALL: f32 = 13.0;
+/// The upper-case labels over sections.
+const T_LABEL: f32 = 13.0;
+
+const TOP_BAR: f32 = 64.0;
+/// The widest the content gets: a wide window gets margins, not long lines.
+const MAX_WIDTH: f32 = 1080.0;
+/// The least room either side of the page.
+const PAGE_MARGIN: f32 = 40.0;
+/// The window: its size the first time, and the smallest it may be.
+const DEFAULT_SIZE: [f32; 2] = [1180.0, 760.0];
+const MIN_SIZE: [f32; 2] = [960.0, 640.0];
 const LOG_LINES: usize = 2000;
 const RECENT: usize = 8;
 const READ_ONLY: &str = "Stop the Forge server to change files";
@@ -78,14 +106,13 @@ pub(crate) fn run() -> Result<(), String> {
             file.display()
         ));
     }
-    let size = app.profile.window.filter(|[w, h]| w.is_finite() && h.is_finite()).map_or([720.0, 640.0], |[w, h]| {
-        [w.clamp(560.0, 3000.0), h.clamp(480.0, 2000.0)]
-    });
+    let size = window_size(app.profile.window);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(BRAND)
             .with_inner_size(size)
-            .with_min_inner_size([560.0, 480.0]),
+            .with_min_inner_size(MIN_SIZE)
+            .with_icon(window_icon(include_bytes!("../assets/gameroo.ico"), 64).unwrap_or_default()),
         centered: true,
         ..Default::default()
     };
@@ -99,6 +126,47 @@ pub(crate) fn run() -> Result<(), String> {
         }),
     )
     .map_err(|e| format!("Could not open the window: {e}"))
+}
+
+/// The window and taskbar icon: one 32-bit bitmap from the launcher's
+/// icon (BGRA, bottom-up), as top-down RGBA.
+fn window_icon(ico: &[u8], size: u32) -> Option<egui::IconData> {
+    let u16_at = |i: usize| Some(u16::from_le_bytes(ico.get(i..i + 2)?.try_into().ok()?));
+    let u32_at = |i: usize| Some(u32::from_le_bytes(ico.get(i..i + 4)?.try_into().ok()?));
+    (u16_at(2)? == 1).then_some(())?;
+    let side = size as usize;
+    for n in 0..usize::from(u16_at(4)?) {
+        let at = 6 + 16 * n;
+        let width = match ico.get(at)? {
+            0 => 256,
+            w => u32::from(*w),
+        };
+        let offset = u32_at(at + 12)? as usize;
+        // A PNG entry starts with its signature, not a 40-byte header.
+        if width != size || u32_at(offset)? != 40 || u16_at(offset + 14)? != 32 {
+            continue;
+        }
+        let pixels = ico.get(offset + 40..offset + 40 + side * side * 4)?;
+        let mut rgba = Vec::with_capacity(pixels.len());
+        for row in pixels.chunks_exact(side * 4).rev() {
+            for p in row.as_chunks::<4>().0 {
+                rgba.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+            }
+        }
+        return Some(egui::IconData { rgba, width: size, height: size });
+    }
+    None
+}
+
+/// The window's size at start: the one saved, unless it is smaller than the
+/// window may be now (saved by an older, smaller launcher) or not a size.
+fn window_size(saved: Option<[f32; 2]>) -> [f32; 2] {
+    match saved {
+        Some([w, h]) if w.is_finite() && h.is_finite() && w >= MIN_SIZE[0] && h >= MIN_SIZE[1] => {
+            [w.min(4000.0), h.min(3000.0)]
+        }
+        _ => DEFAULT_SIZE,
+    }
 }
 
 /// For an error before (or instead of) the window.
@@ -172,15 +240,64 @@ fn style(ctx: &egui::Context) {
     v.widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
     ctx.set_visuals_of(egui::Theme::Dark, v);
     ctx.all_styles_mut(|s| {
-        s.spacing.item_spacing = vec2(8.0, GAP * 2.0);
-        s.spacing.button_padding = vec2(14.0, 7.0);
-        s.spacing.interact_size.y = 32.0;
-        s.text_styles.insert(TextStyle::Heading, FontId::new(26.0, FontFamily::Name(DISPLAY.into())));
-        s.text_styles.insert(TextStyle::Body, FontId::proportional(15.0));
-        s.text_styles.insert(TextStyle::Button, FontId::proportional(15.0));
-        s.text_styles.insert(TextStyle::Small, FontId::proportional(12.5));
+        s.spacing.item_spacing = vec2(S1, S1);
+        s.spacing.button_padding = vec2(S2, 9.0);
+        s.spacing.interact_size.y = 36.0;
+        s.spacing.icon_width = 18.0;
+        s.spacing.icon_width_inner = 10.0;
+        s.spacing.icon_spacing = 10.0;
+        s.spacing.scroll.bar_width = 8.0;
+        s.spacing.scroll.floating = true;
+        s.text_styles.insert(TextStyle::Heading, FontId::new(T_HEADING, FontFamily::Name(DISPLAY.into())));
+        s.text_styles.insert(TextStyle::Body, FontId::proportional(T_BODY));
+        s.text_styles.insert(TextStyle::Button, FontId::proportional(T_BODY));
+        s.text_styles.insert(TextStyle::Small, FontId::proportional(T_SMALL));
         s.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.5));
     });
+}
+
+/// The page: at most `MAX_WIDTH` wide, in the middle of the space there is.
+fn page<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let avail = ui.available_width();
+    let width = (avail - 2.0 * PAGE_MARGIN).clamp(200.0, MAX_WIDTH);
+    let spacing = ui.spacing().item_spacing;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(((avail - width) / 2.0).floor().max(0.0));
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = spacing;
+            ui.set_width(width);
+            add(ui)
+        })
+        .inner
+    })
+    .inner
+}
+
+/// A tab's title, with a line under it saying what the tab is for.
+fn title(ui: &mut egui::Ui, text: &str, sub: &str, right: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.label(display(text, T_TITLE).color(TEXT));
+        ui.with_layout(Layout::right_to_left(Align::Center), right);
+    });
+    if !sub.is_empty() {
+        ui.add_space(2.0);
+        ui.add(egui::Label::new(RichText::new(sub).size(16.0).color(MUTED)).wrap());
+    }
+}
+
+/// A line of small print with a coloured mark: a warning under a title.
+fn notice(ui: &mut egui::Ui, color: Color32, text: &str, link: Option<&str>) -> bool {
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = S1 + 2.0;
+        dot(ui, color);
+        ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
+        if let Some(l) = link {
+            clicked = ui.link(l).clicked();
+        }
+    });
+    clicked
 }
 
 /// Condensed, upper case, spaced: headings, tabs, buttons.
@@ -198,7 +315,7 @@ fn display_name(text: &str, size: f32) -> RichText {
 
 /// A small upper-case label over a section.
 fn caps(text: &str) -> RichText {
-    display(text, 13.0).color(MUTED)
+    display(text, T_LABEL).color(MUTED)
 }
 
 fn primary(text: &str, size: f32) -> Button<'static> {
@@ -213,12 +330,38 @@ fn danger(text: &str) -> Button<'static> {
     Button::new(display(text, 14.0).color(BAD)).fill(CARD).stroke(Stroke::new(1.0, LINE_STRONG)).corner_radius(0)
 }
 
+/// A button that is only its words: Cancel, Close, Dismiss.
+fn quiet(text: &str) -> Button<'static> {
+    Button::new(display(text, 13.0).color(MUTED)).frame(false)
+}
+
 /// A flat panel with a thin line.
 fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    Frame::new().fill(CARD).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(14)).show(ui, |ui| {
+    Frame::new().fill(CARD).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(S3 as i8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
     });
+}
+
+/// A settings card: its label, maybe a button on the label's line, and what is in it.
+fn section(ui: &mut egui::Ui, label: &str, right: impl FnOnce(&mut egui::Ui), add: impl FnOnce(&mut egui::Ui)) {
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.set_min_height(28.0);
+            ui.label(caps(label));
+            ui.with_layout(Layout::right_to_left(Align::Center), right);
+        });
+        ui.add_space(S1);
+        add(ui);
+    });
+}
+
+/// A line between rows of a card.
+fn rule(ui: &mut egui::Ui) {
+    ui.add_space(S1);
+    let r = ui.available_rect_before_wrap();
+    ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, LINE));
+    ui.add_space(S1 + 1.0);
 }
 
 /// A small square status mark.
@@ -227,44 +370,61 @@ fn dot(ui: &mut egui::Ui, color: Color32) {
     ui.painter().rect_filled(rect, 0.0, color);
 }
 
-/// A flat chip: a dot and a word, as the top bar's status.
+/// A flat chip: a dot and a word, as the top bar's status. 32 high.
 fn pill(ui: &mut egui::Ui, color: Color32, text: &str) {
-    Frame::new().fill(CARD).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
+    Frame::new().fill(CARD).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+        ui.spacing_mut().interact_size.y = 16.0;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            dot(ui, color);
-            ui.label(display(text, 13.0).color(TEXT));
+            ui.spacing_mut().item_spacing.x = S1;
+            // A row inside a right-to-left one runs right to left too: the dot stays first to read.
+            if ui.layout().prefer_right_to_left() {
+                ui.label(display(text, T_LABEL).color(TEXT));
+                dot(ui, color);
+            } else {
+                dot(ui, color);
+                ui.label(display(text, T_LABEL).color(TEXT));
+            }
         });
     });
 }
 
+/// A small filled tag, as tall as its words.
 fn badge(ui: &mut egui::Ui, color: Color32, text: &str) {
-    Frame::new().fill(color).inner_margin(Margin::symmetric(6, 1)).show(ui, |ui| {
-        ui.label(display(text, 12.0).color(ON_ACCENT));
+    let words: egui::WidgetText = display(text, 12.0).color(ON_ACCENT).into();
+    let galley = words.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, TextStyle::Small);
+    let (rect, _) = ui.allocate_exact_size(galley.size() + vec2(16.0, 8.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, color);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ON_ACCENT);
+}
+
+/// A row of a settings card: a name, what it is (one line, cut short),
+/// and its buttons on the right.
+fn setting_row(ui: &mut egui::Ui, name: &str, value: &str, tone: Color32, right: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(44.0);
+        let width = (ui.available_width() - 260.0).max(200.0);
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(RichText::new(name).color(TEXT));
+            ui.add(egui::Label::new(RichText::new(value).color(tone).small()).truncate())
+                .on_hover_text(value);
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), right);
     });
 }
 
 /// A file the launcher uses: its name, where it is, and a button to change it.
 fn file_row(ui: &mut egui::Ui, name: &str, value: &str, empty: &str) -> bool {
     let mut change = false;
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(RichText::new(name).strong());
-            let shown = if value.is_empty() {
-                RichText::new(empty).color(WARN).small()
-            } else {
-                RichText::new(value).color(MUTED).small()
-            };
-            ui.add(egui::Label::new(shown).truncate());
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            change = ui.add(ghost(if value.is_empty() { "Choose…" } else { "Change…" })).clicked();
-        });
+    let (shown, tone) = if value.is_empty() { (empty, WARN) } else { (value, MUTED) };
+    setting_row(ui, name, shown, tone, |ui| {
+        change = ui.add(ghost(if value.is_empty() { "Choose…" } else { "Change…" })).clicked();
     });
     change
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Tone {
     Plain,
     Good,
@@ -311,8 +471,10 @@ enum Sort {
 
 struct Task {
     lines: Receiver<String>,
-    done: Receiver<Result<(), String>>,
+    done: Receiver<Result<Launched, String>>,
     what: &'static str,
+    /// The official server Play was pressed on, by name.
+    server: Option<String>,
 }
 
 /// A dialog over the window.
@@ -330,6 +492,101 @@ struct Toast {
     text: String,
     undo: Option<String>,
     until: Instant,
+}
+
+/// The account panel's fields. Passwords are cleared once used, and when
+/// the panel closes.
+#[derive(Default)]
+struct AccountForm {
+    /// Create account, not Sign in.
+    create: bool,
+    login: String,
+    name: String,
+    email: String,
+    password: String,
+    confirm: String,
+    /// Passwords shown as typed.
+    show: bool,
+    new_name: String,
+    current: String,
+    new_password: String,
+    new_confirm: String,
+    /// The hub's last refusal: the field it was about, and what it said.
+    error: Option<(Option<String>, String)>,
+    /// What just worked.
+    done: Option<String>,
+    /// Focus the first field at the next frame.
+    focus: bool,
+    /// The display name field has been filled with the current name.
+    name_filled: bool,
+}
+
+impl AccountForm {
+    fn clear_secrets(&mut self) {
+        for s in [&mut self.password, &mut self.confirm, &mut self.current, &mut self.new_password, &mut self.new_confirm] {
+            s.clear();
+        }
+    }
+
+    /// The hub's error, if it was about `field`.
+    fn error_for(&self, fields: &[&str]) -> Option<&str> {
+        self.error.as_ref().filter(|(f, _)| f.as_deref().is_some_and(|f| fields.contains(&f))).map(|(_, m)| m.as_str())
+    }
+}
+
+/// What the account panel asked for.
+enum AccountDo {
+    SignIn,
+    Register,
+    Rename,
+    Password,
+    SignOut,
+    RetryLink,
+    Mode(bool),
+    Close,
+}
+
+/// A labelled text field: Enter in it says so. `secret`: typed as dots.
+/// With `show`, the passwords' Show/Hide switch on its label's line.
+fn form_field(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str, secret: bool, show: Option<&mut bool>, focus: &mut bool) -> (egui::Response, bool) {
+    ui.scope(|ui| {
+        // A label's line, not a button's.
+        ui.spacing_mut().interact_size.y = 16.0;
+        ui.spacing_mut().button_padding.y = 0.0;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label).color(MUTED).small());
+            if let Some(show) = show {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let r = ui.add(Button::new(display(if *show { "Hide" } else { "Show" }, 12.0).color(MUTED)).frame(false));
+                    if r.on_hover_text("Show or hide the passwords").clicked() {
+                        *show = !*show;
+                    }
+                });
+            }
+        });
+    });
+    ui.add_space(-2.0);
+    let r = ui.add(TextEdit::singleline(value).password(secret).desired_width(f32::INFINITY).margin(vec2(12.0, 10.0)).hint_text(hint));
+    if std::mem::take(focus) {
+        r.request_focus();
+    }
+    let entered = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    (r, entered)
+}
+
+/// Under a field: what is wrong with it, if anything.
+fn problem(ui: &mut egui::Ui, text: Option<&str>) {
+    if let Some(t) = text {
+        ui.add(egui::Label::new(RichText::new(t).color(BAD).small()).wrap());
+    }
+}
+
+/// A square with the name's first letter.
+fn avatar(ui: &mut egui::Ui, name: &str, size: f32, fill: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, fill);
+    let initial = name.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default();
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, initial, FontId::new(size * 0.62, FontFamily::Name(DISPLAY.into())), ON_ACCENT);
 }
 
 /// What a click asked for, done once the frame is drawn.
@@ -366,6 +623,8 @@ enum Act {
     /// Into the downloaded launcher.
     Restart,
     OpenUrl(String),
+    /// Open the account panel.
+    Account,
 }
 
 struct Forge {
@@ -409,10 +668,26 @@ struct App {
     forge: Forge,
     /// The GameRoo hub, when this build (or the Developer section) has one.
     hub: Option<Hub>,
+    /// The player's GameRoo account (optional), when there is a hub.
+    account: Option<Account>,
+    /// The account panel is open.
+    account_open: bool,
+    form: AccountForm,
     /// The Developer section's fields.
     dev_hub: String,
     dev_channel: String,
     direct_connect: bool,
+}
+
+/// What the window says when Play found the game already running.
+fn running_message(l: &Launched, server: Option<&str>) -> (Tone, String) {
+    match l {
+        Launched::JoinedInGame(addr) => (Tone::Good, format!("The game is already running: joining {} in game.", server.unwrap_or(addr))),
+        Launched::AlreadyRunning(Some(addr)) => (Tone::Plain, format!("The game is already running: press F8 in game and join {addr}.")),
+        Launched::AlreadyRunning(None) => (Tone::Plain, "The game is already running. Pick a server in game with F8.".into()),
+        Launched::CloseToUpdate => (Tone::Warn, CLOSE_TO_UPDATE.into()),
+        Launched::Done => (Tone::Good, "Done.".into()),
+    }
 }
 
 fn text(p: &Option<PathBuf>) -> String {
@@ -502,6 +777,9 @@ impl App {
                 resource: None,
             },
             hub: None,
+            account: None,
+            account_open: false,
+            form: AccountForm::default(),
             dev_hub: profile.hub.clone().unwrap_or_default(),
             dev_channel: profile.channel.clone().unwrap_or_default(),
             direct_connect: profile.direct_connect == Some(true),
@@ -521,6 +799,54 @@ impl App {
             h.check();
             h
         });
+        // The account goes with the hub: a session is only ever sent to the hub that gave it.
+        let keys = super::path(self.profile.local_app_data.clone()).unwrap_or_else(|| self.local.clone());
+        self.account = self.hub.as_ref().map(|h| Account::new(h.url.clone(), account::token_file(&self.local), account::identity_file(&keys)));
+        if self.account.is_none() {
+            self.account_open = false;
+        }
+    }
+
+    /// What the account's requests said: notes in the log, errors in the panel.
+    fn poll_account(&mut self, ctx: &egui::Context) {
+        let Some(a) = self.account.as_mut() else { return };
+        let outcomes = a.poll();
+        let working = a.busy.is_some() || a.key == KeyLink::Linking;
+        let name = a.name().map(str::to_owned);
+        for o in outcomes {
+            match o.result {
+                Ok(note) => {
+                    self.form.error = None;
+                    match o.op {
+                        Op::SignIn | Op::Register => {
+                            self.form.clear_secrets();
+                            self.form.new_name = name.clone().unwrap_or_default();
+                        }
+                        Op::Rename => self.form.new_name = name.clone().unwrap_or_default(),
+                        Op::Password => self.form.clear_secrets(),
+                        Op::SignOut => {
+                            self.form.clear_secrets();
+                            self.form.create = false;
+                        }
+                        Op::Check => {}
+                    }
+                    if !note.is_empty() {
+                        self.form.done = Some(note.clone());
+                        self.note(Tone::Good, note);
+                    }
+                }
+                Err(e) => {
+                    if o.op == Op::Check || e.signed_out() {
+                        self.note(Tone::Warn, e.message.clone());
+                    }
+                    self.form.done = None;
+                    self.form.error = Some((e.field, e.message));
+                }
+            }
+        }
+        if working {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
     }
 
     /// Whether PLAY has the free-text server box: no hub, or direct connect.
@@ -531,6 +857,7 @@ impl App {
     fn poll_hub(&mut self, ctx: &egui::Context) {
         let Some(h) = self.hub.as_mut() else { return };
         h.tick_live(self.tab == Tab::Play);
+        h.tick_ping(self.tab == Tab::Play);
         let (said, ended) = h.poll();
         let busy = h.checking || h.progress.is_some();
         for (good, line) in said {
@@ -552,7 +879,7 @@ impl App {
             Some(Ok(l)) => Some(l.as_slice()),
             _ => None,
         };
-        Some(live::cards(&a.manifest, live))
+        Some(live::cards(&a.manifest, live, &h.pings))
     }
 
     fn note(&mut self, tone: Tone, line: String) {
@@ -647,7 +974,7 @@ impl App {
         std::thread::spawn(move || {
             let _ = done_tx.send(launch(p, &file, &opts));
         });
-        self.task = Some(Task { lines, done, what });
+        self.task = Some(Task { lines, done, what, server: None });
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -662,6 +989,7 @@ impl App {
             Err(TryRecvError::Disconnected) => Some(Err("The task stopped unexpectedly.".into())),
         };
         let what = task.what;
+        let server = task.server.clone();
         for line in said {
             self.note(Tone::Plain, line);
         }
@@ -676,7 +1004,12 @@ impl App {
                 }
                 *SINK.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 match result {
-                    Ok(()) => self.note(Tone::Good, format!("{what}: done.")),
+                    Ok(Launched::Done) => self.note(Tone::Good, format!("{what}: done.")),
+                    Ok(other) => {
+                        let (tone, said) = running_message(&other, server.as_deref());
+                        self.note(tone, said.clone());
+                        self.banner = Some((tone, said));
+                    }
                     Err(e) => self.fail(e),
                 }
                 self.build = installed_build(&self.profile, &self.local);
@@ -992,6 +1325,9 @@ impl App {
                 self.note(Tone::Plain, format!("Joining {} ({}).", card.name, card.join));
                 let opts = Opts { join: Some(card.join), pin: Some(card.fingerprint), only_join: true, ..Default::default() };
                 self.start("Play", opts, false);
+                if let Some(t) = self.task.as_mut() {
+                    t.server = Some(card.name);
+                }
             }
             Act::CheckUpdates => {
                 if let Some(h) = self.hub.as_mut() {
@@ -1026,6 +1362,15 @@ impl App {
                     self.fail(e);
                 }
             }
+            Act::Account => {
+                if self.account.is_some() {
+                    self.account_open = true;
+                    self.form.focus = true;
+                    self.form.error = None;
+                    self.form.done = None;
+                    self.form.name_filled = false;
+                }
+            }
         }
     }
 
@@ -1050,47 +1395,42 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            ui.label(display("Game", 24.0).color(TEXT));
-            Frame::new().fill(ACCENT).inner_margin(Margin::symmetric(5, 0)).show(ui, |ui| {
-                ui.label(display("Roo", 24.0).color(ON_ACCENT));
+            ui.label(display("Game", 26.0).color(TEXT));
+            Frame::new().fill(ACCENT).inner_margin(Margin::symmetric(6, 1)).show(ui, |ui| {
+                ui.label(display("Roo", 26.0).color(ON_ACCENT));
             });
-            ui.add_space(28.0);
+            ui.add_space(S4);
             for (i, t) in Tab::ALL.into_iter().enumerate() {
-                let active = self.tab == t;
-                let resp = ui
-                    .add(Button::new(display(t.name(), 16.0).color(if active { TEXT } else { MUTED })).frame(false).min_size(vec2(0.0, TOP_BAR)))
-                    .on_hover_text(format!("Ctrl+{}", i + 1));
-                if active {
-                    let r = resp.rect;
-                    ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(r.left() + 8.0, r.bottom() - 3.0), egui::pos2(r.right() - 8.0, r.bottom())), 0.0, ACCENT);
-                } else if resp.hovered() {
-                    let r = resp.rect;
-                    ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(r.left() + 8.0, r.bottom() - 2.0), egui::pos2(r.right() - 8.0, r.bottom())), 0.0, LINE_STRONG);
-                }
+                let resp = tab_button(ui, t.name(), self.tab == t).on_hover_text(format!("Ctrl+{}", i + 1));
                 if resp.clicked() {
                     acts.push(Act::Tab(t));
                 }
-                ui.add_space(6.0);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = GAP * 2.0;
+                ui.spacing_mut().item_spacing.x = S1;
+                if self.account_chip(ui) {
+                    acts.push(Act::Account);
+                }
+                if self.account.is_some() {
+                    ui.add_space(S1);
+                }
                 match self.build {
                     Some(b) => pill(ui, GOOD, &format!("SixM build {b}")),
-                    None => pill(ui, FAINT, "SixM not installed yet"),
+                    None => pill(ui, FAINT, "SixM not installed"),
                 }
                 if let Some(h) = &self.hub {
                     match h.reachable() {
                         Some(false) => pill(ui, WARN, "Hub offline"),
-                        None if h.checking => pill(ui, FAINT, "Hub: checking…"),
+                        None if h.checking => pill(ui, FAINT, "Connecting…"),
                         _ => {}
                     }
                 }
                 let (color, said) = match self.forge.server.state() {
                     State::Stopped => (FAINT, String::new()),
-                    State::Starting => (WARN, "Forge server: starting…".into()),
-                    State::Running(p) => (GOOD, format!("Forge server: running :{p}")),
-                    State::Stopping => (WARN, "Forge server: stopping…".into()),
-                    State::Crashed(_) => (BAD, "Forge server: crashed".into()),
+                    State::Starting => (WARN, "Forge starting…".into()),
+                    State::Running(p) => (GOOD, format!("Forge server :{p}")),
+                    State::Stopping => (WARN, "Forge stopping…".into()),
+                    State::Crashed(_) => (BAD, "Forge crashed".into()),
                 };
                 if !said.is_empty() {
                     pill(ui, color, &said);
@@ -1104,21 +1444,19 @@ impl App {
         let Some(h) = &self.hub else { return };
         let (text, ready) = match &h.launcher {
             LauncherUpdate::Current => return,
-            LauncherUpdate::Ready(_) => ("Update ready · Restart".to_owned(), true),
+            LauncherUpdate::Ready(r) => (format!("Launcher release {r} is ready. Restart to start using it."), true),
             LauncherUpdate::ReadOnly(r) => (
                 format!("Launcher release {r} is out, but this folder can't be written to, so it can't update itself. Get the new ZIP from the download page."),
                 false,
             ),
         };
         let url = h.url.clone();
-        Frame::new().fill(CARD).stroke(Stroke::new(1.0, ACCENT)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        strip(ui, ACCENT, CARD, |ui| {
             ui.horizontal(|ui| {
-                dot(ui, ACCENT);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ready {
                         let b = ui
-                            .add_enabled(!busy, primary("Restart", 15.0))
+                            .add_enabled(!busy, primary("Restart", 14.0).min_size(vec2(112.0, 34.0)))
                             .on_hover_text("Saves, stops the Forge server, and starts the new launcher")
                             .on_disabled_hover_text("Wait for the launcher to finish");
                         if b.clicked() {
@@ -1128,12 +1466,14 @@ impl App {
                         acts.push(Act::OpenUrl(format!("{url}/")));
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.label(display("Update", T_LABEL).color(ACCENT));
+                        ui.add_space(S1);
                         ui.add(egui::Label::new(RichText::new(text).color(TEXT)).wrap());
                     });
                 });
             });
         });
-        ui.add_space(GAP);
+        ui.add_space(S2);
     }
 
     fn banner(&mut self, ui: &mut egui::Ui) {
@@ -1141,19 +1481,19 @@ impl App {
         let (fill, line) = match tone {
             Tone::Bad => (BAD_BG, BAD),
             Tone::Warn => (CARD, WARN),
-            _ => (CARD, GOOD),
+            Tone::Good => (CARD, GOOD),
+            Tone::Plain => (CARD, MUTED),
         };
-        Frame::new().fill(fill).stroke(Stroke::new(1.0, line)).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        strip(ui, line, fill, |ui| {
             ui.horizontal(|ui| {
-                dot(ui, line);
                 let first = msg.lines().next().unwrap_or_default();
                 let more = msg.lines().count() > 1 || tone == Tone::Bad;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(Button::new(display("Dismiss", 13.0).color(MUTED)).frame(false)).clicked() {
+                    ui.spacing_mut().item_spacing.x = S2;
+                    if ui.add(quiet("Dismiss")).clicked() {
                         self.banner = None;
                     }
-                    if more && ui.link("Show details").clicked() {
+                    if more && ui.add(quiet("Details")).on_hover_text("Opens the activity log").clicked() {
                         self.log_open = true;
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -1162,7 +1502,7 @@ impl App {
                 });
             });
         });
-        ui.add_space(GAP);
+        ui.add_space(S2);
     }
 
     /// With a hub: the official servers, as cards.
@@ -1172,93 +1512,98 @@ impl App {
         let stale = h.accepted.as_ref().and_then(|a| a.stale.as_ref().map(|_| a.checked));
         let error = h.error.clone();
         let live_failed = matches!(h.live, Some(Err(_)));
+        let cards = self.cards();
+        // The heading.
+        ui.label(display("Official servers", T_LABEL).color(ACCENT));
         ui.horizontal(|ui| {
-            ui.label(display("Play GameRoo", 30.0).color(TEXT));
+            ui.label(display("Play GameRoo", T_HERO).color(TEXT));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if checking {
-                    ui.spinner();
-                } else if ui.add(ghost("Refresh")).on_hover_text("Checks the server list and updates").clicked() {
+                let b = ui
+                    .add_enabled(!checking, ghost(if checking { "Refreshing…" } else { "Refresh" }))
+                    .on_hover_text("Checks the server list and updates");
+                if b.clicked() {
                     acts.push(Act::CheckUpdates);
                 }
             });
         });
-        ui.label(RichText::new("The official GameRoo servers. Play installs or updates SixM, starts the game and joins.").color(MUTED));
-        if let Some(when) = stale.filter(|_| reachable == Some(false) || error.is_some()) {
+        ui.add(
+            egui::Label::new(
+                RichText::new("Pick a server and press Play: the launcher installs or updates SixM, starts the game and joins.")
+                    .size(16.0)
+                    .color(MUTED),
+            )
+            .wrap(),
+        );
+        let offline = stale.filter(|_| reachable == Some(false) || error.is_some());
+        let no_runner = !self.is_vodka() && self.runner.trim().is_empty();
+        if offline.is_some() || (live_failed && cards.is_some()) || no_runner {
+            ui.add_space(S2);
+        }
+        if let Some(when) = offline {
             let saved = if when > 0 { format!("the list saved {}", age(now(), when)) } else { "the saved list".into() };
-            ui.horizontal(|ui| {
-                dot(ui, WARN);
-                ui.label(RichText::new(format!("Can't reach the GameRoo hub: showing {saved}. Who is online is unknown.")).color(WARN).small());
-            });
-        } else if live_failed {
-            ui.horizontal(|ui| {
-                dot(ui, WARN);
-                ui.label(RichText::new("The live server list didn't answer: who is online is unknown.").color(WARN).small());
-            });
+            notice(ui, WARN, &format!("Can't reach the GameRoo hub: showing {saved}. Who is online is unknown."), None);
+        } else if live_failed && cards.is_some() {
+            notice(ui, WARN, "The live server list didn't answer: who is online is unknown.", None);
         }
-        if !self.is_vodka() && self.runner.trim().is_empty() {
-            ui.horizontal(|ui| {
-                dot(ui, WARN);
-                ui.label(RichText::new("No runner chosen yet.").color(WARN));
-                if ui.link("Choose it in Settings").clicked() {
-                    acts.push(Act::Tab(Tab::Settings));
-                }
-            });
+        if no_runner && notice(ui, WARN, "No runner chosen yet.", Some("Choose it in Settings")) {
+            acts.push(Act::Tab(Tab::Settings));
         }
-        ui.add_space(GAP);
-        match self.cards() {
-            None if checking || reachable.is_none() => {
-                card(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(24.0);
-                        ui.spinner();
-                        ui.label(display("Looking for servers", 20.0).color(MUTED));
-                        ui.add_space(24.0);
-                    });
-                });
-            }
-            None => {
-                card(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(16.0);
-                        ui.label(display("Can't reach the GameRoo hub", 22.0).color(TEXT));
-                        ui.label(RichText::new("Check your connection and try again. You can still start the game.").color(MUTED));
-                        if let Some(e) = &error {
-                            ui.add(egui::Label::new(RichText::new(e).color(FAINT).small()).wrap());
-                        }
-                        ui.add_space(GAP * 2.0);
-                        if ui.add(primary("Try again", 16.0).min_size(vec2(180.0, 40.0))).clicked() {
-                            acts.push(Act::CheckUpdates);
-                        }
-                        ui.add_space(16.0);
-                    });
-                });
-            }
-            Some(list) if list.is_empty() => {
-                card(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(16.0);
-                        ui.label(display("No servers yet", 22.0).color(TEXT));
-                        ui.label(RichText::new("The official servers show here once they're announced.").color(MUTED));
-                        ui.add_space(16.0);
-                    });
-                });
-            }
-            Some(list) => {
-                let last = self.profile.last_hub_server.clone();
-                for c in list {
-                    let is_last = last.as_deref() == Some(c.key.as_str());
-                    server_card(ui, &c, is_last, busy, acts);
-                    ui.add_space(GAP);
-                }
-            }
-        }
-        ui.add_space(GAP);
+        ui.add_space(S4);
+        // The servers.
         ui.horizontal(|ui| {
-            let b = ui.add_enabled(!busy, ghost(if busy { "Working…" } else { "Start without joining" }));
-            if b.on_hover_text("Installs or updates SixM and starts the game; pick a server in game with F8").clicked() {
-                acts.push(Act::Task("Play", Opts::default()));
+            ui.label(caps("Servers"));
+            if let Some(list) = cards.as_ref().filter(|l| !l.is_empty()) {
+                let online = list.iter().filter(|c| c.status == Status::Online).count();
+                let players: usize = list.iter().filter_map(|c| c.players.map(|p| p.0)).sum();
+                let said = if list.iter().all(|c| c.status == Status::Unknown) {
+                    format!("{} listed", list.len())
+                } else {
+                    format!("{online} online  ·  {players} playing")
+                };
+                ui.label(RichText::new(said).color(FAINT).small());
             }
         });
+        ui.add_space(S1 / 2.0);
+        match cards {
+            None if checking || reachable.is_none() => state_panel(ui, |ui| {
+                ui.add(egui::Spinner::new().size(28.0).color(ACCENT));
+                ui.add_space(S2);
+                ui.label(display("Looking for servers", T_HEADING).color(TEXT));
+                ui.label(RichText::new("Asking the GameRoo hub for the server list.").color(MUTED));
+            }),
+            None => state_panel(ui, |ui| {
+                ui.label(display("Can't reach the GameRoo hub", T_HEADING).color(TEXT));
+                ui.add_space(2.0);
+                ui.label(RichText::new("Check your connection and try again. You can still start the game below.").color(MUTED));
+                if let Some(e) = &error {
+                    ui.add(egui::Label::new(RichText::new(e).color(FAINT).small()).wrap());
+                }
+                ui.add_space(S3);
+                if ui.add(primary("Try again", 16.0).min_size(vec2(180.0, 44.0))).clicked() {
+                    acts.push(Act::CheckUpdates);
+                }
+            }),
+            Some(list) if list.is_empty() => state_panel(ui, |ui| {
+                ui.label(display("No servers right now", T_HEADING).color(TEXT));
+                ui.add_space(2.0);
+                ui.label(RichText::new("The official servers show here once they're announced. You can still start the game below.").color(MUTED));
+            }),
+            Some(mut list) => {
+                // The server played last goes first, and stands out.
+                let last = self.profile.last_hub_server.clone();
+                let featured = last.as_deref().and_then(|k| list.iter().position(|c| c.key == k));
+                if let Some(i) = featured {
+                    let c = list.remove(i);
+                    list.insert(0, c);
+                }
+                for (i, c) in list.iter().enumerate() {
+                    server_card(ui, c, featured.is_some() && i == 0, busy, acts);
+                    ui.add_space(if featured.is_some() && i == 0 && list.len() > 1 { S2 } else { S1 });
+                }
+            }
+        }
+        ui.add_space(S3);
+        ui.add(egui::Label::new(RichText::new("Press Play on a server: the launcher installs or updates GameRoo, starts the game and joins it.").color(FAINT).small()).wrap());
     }
 
     fn play_tab(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>, busy: bool) {
@@ -1267,29 +1612,35 @@ impl App {
             if !self.direct_connect {
                 return;
             }
-            ui.add_space(GAP * 3.0);
+            ui.add_space(S5);
             ui.label(caps("Direct connect (developer)"));
+            ui.add_space(S1 / 2.0);
         }
         let vodka = self.is_vodka();
         if self.hub.is_none() {
-            ui.label(display("Play GameRoo", 30.0).color(TEXT));
-            ui.label(RichText::new("SixM with the GameRoo game modes, installed beside any other SixM.").color(MUTED));
-            ui.add_space(GAP * 2.0);
+            ui.label(display("SixM for GameRoo", T_LABEL).color(ACCENT));
+            ui.label(display("Play GameRoo", T_HERO).color(TEXT));
+            ui.add(
+                egui::Label::new(RichText::new("SixM with the GameRoo game modes, installed beside any other SixM.").size(16.0).color(MUTED))
+                    .wrap(),
+            );
+            ui.add_space(S4);
         }
         ui.add_enabled_ui(!busy, |ui| {
             card(ui, |ui| {
                 ui.label(caps("Server"));
+                ui.add_space(S1 / 2.0);
                 ui.horizontal(|ui| {
                     let recent = self.profile.recent_servers.clone().unwrap_or_default();
-                    let width = ui.available_width() - if recent.is_empty() { 0.0 } else { 120.0 };
+                    let width = ui.available_width() - if recent.is_empty() { 0.0 } else { 140.0 };
                     ui.add_sized(
-                        [width, 34.0],
+                        [width, 40.0],
                         TextEdit::singleline(&mut self.server)
                             .hint_text("Address to join, like 1.2.3.4:7777 (optional)")
-                            .margin(vec2(10.0, 8.0)),
+                            .margin(vec2(12.0, 10.0)),
                     );
                     if !recent.is_empty() {
-                        egui::ComboBox::from_id_salt("recent").selected_text(display("Recent", 13.0)).width(110.0).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt("recent").selected_text(display("Recent", 13.0)).width(130.0).show_ui(ui, |ui| {
                             for s in recent {
                                 if ui.selectable_label(self.server.trim() == s, s.as_str()).clicked() {
                                     self.server = s;
@@ -1299,20 +1650,19 @@ impl App {
                         });
                     }
                 });
+                ui.add_space(S1 / 2.0);
                 ui.checkbox(&mut self.join, "Join it when the game starts");
             });
-            ui.add_space(GAP);
+            ui.add_space(S3);
             if !vodka && self.runner.trim().is_empty() && self.hub.is_none() {
-                ui.horizontal(|ui| {
-                    dot(ui, WARN);
-                    ui.label(RichText::new("No runner chosen yet.").color(WARN));
-                    if ui.link("Choose it in Settings").clicked() {
-                        acts.push(Act::Tab(Tab::Settings));
-                    }
-                });
+                if notice(ui, WARN, "No runner chosen yet.", Some("Choose it in Settings")) {
+                    acts.push(Act::Tab(Tab::Settings));
+                }
+                ui.add_space(S1);
             }
             let label = if busy { "Working…" } else { "Play" };
-            if ui.add(primary(label, 26.0).min_size(vec2(ui.available_width(), 64.0))).on_hover_text("Enter").clicked() {
+            let play = ui.vertical_centered(|ui| ui.add(primary(label, 26.0).min_size(vec2(ui.available_width(), 64.0)))).inner;
+            if play.on_hover_text("Enter").clicked() {
                 acts.push(Act::Task("Play", Opts::default()));
             }
             let mut what = vec!["Installs or updates SixM".to_owned()];
@@ -1321,50 +1671,53 @@ impl App {
             if self.join && !server.is_empty() {
                 what.push(format!("joins {server}"));
             }
-            ui.label(RichText::new(format!("{}.", what.join(", "))).color(MUTED));
+            ui.add_space(S1 / 2.0);
+            ui.label(RichText::new(format!("{}.", what.join(", "))).color(FAINT).small());
         });
     }
 
     fn settings_tab(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>, busy: bool) {
         let vodka = self.is_vodka();
-        ui.label(display("Settings", 30.0).color(TEXT));
-        ui.add_space(GAP);
+        title(ui, "Settings", "Updates, your game and runner, and where Forge keeps its files.", |_| {});
+        ui.add_space(S4);
         self.hub_card(ui, acts);
-        ui.add_space(GAP);
+        ui.add_space(S3);
         ui.add_enabled_ui(!busy, |ui| {
-            card(ui, |ui| {
-                ui.label(caps("Game"));
+            section(ui, "Game", |_| {}, |ui| {
                 if vodka {
-                    ui.horizontal(|ui| {
-                        dot(ui, GOOD);
-                        ui.label(RichText::new("VODKA").strong());
-                        ui.label(RichText::new("found").color(MUTED));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.add(ghost("Change…")).clicked()
-                                && let Some(f) = pick("The runner: vodka.exe or larp.exe", &self.runner)
-                            {
-                                self.runner = f;
-                            }
-                        });
+                    let runner = self.runner.clone();
+                    setting_row(ui, "VODKA", &runner, MUTED, |ui| {
+                        if ui.add(ghost("Change…")).clicked()
+                            && let Some(f) = pick("The runner: vodka.exe or larp.exe", &self.runner)
+                        {
+                            self.runner = f;
+                        }
+                        ui.add_space(S1);
+                        pill(ui, GOOD, "Found");
                     });
-                    ui.add(egui::Label::new(RichText::new(&self.runner).small().color(MUTED)).truncate());
-                    ui.add_space(GAP);
+                    rule(ui);
                     ui.checkbox(&mut self.vodka_mods, "Let GameRoo set VODKA's extra mods folder");
-                    ui.label(
-                        RichText::new(
-                            "Needed once. VODKA's settings are backed up first; your graphics, saves and \
-                             shader cache stay as they are. Play opens VODKA's launcher: press Play there.",
-                        )
-                        .small()
-                        .color(MUTED),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.add_space(28.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Needed once. VODKA's settings are backed up first; your graphics, saves and \
+                                     shader cache stay as they are. Play opens VODKA's launcher: press Play there.",
+                                )
+                                .small()
+                                .color(MUTED),
+                            )
+                            .wrap(),
+                        );
+                    });
                 } else {
                     if file_row(ui, "Runner", &self.runner, "Not chosen: vodka.exe or larp.exe")
                         && let Some(f) = pick("The runner: vodka.exe or larp.exe", &self.runner)
                     {
                         self.runner = f;
                     }
-                    ui.separator();
+                    rule(ui);
                     if file_row(ui, "Game", &self.game, "Not chosen: game_scarlett_master.exe")
                         && let Some(f) = pick("The game: game_scarlett_master.exe", &self.game)
                     {
@@ -1372,10 +1725,10 @@ impl App {
                     }
                 }
             });
-            ui.add_space(GAP);
-            card(ui, |ui| {
-                ui.label(caps("Mods"));
-                ui.label(RichText::new("Extra LARP mods go beside sixm.dll in GameRoo's own mods folder.").color(MUTED));
+            ui.add_space(S3);
+            section(ui, "Mods", |_| {}, |ui| {
+                ui.add(egui::Label::new(RichText::new("Extra LARP mods go beside sixm.dll in GameRoo's own mods folder.").color(MUTED)).wrap());
+                ui.add_space(S1);
                 ui.horizontal(|ui| {
                     if ui.add(ghost("Open mods folder")).clicked() {
                         acts.push(Act::Task("Open mods folder", Opts { open_mods: true, ..Default::default() }));
@@ -1386,9 +1739,8 @@ impl App {
                 });
             });
         });
-        ui.add_space(GAP);
-        card(ui, |ui| {
-            ui.label(caps("Forge"));
+        ui.add_space(S3);
+        section(ui, "Forge", |_| {}, |ui| {
             let found = |p: &Option<PathBuf>, chosen: bool| match p {
                 Some(p) => format!("{}{}", p.display(), if chosen { "  (chosen)" } else { "" }),
                 None => String::new(),
@@ -1399,110 +1751,110 @@ impl App {
                 ("Server", &exe, "Not found: sixm-server.exe (choose one under Developer)"),
                 ("Forge resource", &res, "Not found: the forge resource (choose one under Developer)"),
             ] {
-                ui.label(RichText::new(name).strong());
-                let shown = if value.is_empty() {
-                    RichText::new(missing).color(WARN).small()
-                } else {
-                    RichText::new(value.as_str()).color(MUTED).small()
-                };
-                ui.add(egui::Label::new(shown).truncate());
+                let (shown, tone) = if value.is_empty() { (missing, WARN) } else { (value.as_str(), MUTED) };
+                setting_row(ui, name, shown, tone, |_| {});
+                rule(ui);
             }
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("Workspace").strong());
-                    ui.add(egui::Label::new(RichText::new(self.forge.server.ws.display().to_string()).color(MUTED).small()).truncate());
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(ghost("Open folder")).clicked() {
-                        acts.push(Act::OpenFolder(self.forge.server.ws.clone()));
-                    }
-                });
+            let ws = self.forge.server.ws.clone();
+            setting_row(ui, "Workspace", &ws.display().to_string(), MUTED, |ui| {
+                if ui.add(ghost("Open folder")).clicked() {
+                    acts.push(Act::OpenFolder(ws.clone()));
+                }
             });
         });
-        ui.add_space(GAP);
+        ui.add_space(S3);
         self.developer(ui, acts, busy);
+        ui.add_space(S3);
     }
 
     /// The hub: whether it answers, the channel, what is installed, and
     /// Check for updates.
     fn hub_card(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
-        card(ui, |ui| {
-            ui.label(caps("GameRoo hub"));
-            let Some(h) = &self.hub else {
+        let Some(h) = &self.hub else {
+            section(ui, "GameRoo hub", |_| {}, |ui| {
                 ui.label(RichText::new("No hub in this build: SixM updates come from GitHub releases, and PLAY has a server box.").color(MUTED));
-                return;
-            };
-            let (color, said) = match h.reachable() {
-                _ if h.checking => (WARN, "Checking…"),
-                Some(true) => (GOOD, "Online"),
-                Some(false) => (BAD, "Can't be reached"),
-                None => (FAINT, "Not checked yet"),
-            };
-            ui.horizontal(|ui| {
-                dot(ui, color);
-                ui.label(display(said, 15.0).color(TEXT));
-                ui.label(RichText::new(format!("·  channel {}", h.channel)).color(MUTED));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add_enabled(!h.checking, ghost("Check for updates")).clicked() {
-                        acts.push(Act::CheckUpdates);
+            });
+            return;
+        };
+        let checking = h.checking;
+        section(
+            ui,
+            "GameRoo hub",
+            |ui| {
+                if ui.add_enabled(!checking, ghost(if checking { "Checking…" } else { "Check for updates" })).clicked() {
+                    acts.push(Act::CheckUpdates);
+                }
+            },
+            |ui| {
+                let (color, said) = match h.reachable() {
+                    _ if h.checking => (WARN, "Checking…"),
+                    Some(true) => (GOOD, "Online"),
+                    Some(false) => (BAD, "Can't be reached"),
+                    None => (FAINT, "Not checked yet"),
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = S1 + 2.0;
+                    dot(ui, color);
+                    ui.label(display(said, 20.0).color(TEXT));
+                    ui.label(RichText::new(format!("·   channel {}", h.channel)).color(MUTED));
+                });
+                let t = now();
+                match &h.accepted {
+                    Some(a) => {
+                        let m = &a.manifest;
+                        let mut line = format!("Update {} · published {}", m.seq, age(t, m.published));
+                        if a.stale.is_some() && a.checked > 0 {
+                            line.push_str(&format!(" · saved {}", age(t, a.checked)));
+                        }
+                        ui.label(RichText::new(line).color(FAINT).small());
+                        if !m.notes.trim().is_empty() {
+                            ui.add_space(S1 / 2.0);
+                            ui.add(egui::Label::new(RichText::new(m.notes.trim()).color(TEXT)).wrap());
+                        }
+                    }
+                    None => {
+                        let why = h.error.clone().unwrap_or_else(|| "Not checked yet.".into());
+                        ui.add(egui::Label::new(RichText::new(why).color(MUTED).small()).wrap());
+                    }
+                }
+                if let Some(e) = h.error.as_ref().filter(|_| h.accepted.is_some()) {
+                    ui.add(egui::Label::new(RichText::new(e).color(FAINT).small()).wrap());
+                }
+                rule(ui);
+                let offered = h.accepted.as_ref().map(|a| &a.manifest);
+                let root = h.content_root();
+                let launcher = match &h.launcher {
+                    LauncherUpdate::Ready(r) => format!("Release {LAUNCHER_RELEASE}  (release {r} ready: restart)"),
+                    LauncherUpdate::ReadOnly(r) => format!("Release {LAUNCHER_RELEASE}  (release {r} is out)"),
+                    LauncherUpdate::Current => format!("Release {LAUNCHER_RELEASE}"),
+                };
+                let client = match (self.build, offered.and_then(|m| m.client.as_ref())) {
+                    (Some(b), Some(c)) if b != c.release => format!("Build {b}  (build {} on Play)", c.release),
+                    (Some(b), _) => format!("Build {b}"),
+                    (None, _) => "Not installed yet".into(),
+                };
+                let seed = content::seed(&launcher_exe());
+                let installed = |kind: Kind, shipped: &str| match content::current(&root, kind) {
+                    Some((c, _)) => c.version,
+                    None if seed.as_ref().is_some_and(|s| s.join(shipped).exists()) => "The one shipped with the launcher".into(),
+                    None => "Not installed".into(),
+                };
+                let rows = [
+                    ("Launcher", launcher),
+                    ("SixM", client),
+                    ("Forge resource", installed(Kind::Forge, "forge/resource.toml")),
+                    ("Forge server", installed(Kind::Server, "server/sixm-server.exe")),
+                ];
+                ui.spacing_mut().interact_size.y = 22.0;
+                egui::Grid::new("installed").num_columns(2).spacing([S5, S1]).show(ui, |ui| {
+                    for (name, value) in rows {
+                        ui.label(RichText::new(name).color(MUTED));
+                        ui.label(RichText::new(value).color(TEXT));
+                        ui.end_row();
                     }
                 });
-            });
-            let t = now();
-            match &h.accepted {
-                Some(a) => {
-                    let m = &a.manifest;
-                    let mut line = format!("Update {} · published {}", m.seq, age(t, m.published));
-                    if a.stale.is_some() && a.checked > 0 {
-                        line.push_str(&format!(" · saved {}", age(t, a.checked)));
-                    }
-                    ui.label(RichText::new(line).color(MUTED).small());
-                    if !m.notes.trim().is_empty() {
-                        ui.add(egui::Label::new(RichText::new(m.notes.trim()).color(TEXT)).wrap());
-                    }
-                }
-                None => {
-                    let why = h.error.clone().unwrap_or_else(|| "Not checked yet.".into());
-                    ui.add(egui::Label::new(RichText::new(why).color(MUTED).small()).wrap());
-                }
-            }
-            if let Some(e) = h.error.as_ref().filter(|_| h.accepted.is_some()) {
-                ui.add(egui::Label::new(RichText::new(e).color(FAINT).small()).wrap());
-            }
-            ui.separator();
-            let offered = h.accepted.as_ref().map(|a| &a.manifest);
-            let root = h.content_root();
-            let launcher = match &h.launcher {
-                LauncherUpdate::Ready(r) => format!("release {LAUNCHER_RELEASE} (release {r} ready: restart)"),
-                LauncherUpdate::ReadOnly(r) => format!("release {LAUNCHER_RELEASE} (release {r} out)"),
-                LauncherUpdate::Current => format!("release {LAUNCHER_RELEASE}"),
-            };
-            let client = match (self.build, offered.and_then(|m| m.client.as_ref())) {
-                (Some(b), Some(c)) if b != c.release => format!("build {b} (build {} on Play)", c.release),
-                (Some(b), _) => format!("build {b}"),
-                (None, _) => "not installed yet".into(),
-            };
-            let seed = content::seed(&launcher_exe());
-            let installed = |kind: Kind, shipped: &str| match content::current(&root, kind) {
-                Some((c, _)) => c.version,
-                None if seed.as_ref().is_some_and(|s| s.join(shipped).exists()) => "the one shipped with the launcher".into(),
-                None => "not installed".into(),
-            };
-            let rows = [
-                ("Launcher", launcher),
-                ("SixM", client),
-                ("Forge resource", installed(Kind::Forge, "forge/resource.toml")),
-                ("Forge server", installed(Kind::Server, "server/sixm-server.exe")),
-            ];
-            egui::Grid::new("installed").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
-                for (name, value) in rows {
-                    ui.label(RichText::new(name).strong());
-                    ui.label(RichText::new(value).color(MUTED));
-                    ui.end_row();
-                }
-            });
-        });
+            },
+        );
     }
 
     /// Closed by default: another hub or channel, direct connect, and the
@@ -1510,74 +1862,56 @@ impl App {
     fn developer(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>, busy: bool) {
         let locked = self.locked();
         egui::CollapsingHeader::new(display("Developer", 14.0).color(MUTED)).id_salt("developer").default_open(false).show(ui, |ui| {
-            card(ui, |ui| {
-                ui.label(caps("Hub"));
+            ui.add_space(S1);
+            section(ui, "Hub", |_| {}, |ui| {
                 let built = hubs::BAKED.map_or("none built in", |_| "the built-in hub");
                 ui.add_enabled_ui(!busy, |ui| {
                     ui.horizontal(|ui| {
                         ui.add_sized(
-                            [(ui.available_width() - 200.0).max(160.0), 30.0],
-                            TextEdit::singleline(&mut self.dev_hub).hint_text(format!("Hub address ({built})")).margin(vec2(8.0, 6.0)),
+                            [(ui.available_width() - 240.0).max(160.0), 36.0],
+                            TextEdit::singleline(&mut self.dev_hub).hint_text(format!("Hub address ({built})")).margin(vec2(12.0, 9.0)),
                         );
-                        ui.add_sized([100.0, 30.0], TextEdit::singleline(&mut self.dev_channel).hint_text("stable").margin(vec2(8.0, 6.0)));
+                        ui.add_sized([120.0, 36.0], TextEdit::singleline(&mut self.dev_channel).hint_text("stable").margin(vec2(12.0, 9.0)));
                         if ui.add(ghost("Apply")).clicked() {
                             acts.push(Act::ApplyHub);
                         }
                     });
                 });
                 ui.label(RichText::new("Empty: the built-in hub and the stable channel.").color(FAINT).small());
-                ui.separator();
+                rule(ui);
                 ui.checkbox(&mut self.direct_connect, "Direct connect: a server box on PLAY, to join any address");
             });
-            ui.add_space(GAP);
-            card(ui, |ui| {
-                ui.label(caps("Forge files"));
+            ui.add_space(S2);
+            section(ui, "Forge files", |_| {}, |ui| {
                 ui.label(RichText::new("Use these over the ones downloaded from the hub.").color(MUTED).small());
+                ui.add_space(S1 / 2.0);
                 let found = |p: &Option<PathBuf>, chosen: bool| match p {
                     Some(p) => format!("{}{}", p.display(), if chosen { "  (chosen)" } else { "" }),
                     None => String::new(),
                 };
                 let exe = found(&self.forge.exe, self.profile.forge_server.is_some());
+                let res = found(&self.forge.resource, self.profile.forge_resource.is_some());
+                let chosen_exe = self.profile.forge_server.is_some();
+                let chosen_res = self.profile.forge_resource.is_some();
                 ui.add_enabled_ui(!locked, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new("Server").strong());
-                            let shown = if exe.is_empty() {
-                                RichText::new("Not found: sixm-server.exe beside the launcher").color(WARN).small()
-                            } else {
-                                RichText::new(&exe).color(MUTED).small()
-                            };
-                            ui.add(egui::Label::new(shown).truncate());
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if self.profile.forge_server.is_some() && ui.add(ghost("Use found")).clicked() {
-                                acts.push(Act::ResetServerExe);
-                            }
-                            if ui.add(ghost(if exe.is_empty() { "Choose…" } else { "Change…" })).clicked() {
-                                acts.push(Act::PickServerExe);
-                            }
-                        });
+                    let (shown, tone) = if exe.is_empty() { ("Not found: sixm-server.exe beside the launcher", WARN) } else { (exe.as_str(), MUTED) };
+                    setting_row(ui, "Server", shown, tone, |ui| {
+                        if ui.add(ghost(if exe.is_empty() { "Choose…" } else { "Change…" })).clicked() {
+                            acts.push(Act::PickServerExe);
+                        }
+                        if chosen_exe && ui.add(ghost("Use found")).clicked() {
+                            acts.push(Act::ResetServerExe);
+                        }
                     });
-                    ui.separator();
-                    let res = found(&self.forge.resource, self.profile.forge_resource.is_some());
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new("Forge resource").strong());
-                            let shown = if res.is_empty() {
-                                RichText::new("Not found: the forge folder beside the launcher").color(WARN).small()
-                            } else {
-                                RichText::new(&res).color(MUTED).small()
-                            };
-                            ui.add(egui::Label::new(shown).truncate());
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if self.profile.forge_resource.is_some() && ui.add(ghost("Use found")).clicked() {
-                                acts.push(Act::ResetResource);
-                            }
-                            if ui.add(ghost(if res.is_empty() { "Choose…" } else { "Change…" })).clicked() {
-                                acts.push(Act::PickResource);
-                            }
-                        });
+                    rule(ui);
+                    let (shown, tone) = if res.is_empty() { ("Not found: the forge folder beside the launcher", WARN) } else { (res.as_str(), MUTED) };
+                    setting_row(ui, "Forge resource", shown, tone, |ui| {
+                        if ui.add(ghost(if res.is_empty() { "Choose…" } else { "Change…" })).clicked() {
+                            acts.push(Act::PickResource);
+                        }
+                        if chosen_res && ui.add(ghost("Use found")).clicked() {
+                            acts.push(Act::ResetResource);
+                        }
                     });
                 })
                 .response
@@ -1587,9 +1921,11 @@ impl App {
     }
 
     fn server_strip(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
-        card(ui, |ui| {
-            let state = self.forge.server.state().clone();
+        let state = self.forge.server.state().clone();
+        Frame::new().fill(CARD).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::symmetric(S3 as i8, S2 as i8)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = S1 + 2.0;
                 let (color, said) = match &state {
                     State::Stopped => (FAINT, "Forge server stopped".to_owned()),
                     State::Starting => (WARN, "Forge server starting…".to_owned()),
@@ -1598,14 +1934,14 @@ impl App {
                     State::Crashed(_) => (BAD, "Forge server crashed".to_owned()),
                 };
                 dot(ui, color);
-                ui.label(display(&said, 15.0).color(TEXT));
+                ui.label(display(&said, 16.0).color(TEXT));
                 if matches!(state, State::Starting | State::Stopping) {
                     ui.spinner();
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     match state {
                         State::Stopped => {
-                            if ui.add(ghost("Start")).clicked() {
+                            if ui.add(ghost("Start")).on_hover_text("Starts Forge's server on this PC only").clicked() {
                                 acts.push(Act::ServerStart);
                             }
                         }
@@ -1621,30 +1957,28 @@ impl App {
                         }
                         State::Stopping => {}
                     }
-                    if ui.add(Button::new(display("Server log", 13.0).color(MUTED)).frame(false)).clicked() {
+                    if ui.add(quiet("Server log")).clicked() {
                         acts.push(Act::ShowLog);
                     }
                 });
             });
             if let State::Crashed(why) = &state {
+                ui.add_space(S1);
                 ui.label(RichText::new(why).color(BAD));
                 let tail = server::tail(&self.forge.server.log_file(), 6);
                 if !tail.is_empty() {
-                    Frame::new().fill(BG).inner_margin(Margin::same(8)).show(ui, |ui| {
+                    Frame::new().fill(BG).inner_margin(Margin::same(12)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.add(egui::Label::new(RichText::new(tail).monospace().color(MUTED)).wrap());
                     });
                 }
             }
             if self.forge.exe.is_none() || self.forge.resource.is_none() {
-                ui.horizontal(|ui| {
-                    dot(ui, WARN);
-                    let what = if self.forge.exe.is_none() { "sixm-server.exe wasn't found." } else { "The forge resource wasn't found." };
-                    ui.label(RichText::new(what).color(WARN));
-                    if ui.link("Choose it in Settings").clicked() {
-                        acts.push(Act::Tab(Tab::Settings));
-                    }
-                });
+                ui.add_space(S1);
+                let what = if self.forge.exe.is_none() { "sixm-server.exe wasn't found." } else { "The forge resource wasn't found." };
+                if notice(ui, WARN, what, Some("Choose it in Settings")) {
+                    acts.push(Act::Tab(Tab::Settings));
+                }
             }
         });
     }
@@ -1676,32 +2010,28 @@ impl App {
         }
         ui.ctx().request_repaint_after(Duration::from_secs(4));
         let mut search_left = false;
-        ui.horizontal(|ui| {
-            ui.label(display("Map library", 30.0).color(TEXT));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add_enabled(!busy, primary("New map", 16.0).min_size(vec2(120.0, 34.0))).clicked() {
-                    acts.push(Act::Dialog(Dialog::New { name: String::new() }));
-                }
-                if ui.add(ghost("Import…")).on_hover_text("Adds .json maps; Forge takes them in when it next starts").clicked() {
-                    acts.push(Act::Import);
-                }
-            });
+        title(ui, "Map library", "Your Forge maps. Open one in Forge to build in the world itself.", |ui| {
+            if ui.add_enabled(!busy, primary("New map", 15.0).min_size(vec2(132.0, 38.0))).clicked() {
+                acts.push(Act::Dialog(Dialog::New { name: String::new() }));
+            }
+            if ui.add(ghost("Import…").min_size(vec2(0.0, 38.0))).on_hover_text("Adds .json maps; Forge takes them in when it next starts").clicked() {
+                acts.push(Act::Import);
+            }
         });
+        ui.add_space(S3);
         self.server_strip(ui, acts);
         if locked {
-            ui.horizontal(|ui| {
-                dot(ui, WARN);
-                ui.label(RichText::new("Forge owns the map files while its server runs: changes here wait until it stops.").color(WARN).small());
-            });
+            ui.add_space(S1);
+            notice(ui, WARN, "Forge owns the map files while its server runs: changes here wait until it stops.", None);
         }
-        ui.add_space(GAP);
+        ui.add_space(S3);
         // The toolbar.
         ui.horizontal(|ui| {
             let resp = ui.add(
                 TextEdit::singleline(&mut self.forge.search)
                     .hint_text("Search maps")
-                    .desired_width((ui.available_width() - 300.0).max(140.0))
-                    .margin(vec2(10.0, 7.0)),
+                    .desired_width((ui.available_width() - 340.0).max(160.0))
+                    .margin(vec2(12.0, 9.0)),
             );
             search_left = resp.lost_focus();
             egui::ComboBox::from_id_salt("sort")
@@ -1710,18 +2040,19 @@ impl App {
                     Sort::Name => "Name",
                     Sort::Size => "Size",
                 })
-                .width(90.0)
+                .width(110.0)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.forge.sort, Sort::Recent, "Recent");
                     ui.selectable_value(&mut self.forge.sort, Sort::Name, "Name");
                     ui.selectable_value(&mut self.forge.sort, Sort::Size, "Size");
                 });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
                 let trash = format!("Trash ({})", self.forge.trash.len());
-                if ui.add(Button::new(display(&trash, 14.0).color(if self.forge.show_trash { TEXT } else { MUTED })).selected(self.forge.show_trash)).clicked() {
+                if segment(ui, &trash, self.forge.show_trash).clicked() {
                     self.forge.show_trash = true;
                 }
-                if ui.add(Button::new(display("Maps", 14.0).color(if self.forge.show_trash { MUTED } else { TEXT })).selected(!self.forge.show_trash)).clicked() {
+                if segment(ui, "Maps", !self.forge.show_trash).clicked() {
                     self.forge.show_trash = false;
                 }
             });
@@ -1730,6 +2061,7 @@ impl App {
         if inbox > 0 {
             ui.label(RichText::new(format!("{inbox} imported map(s) waiting: Forge adds them when its server next starts.")).color(MUTED).small());
         }
+        ui.add_space(S2);
         let list = self.shown();
         let now = store::now_ms();
         egui::ScrollArea::vertical().id_salt("maps").auto_shrink([false, false]).show(ui, |ui| {
@@ -1739,26 +2071,28 @@ impl App {
             }
             for m in &list {
                 self.map_row(ui, m, now, acts, busy, locked);
-                ui.add_space(GAP);
+                ui.add_space(S1);
             }
         });
         search_left
     }
 
     fn empty_state(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>, busy: bool) {
-        ui.add_space(40.0);
+        ui.add_space(S5);
         ui.vertical_centered(|ui| {
             if self.forge.show_trash {
-                ui.label(display("The trash is empty", 22.0).color(MUTED));
+                ui.label(display("The trash is empty", T_HEADING).color(MUTED));
+                ui.label(RichText::new("Deleted maps wait here until you delete them for good.").color(FAINT));
             } else if !self.forge.search.trim().is_empty() {
-                ui.label(display("No maps match", 22.0).color(MUTED));
+                ui.label(display("No maps match", T_HEADING).color(MUTED));
                 if ui.link("Clear the search").clicked() {
                     self.forge.search.clear();
                 }
             } else {
-                ui.label(display("No maps yet", 28.0).color(TEXT));
+                ui.label(display("No maps yet", 32.0).color(TEXT));
+                ui.add_space(2.0);
                 ui.label(RichText::new("Build arenas, races and hangouts in the world itself: fly around, place props and markers, save.").color(MUTED));
-                ui.add_space(GAP * 3.0);
+                ui.add_space(S4);
                 if ui.add_enabled(!busy, primary("Create your first map", 20.0).min_size(vec2(300.0, 56.0))).clicked() {
                     acts.push(Act::Dialog(Dialog::New { name: String::new() }));
                 }
@@ -1772,17 +2106,19 @@ impl App {
         let resp = ui
             .push_id(&m.id, |ui| {
                 ui.scope_builder(UiBuilder::new().sense(Sense::click()), |ui| {
+                    ui.style_mut().interaction.selectable_labels = false;
                     let hovered = ui.response().hovered();
-                    Frame::new()
+                    let r = Frame::new()
                         .fill(if hovered || selected { CARD_HOVER } else { CARD })
-                        .stroke(Stroke::new(1.0, if selected { ACCENT } else { LINE }))
-                        .inner_margin(Margin::symmetric(14, 10))
+                        .stroke(Stroke::new(1.0, if selected || hovered { LINE_STRONG } else { LINE }))
+                        .inner_margin(Margin::symmetric(S3 as i8, S2 as i8))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 4.0;
                                     ui.horizontal(|ui| {
-                                        ui.label(display_name(&m.name, 20.0).color(TEXT));
+                                        ui.label(display_name(&m.name, 22.0).color(TEXT));
                                         if m.autosave && !trash {
                                             badge(ui, WARN, "Unsaved work");
                                         }
@@ -1799,7 +2135,7 @@ impl App {
                                     if !m.author.is_empty() {
                                         meta.push(format!("by {}", m.author));
                                     }
-                                    ui.label(RichText::new(meta.join("  ·  ")).color(MUTED).small());
+                                    ui.label(RichText::new(meta.join("   ·   ")).color(MUTED).small());
                                 });
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if trash {
@@ -1809,15 +2145,15 @@ impl App {
                                         if ui.add_enabled(!locked, danger("Delete forever")).on_disabled_hover_text(READ_ONLY).clicked() {
                                             acts.push(Act::Dialog(Dialog::Purge { id: m.id.clone(), name: m.name.clone() }));
                                         }
-                                    } else if ui.add_enabled(!busy, primary("Open in Forge", 15.0).min_size(vec2(0.0, 32.0))).clicked() {
+                                    } else if ui.add_enabled(!busy, primary("Open in Forge", 15.0).min_size(vec2(150.0, 40.0))).clicked() {
                                         acts.push(Act::OpenForge { open: Some(m.id.clone()), new: None });
                                     }
                                 });
                             });
                             if selected && !trash {
-                                ui.add_space(GAP);
+                                ui.add_space(S1);
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = GAP;
+                                    ui.spacing_mut().item_spacing.x = S1;
                                     let w = |ui: &mut egui::Ui, b: Button<'static>| ui.add_enabled(!locked, b).on_disabled_hover_text(READ_ONLY).clicked();
                                     if w(ui, ghost("Duplicate")) {
                                         acts.push(Act::Dialog(Dialog::Duplicate { id: m.id.clone(), name: format!("{} copy", m.name) }));
@@ -1841,6 +2177,9 @@ impl App {
                                 });
                             }
                         });
+                    if selected {
+                        accent_edge(ui, r.response.rect, 3.0);
+                    }
                 })
                 .response
             })
@@ -1858,12 +2197,14 @@ impl App {
         let locked = self.forge.server.owns_files();
         let library = &self.forge.library;
         let modal = egui::Modal::new(Id::unique("gameroo-dialog"))
-            .frame(Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE_STRONG)).inner_margin(Margin::same(20)))
+            .frame(Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE_STRONG)).inner_margin(Margin::same(S4 as i8)))
             .backdrop_color(Color32::from_black_alpha(170))
             .show(ctx, |ui| {
-                ui.set_width(420.0);
+                ui.set_width(460.0);
+                ui.spacing_mut().item_spacing.y = 10.0;
                 let name_field = |ui: &mut egui::Ui, name: &mut String, own: Option<&str>| -> Result<String, String> {
-                    let r = ui.add(TextEdit::singleline(name).desired_width(f32::INFINITY).margin(vec2(10.0, 8.0)).hint_text("Map name"));
+                    ui.add_space(S1 / 2.0);
+                    let r = ui.add(TextEdit::singleline(name).desired_width(f32::INFINITY).margin(vec2(12.0, 10.0)).hint_text("Map name"));
                     if !r.has_focus() && !ui.ctx().memory(|m| m.focused().is_some()) {
                         r.request_focus();
                     }
@@ -1881,8 +2222,9 @@ impl App {
                 };
                 match d {
                     Dialog::New { name } => {
-                        ui.label(display("New map", 24.0).color(TEXT));
+                        ui.label(display("New map", 28.0).color(TEXT));
                         let ok = name_field(ui, name, None);
+                        ui.add_space(S1);
                         ui.horizontal(|ui| {
                             let go = ui.add_enabled(ok.is_ok(), primary("Create and open in Forge", 15.0)).clicked() || (enter && ok.is_ok());
                             if go {
@@ -1895,13 +2237,13 @@ impl App {
                             {
                                 acts.push(Act::Create { name: ok.clone().unwrap_or_default(), open: false });
                             }
-                            if ui.add(Button::new(display("Cancel", 14.0).color(MUTED)).frame(false)).clicked() {
+                            if ui.add(quiet("Cancel")).clicked() {
                                 acts.push(Act::CloseDialog);
                             }
                         });
                     }
                     Dialog::Rename { id, name } => {
-                        ui.label(display("Rename map", 24.0).color(TEXT));
+                        ui.label(display("Rename map", 28.0).color(TEXT));
                         let ok = name_field(ui, name, Some(id.as_str()));
                         if confirm(ui, "Rename", ok.is_ok(), locked, enter) {
                             acts.push(Act::Rename { id: id.clone(), name: ok.unwrap_or_default() });
@@ -1910,7 +2252,7 @@ impl App {
                         }
                     }
                     Dialog::Duplicate { id, name } => {
-                        ui.label(display("Duplicate map", 24.0).color(TEXT));
+                        ui.label(display("Duplicate map", 28.0).color(TEXT));
                         let ok = name_field(ui, name, None);
                         if confirm(ui, "Duplicate", ok.is_ok(), locked, enter) {
                             acts.push(Act::Duplicate { id: id.clone(), name: ok.unwrap_or_default() });
@@ -1919,21 +2261,22 @@ impl App {
                         }
                     }
                     Dialog::Purge { id, name } => {
-                        ui.label(display("Delete forever?", 24.0).color(TEXT));
+                        ui.label(display("Delete forever?", 28.0).color(TEXT));
                         ui.label(RichText::new(format!("\"{name}\" and its backups are deleted for good. This can't be undone.")).color(MUTED));
+                        ui.add_space(S1);
                         ui.horizontal(|ui| {
                             if ui.add_enabled(!locked, danger("Delete forever")).on_disabled_hover_text(READ_ONLY).clicked() {
                                 acts.push(Act::Purge(id.clone()));
                             }
-                            if ui.add(Button::new(display("Cancel", 14.0).color(MUTED)).frame(false)).clicked() {
+                            if ui.add(quiet("Cancel")).clicked() {
                                 acts.push(Act::CloseDialog);
                             }
                         });
                     }
                     Dialog::Backups { id, name, list } => {
                         ui.horizontal(|ui| {
-                            ui.label(display("Backups", 24.0).color(TEXT));
-                            ui.label(display_name(name, 24.0).color(MUTED));
+                            ui.label(display("Backups", 28.0).color(TEXT));
+                            ui.label(display_name(name, 28.0).color(MUTED));
                         });
                         ui.label(
                             RichText::new("Forge keeps the previous version before every save. Restoring keeps the current version as a backup too.")
@@ -1946,7 +2289,7 @@ impl App {
                         }
                         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                             for b in list.iter() {
-                                Frame::new().fill(CARD).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+                                Frame::new().fill(CARD).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal(|ui| {
                                         ui.vertical(|ui| {
@@ -1968,7 +2311,7 @@ impl App {
                     }
                     Dialog::ServerLog { text } => {
                         ui.set_width(640.0);
-                        ui.label(display("Forge server log", 24.0).color(TEXT));
+                        ui.label(display("Forge server log", 28.0).color(TEXT));
                         egui::ScrollArea::vertical().max_height(380.0).stick_to_bottom(true).show(ui, |ui| {
                             let shown = if text.is_empty() { "(empty)" } else { text.as_str() };
                             ui.add(egui::Label::new(RichText::new(shown).monospace().color(MUTED)).wrap());
@@ -1987,49 +2330,60 @@ impl App {
     fn activity(&mut self, ui: &mut egui::Ui, busy: bool) {
         if let Some((what, done, total)) = self.hub.as_ref().and_then(|h| h.progress.clone()) {
             ui.horizontal(|ui| {
-                ui.set_min_height(26.0);
-                ui.label(caps("Downloading"));
+                ui.set_min_height(36.0);
+                ui.spacing_mut().item_spacing.x = S2;
+                ui.label(display("Downloading", T_LABEL).color(ACCENT));
                 ui.label(RichText::new(&what).color(TEXT).small());
                 let frac = if total == 0 { 1.0 } else { done as f32 / total as f32 };
                 ui.add(
                     egui::ProgressBar::new(frac)
                         .fill(ACCENT)
                         .corner_radius(0)
-                        .desired_height(8.0)
+                        .desired_height(6.0)
                         .text(RichText::new(format!("{} / {} KiB", done / 1024, total.div_ceil(1024))).color(MUTED).small()),
                 );
             });
         }
         let resp = ui
             .scope_builder(UiBuilder::new().sense(Sense::click()), |ui| {
+                ui.style_mut().interaction.selectable_labels = false;
+                let hot = ui.response().hovered();
                 ui.horizontal(|ui| {
-                    ui.set_min_height(30.0);
+                    ui.set_min_height(40.0);
+                    ui.spacing_mut().item_spacing.x = S2;
                     ui.label(caps("Activity"));
                     if busy {
-                        ui.spinner();
-                    }
-                    if let Some((tone, last)) = self.log.last() {
-                        ui.add(egui::Label::new(RichText::new(last).monospace().color(tone.color())).truncate());
-                    } else {
-                        ui.label(RichText::new("Nothing yet.").color(FAINT).small());
+                        ui.add(egui::Spinner::new().size(14.0).color(ACCENT));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(display(if self.log_open { "Hide" } else { "Show" }, 13.0).color(MUTED));
+                        let said = if self.log_open { "Hide log" } else { "Show log" };
+                        ui.label(display(said, 12.0).color(if hot { TEXT } else { MUTED }));
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| match self.log.last() {
+                            Some((tone, last)) => {
+                                let color = if *tone == Tone::Plain { MUTED } else { tone.color() };
+                                ui.add(egui::Label::new(RichText::new(last).color(color).small()).truncate());
+                            }
+                            None => {
+                                ui.label(RichText::new("Nothing yet.").color(FAINT).small());
+                            }
+                        });
                     });
                 });
             })
-            .response;
+            .response
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         if resp.clicked() {
             self.log_open = !self.log_open;
         }
         if self.log_open {
-            Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(8)).show(ui, |ui| {
+            Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(12)).show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("activity")
                     .stick_to_bottom(true)
                     .auto_shrink([false, true])
-                    .max_height(180.0)
+                    .max_height(200.0)
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
                         if self.log.is_empty() {
                             ui.label(RichText::new("What the launcher does shows here.").monospace().color(FAINT));
                         }
@@ -2038,7 +2392,7 @@ impl App {
                         }
                     });
             });
-            ui.add_space(GAP);
+            ui.add_space(S2);
         }
     }
 
@@ -2050,9 +2404,10 @@ impl App {
         }
         ctx.request_repaint_after(Duration::from_millis(500));
         let locked = self.forge.server.owns_files();
-        egui::Area::new(Id::unique("gameroo-toast")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -64.0)).show(ctx, |ui| {
-            Frame::new().fill(RAISED).stroke(Stroke::new(1.0, LINE_STRONG)).inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
+        egui::Area::new(Id::unique("gameroo-toast")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -72.0)).show(ctx, |ui| {
+            Frame::new().fill(RAISED).stroke(Stroke::new(1.0, LINE_STRONG)).inner_margin(Margin::symmetric(S2 as i8, 12)).show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = S2;
                     ui.label(RichText::new(&t.text).color(TEXT));
                     if let Some(id) = &t.undo
                         && ui.add_enabled(!locked, Button::new(display("Undo", 14.0).color(ACCENT)).frame(false)).on_disabled_hover_text(READ_ONLY).clicked()
@@ -2062,6 +2417,137 @@ impl App {
                 });
             });
         });
+    }
+
+    /// The top bar's account chip: Sign in, or the name. Whether it was clicked.
+    fn account_chip(&self, ui: &mut egui::Ui) -> bool {
+        let Some(a) = &self.account else { return false };
+        let resp = ui
+            .scope_builder(UiBuilder::new().sense(Sense::click()), |ui| {
+                // A selectable label takes the click for itself: the whole chip is the button.
+                ui.style_mut().interaction.selectable_labels = false;
+                let line = if a.name().is_some() { LINE_STRONG } else { ACCENT };
+                Frame::new().fill(CARD).stroke(Stroke::new(1.0, line)).inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
+                    ui.spacing_mut().interact_size.y = 20.0;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = S1;
+                        match &a.who {
+                            Who::SignedOut => {
+                                ui.label(display("Sign in", 14.0).color(ACCENT));
+                            }
+                            // The top bar lays out right to left: the name first puts the square on its left.
+                            Who::Saved(n) => {
+                                ui.label(display_name(n, 15.0).color(MUTED));
+                                avatar(ui, n, 20.0, FAINT);
+                            }
+                            Who::SignedIn(me) => {
+                                ui.label(display_name(&me.display_name, 15.0).color(TEXT));
+                                avatar(ui, &me.display_name, 20.0, ACCENT);
+                            }
+                        }
+                    });
+                });
+            })
+            .response;
+        if resp.hovered() || resp.has_focus() {
+            ui.painter().rect_stroke(resp.rect, 0.0, Stroke::new(1.0, if resp.has_focus() { ACCENT } else { MUTED }), egui::StrokeKind::Inside);
+        }
+        let tip = match a.who {
+            Who::SignedOut => "Sign in or create a GameRoo account (optional)",
+            _ => "Your GameRoo account",
+        };
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
+    }
+
+    /// The account panel: Sign in | Create account, or the account itself.
+    fn account_panel(&mut self, ctx: &egui::Context) {
+        if !self.account_open {
+            return;
+        }
+        let Some(a) = self.account.as_ref() else {
+            self.account_open = false;
+            return;
+        };
+        let f = &mut self.form;
+        let working = a.busy.filter(|b| *b != Op::Check);
+        let mut todo = None;
+        let height = (ctx.content_rect().height() - 160.0).max(240.0);
+        let modal = egui::Modal::new(Id::unique("gameroo-account"))
+            .frame(Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE_STRONG)).inner_margin(Margin::same(S4 as i8)))
+            .backdrop_color(Color32::from_black_alpha(170))
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+                egui::ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = S1;
+                    match &a.who {
+                        Who::SignedOut => todo = signed_out_form(ui, f, working),
+                        Who::Saved(name) => {
+                            ui.horizontal(|ui| {
+                                avatar(ui, name, 48.0, FAINT);
+                                ui.vertical(|ui| {
+                                    ui.label(display_name(name, 26.0).color(TEXT));
+                                    let said = if a.busy == Some(Op::Check) { "Checking your session…" } else { "The hub can't be reached right now; you're still signed in." };
+                                    ui.label(RichText::new(said).color(MUTED).small());
+                                });
+                            });
+                            ui.add_space(S3);
+                            if ui.add(danger("Sign out")).clicked() {
+                                todo = Some(AccountDo::SignOut);
+                            }
+                        }
+                        Who::SignedIn(me) => todo = signed_in_form(ui, f, me, &a.key, working),
+                    }
+                });
+                ui.add_space(S2);
+                ui.horizontal(|ui| {
+                    if working.is_some() {
+                        ui.spinner();
+                        let what = match working {
+                            Some(Op::SignIn) => "Signing in…",
+                            Some(Op::Register) => "Creating your account…",
+                            Some(Op::Rename) => "Saving your name…",
+                            Some(Op::Password) => "Changing your password…",
+                            _ => "Working…",
+                        };
+                        ui.label(RichText::new(what).color(MUTED).small());
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(quiet("Close")).on_hover_text("Esc").clicked() {
+                            todo = Some(AccountDo::Close);
+                        }
+                    });
+                });
+            });
+        if modal.should_close() {
+            todo = Some(AccountDo::Close);
+        }
+        let Some(todo) = todo else { return };
+        let Some(a) = self.account.as_mut() else { return };
+        let f = &mut self.form;
+        if !matches!(todo, AccountDo::Close | AccountDo::Mode(_)) {
+            f.error = None;
+            f.done = None;
+        }
+        match todo {
+            AccountDo::SignIn => a.sign_in(f.login.trim().to_owned(), f.password.clone()),
+            AccountDo::Register => a.register(f.name.trim().to_owned(), f.email.trim().to_owned(), f.password.clone()),
+            AccountDo::Rename => a.rename(f.new_name.trim().to_owned()),
+            AccountDo::Password => a.change_password(f.current.clone(), f.new_password.clone()),
+            AccountDo::SignOut => a.sign_out(),
+            AccountDo::RetryLink => a.retry_link(),
+            AccountDo::Mode(create) => {
+                f.create = create;
+                f.error = None;
+                f.done = None;
+                f.focus = true;
+            }
+            AccountDo::Close => {
+                self.account_open = false;
+                f.clear_secrets();
+                f.error = None;
+                f.done = None;
+            }
+        }
     }
 
     /// Enter and Ctrl+1/2/3.
@@ -2078,7 +2564,7 @@ impl App {
             acts.push(Act::Tab(t));
             return;
         }
-        if self.dialog.is_some() || busy || search_left {
+        if self.dialog.is_some() || self.account_open || busy || search_left {
             return;
         }
         let enter = ctx.input(|i| i.key_pressed(Key::Enter) && i.modifiers.is_none());
@@ -2093,6 +2579,7 @@ impl App {
                 let last = self.profile.last_hub_server.clone();
                 match self.cards().and_then(|l| l.into_iter().find(|c| Some(&c.key) == last.as_ref())) {
                     Some(c) => acts.push(Act::PlayServer(c)),
+                    // No server yet: the launch says to pick one.
                     None => acts.push(Act::Task("Play", Opts::default())),
                 }
             }
@@ -2108,70 +2595,373 @@ impl App {
     }
 }
 
-/// A small flat chip for a region or a tag.
-fn chip(ui: &mut egui::Ui, text: &str) {
-    Frame::new().fill(RAISED).inner_margin(Margin::symmetric(6, 1)).show(ui, |ui| {
-        ui.label(RichText::new(text).color(MUTED).small());
+/// Signed out: Sign in, or Create account.
+fn signed_out_form(ui: &mut egui::Ui, f: &mut AccountForm, working: Option<Op>) -> Option<AccountDo> {
+    let mut todo = None;
+    ui.label(display("GameRoo account", 30.0).color(TEXT));
+    ui.label(RichText::new("Optional: you can play without one.").color(MUTED));
+    ui.add_space(S2);
+    let row = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = S3;
+            for (create, name) in [(false, "Sign in"), (true, "Create account")] {
+                let on = f.create == create;
+                let r = ui.add(Button::new(display(name, 16.0).color(if on { TEXT } else { MUTED })).frame(false).min_size(vec2(0.0, 40.0)));
+                if on {
+                    let rect = r.rect;
+                    ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 3.0), rect.right_bottom()), 0.0, ACCENT);
+                }
+                if r.clicked() && !on {
+                    todo = Some(AccountDo::Mode(create));
+                }
+            }
+        })
+        .response
+        .rect;
+    ui.painter().hline(row.left()..=ui.max_rect().right(), row.bottom(), Stroke::new(1.0, LINE));
+    ui.add_space(S2);
+    let busy = working.is_some();
+    let mut focus = std::mem::take(&mut f.focus);
+    let mut entered = false;
+    let hub_error = f.error.as_ref().map(|(field, m)| (field.clone(), m.clone()));
+    if f.create {
+        let problems = account::register_problems(&f.name, &f.email, &f.password, &f.confirm);
+        let says = |field: &str| problems.iter().find(|(p, _)| *p == field).map(|(_, m)| m.clone());
+        let (_, e) = form_field(ui, "Display name", &mut f.name, "3 to 20 letters, digits, spaces, _ - .", false, None, &mut focus);
+        entered |= e;
+        problem(ui, says("display_name").as_deref().or(f.error_for(&["display_name"])));
+        let (_, e) = form_field(ui, "Email", &mut f.email, "you@example.com", false, None, &mut false);
+        entered |= e;
+        problem(ui, says("email").as_deref().or(f.error_for(&["email"])));
+        ui.label(RichText::new("Only for your account: never shown to other players.").color(FAINT).small());
+        let (_, e) = form_field(ui, "Password", &mut f.password, "At least 10 characters", !f.show, Some(&mut f.show), &mut false);
+        entered |= e;
+        problem(ui, says("password").as_deref().or(f.error_for(&["password"])));
+        let (_, e) = form_field(ui, "Confirm password", &mut f.confirm, "The same again", !f.show, None, &mut false);
+        entered |= e;
+        problem(ui, says("confirm").as_deref());
+        let ready = account::register_ready(&f.name, &f.email, &f.password, &f.confirm);
+        general_error(ui, &hub_error, &["display_name", "email", "password"]);
+        ui.add_space(S1);
+        let go = ui
+            .vertical_centered(|ui| ui.add_enabled(ready && !busy, primary("Create account", 18.0).min_size(vec2(ui.available_width(), 48.0))))
+            .inner
+            .on_hover_text("Enter");
+        if (go.clicked() || entered) && ready && !busy {
+            todo = Some(AccountDo::Register);
+        }
+    } else {
+        let (_, e) = form_field(ui, "Email or display name", &mut f.login, "", false, None, &mut focus);
+        entered |= e;
+        let (_, e) = form_field(ui, "Password", &mut f.password, "", !f.show, Some(&mut f.show), &mut false);
+        entered |= e;
+        general_error(ui, &hub_error, &[]);
+        let ready = !f.login.trim().is_empty() && !f.password.is_empty();
+        ui.add_space(S1);
+        let go = ui
+            .vertical_centered(|ui| ui.add_enabled(ready && !busy, primary("Sign in", 18.0).min_size(vec2(ui.available_width(), 48.0))))
+            .inner
+            .on_hover_text("Enter");
+        if (go.clicked() || entered) && ready && !busy {
+            todo = Some(AccountDo::SignIn);
+        }
+        ui.label(RichText::new("Forgot your password? A GameRoo admin can reset it for you.").color(FAINT).small());
+    }
+    todo
+}
+
+
+/// The hub's error that isn't about one of `fields` (they show it themselves).
+fn general_error(ui: &mut egui::Ui, error: &Option<(Option<String>, String)>, fields: &[&str]) {
+    if let Some((field, m)) = error
+        && !field.as_deref().is_some_and(|f| fields.contains(&f))
+    {
+        let r = Frame::new().fill(BAD_BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin { left: 16, right: 12, top: 10, bottom: 10 }).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(RichText::new(m).color(TEXT)).wrap());
+        });
+        edge(ui, r.response.rect, 3.0, BAD);
+    }
+}
+
+/// Signed in: who, the SixM key, the name, the password, Sign out.
+fn signed_in_form(ui: &mut egui::Ui, f: &mut AccountForm, me: &account::Me, key: &KeyLink, working: Option<Op>) -> Option<AccountDo> {
+    let mut todo = None;
+    let busy = working.is_some();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = S2;
+        avatar(ui, &me.display_name, 52.0, ACCENT);
+        ui.vertical(|ui| {
+            ui.label(display_name(&me.display_name, 28.0).color(TEXT));
+            ui.label(RichText::new(&me.email).color(MUTED).small());
+        });
+    });
+    if let Some(done) = &f.done {
+        ui.horizontal(|ui| {
+            dot(ui, GOOD);
+            ui.add(egui::Label::new(RichText::new(done).color(GOOD).small()).wrap());
+        });
+    }
+    ui.add_space(S2);
+    card(ui, |ui| {
+        ui.label(caps("SixM key"));
+        ui.add_space(2.0);
+        let (color, said) = match key {
+            KeyLink::Linked => (GOOD, "Linked: game servers can show your display name.".to_owned()),
+            KeyLink::Linking | KeyLink::Unknown => (WARN, "Linking your SixM key…".to_owned()),
+            KeyLink::NoKey => (FAINT, "No SixM key on this PC yet. It is made the first time you play online, and linked at the next start.".to_owned()),
+            KeyLink::Failed(e) => (BAD, format!("Not linked: {e}")),
+        };
+        ui.horizontal(|ui| {
+            dot(ui, color);
+            ui.add(egui::Label::new(RichText::new(said).color(TEXT).small()).wrap());
+        });
+        if matches!(key, KeyLink::Failed(_)) && ui.add(ghost("Try again")).clicked() {
+            todo = Some(AccountDo::RetryLink);
+        }
+    });
+    ui.add_space(S3);
+    let mut focus = std::mem::take(&mut f.focus);
+    let mut entered = false;
+    if !std::mem::replace(&mut f.name_filled, true) {
+        f.new_name = me.display_name.clone();
+    }
+    ui.label(caps("Display name"));
+    let name_problem = Some(f.new_name.as_str()).filter(|n| !n.trim().is_empty()).and_then(|n| gameroo_channel::account::check_display_name(n).err());
+    ui.horizontal(|ui| {
+        let r = ui.add(TextEdit::singleline(&mut f.new_name).desired_width(ui.available_width() - 90.0).margin(vec2(12.0, 10.0)));
+        if std::mem::take(&mut focus) {
+            r.request_focus();
+        }
+        let changed = f.new_name.trim() != me.display_name && !f.new_name.trim().is_empty() && name_problem.is_none();
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        if (ui.add_enabled(changed && !busy, ghost("Save")).clicked() || enter) && changed && !busy {
+            todo = Some(AccountDo::Rename);
+        }
+    });
+    problem(ui, name_problem.as_deref().or(f.error_for(&["display_name"])));
+    ui.add_space(S3);
+    ui.label(caps("Password"));
+    let new_problem = account::new_password_problem(&f.new_password, &me.email, &me.display_name);
+    let (_, e) = form_field(ui, "Current password", &mut f.current, "", !f.show, Some(&mut f.show), &mut false);
+    entered |= e;
+    problem(ui, f.error_for(&["current"]));
+    let (_, e) = form_field(ui, "New password", &mut f.new_password, "At least 10 characters", !f.show, None, &mut false);
+    entered |= e;
+    problem(ui, new_problem.as_deref().or(f.error_for(&["new"])));
+    let (_, e) = form_field(ui, "Confirm new password", &mut f.new_confirm, "", !f.show, None, &mut false);
+    entered |= e;
+    let mismatch = !f.new_confirm.is_empty() && f.new_confirm != f.new_password;
+    problem(ui, mismatch.then_some("The passwords don't match."));
+    let ready = !f.current.is_empty() && !f.new_password.is_empty() && new_problem.is_none() && f.new_confirm == f.new_password;
+    general_error(ui, &f.error, &["display_name", "current", "new"]);
+    let go = ui.add_enabled(ready && !busy, ghost("Change password")).on_hover_text("Signs out your other devices");
+    if (go.clicked() || entered) && ready && !busy {
+        todo = Some(AccountDo::Password);
+    }
+    rule(ui);
+    ui.add_space(S1);
+    if ui.add(danger("Sign out")).clicked() {
+        todo = Some(AccountDo::SignOut);
+    }
+    todo
+}
+
+/// A tab in the top bar: its name, and a thick accent line under the one shown.
+fn tab_button(ui: &mut egui::Ui, name: &str, active: bool) -> egui::Response {
+    let galley = |ui: &egui::Ui, color: Color32| {
+        let text: egui::WidgetText = display(name, 17.0).color(color).into();
+        text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, TextStyle::Button)
+    };
+    let width = galley(ui, TEXT).size().x;
+    let (rect, resp) = ui.allocate_exact_size(vec2(width + 2.0 * S2 + 4.0, TOP_BAR), Sense::click());
+    let hot = resp.hovered();
+    let color = if active {
+        TEXT
+    } else if hot {
+        Color32::from_rgb(0xc4, 0xc3, 0xc0)
+    } else {
+        MUTED
+    };
+    let g = galley(ui, color);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
+    let under = |height: f32| egui::Rect::from_min_max(egui::pos2(rect.left() + S2, rect.bottom() - height), egui::pos2(rect.right() - S2, rect.bottom()));
+    if active {
+        ui.painter().rect_filled(under(4.0), 0.0, ACCENT);
+    } else if hot {
+        ui.painter().rect_filled(under(2.0), 0.0, LINE_STRONG);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A line of the accent (or a tone) down the left of `rect`.
+fn accent_edge(ui: &egui::Ui, rect: egui::Rect, width: f32) {
+    edge(ui, rect, width, ACCENT);
+}
+
+fn edge(ui: &egui::Ui, rect: egui::Rect, width: f32, color: Color32) {
+    ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, vec2(width, rect.height())), 0.0, color);
+}
+
+/// A message across the page: the line of colour on its left says how much
+/// it matters, the rest stays quiet.
+fn strip(ui: &mut egui::Ui, tone: Color32, fill: Color32, add: impl FnOnce(&mut egui::Ui)) {
+    let r = Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, LINE))
+        .inner_margin(Margin { left: 20, right: 12, top: 8, bottom: 8 })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height(28.0);
+            add(ui);
+        })
+        .response;
+    edge(ui, r.rect, 3.0, tone);
+}
+
+/// A card for a list that has nothing to show yet: loading, empty, offline.
+fn state_panel(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    Frame::new().fill(CARD).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::symmetric(S4 as i8, S5 as i8)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.vertical_centered(|ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            add(ui);
+        });
     });
 }
 
-/// One official server: what it is, whether it is up, and Play.
-fn server_card(ui: &mut egui::Ui, c: &Card, last: bool, busy: bool, acts: &mut Vec<Act>) {
+/// One half of a two-way switch (Maps | Trash).
+fn segment(ui: &mut egui::Ui, text: &str, on: bool) -> egui::Response {
+    let b = Button::new(display(text, 13.0).color(if on { ON_ACCENT } else { MUTED }))
+        .fill(if on { ACCENT } else { CARD })
+        .stroke(Stroke::new(1.0, if on { ACCENT } else { LINE_STRONG }))
+        .corner_radius(0)
+        .min_size(vec2(84.0, 36.0));
+    ui.add(b)
+}
+
+/// How many are in, of how many: the number large, the most beside it.
+fn players(ui: &mut egui::Ui, n: usize, most: u32, size: f32) {
+    use egui::text::{LayoutJob, TextFormat};
+    let face = |s: f32| FontId::new(s, FontFamily::Name(DISPLAY.into()));
+    let mut job = LayoutJob::default();
+    job.append(&n.to_string(), 0.0, TextFormat { font_id: face(size), color: TEXT, ..Default::default() });
+    job.append(&format!("/{most}"), 4.0, TextFormat { font_id: face(size * 0.5), color: MUTED, ..Default::default() });
+    ui.allocate_ui_with_layout(vec2(120.0, size + 20.0), Layout::top_down(Align::Max), |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.label(job);
+        ui.label(display("Players", 11.0).color(FAINT));
+    });
+}
+
+/// The player's ping to a server: signal bars (green under 80 ms, yellow
+/// under 150, red beyond) and the time; "—" while measuring or unanswered.
+fn ping(ui: &mut egui::Ui, p: Ping) {
+    let bars = p.bars();
+    let color = match bars {
+        Some(3) => GOOD,
+        Some(2) => ACCENT,
+        Some(_) => BAD,
+        None => FAINT,
+    };
+    let tip = match p {
+        Ping::Measuring => "Measuring your ping to this server…".to_owned(),
+        Ping::Ms(_) => format!("Your ping to this server: {}, the round trip to its game port", p.text()),
+        Ping::Unreachable => "No answer to a ping: the server's port may be blocked or down. Its status comes from the GameRoo hub.".to_owned(),
+    };
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (rect, _) = ui.allocate_exact_size(vec2(13.0, 11.0), Sense::hover());
+        for i in 0..3u8 {
+            let h = 5.0 + 3.0 * f32::from(i);
+            let x = rect.left() + 5.0 * f32::from(i);
+            let bar = egui::Rect::from_min_max(egui::pos2(x, rect.bottom() - h), egui::pos2(x + 3.0, rect.bottom()));
+            ui.painter().rect_filled(bar, 0.0, if bars.is_some_and(|n| i < n) { color } else { LINE_STRONG });
+        }
+        ui.label(display(&p.text(), 13.0).color(if bars.is_some() { color } else { MUTED }));
+    })
+    .response
+    .on_hover_text(tip);
+}
+
+/// One official server: what it is, whether it is up, and Play. `featured`:
+/// the server played last, first and larger.
+fn server_card(ui: &mut egui::Ui, c: &Card, featured: bool, busy: bool, acts: &mut Vec<Act>) {
     let (color, status) = match c.status {
         Status::Online => (GOOD, "Online"),
         Status::Offline => (BAD, "Offline"),
-        Status::Unknown => (FAINT, "Unknown"),
+        Status::Unknown => (FAINT, "Status unknown"),
     };
     ui.push_id(&c.key, |ui| {
-        Frame::new()
-            .fill(CARD)
-            .stroke(Stroke::new(1.0, if last { ACCENT } else { LINE }))
-            .inner_margin(Margin::symmetric(14, 12))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            ui.label(display_name(&c.name, 20.0).color(TEXT));
-                            if let Some(r) = &c.region {
-                                chip(ui, r);
+        ui.scope_builder(UiBuilder::new().sense(Sense::hover()), |ui| {
+            let hot = ui.response().contains_pointer();
+            let pad = if featured { S4 } else { S3 };
+            let r = Frame::new()
+                .fill(if hot { CARD_HOVER } else { CARD })
+                .stroke(Stroke::new(1.0, if hot || featured { LINE_STRONG } else { LINE }))
+                .inner_margin(Margin {
+                    left: (pad + if featured { 4.0 } else { 0.0 }) as i8,
+                    right: pad as i8,
+                    top: (pad - 4.0) as i8,
+                    bottom: (pad - 4.0) as i8,
+                })
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let right = if featured { 340.0 } else { 310.0 };
+                        let left = (ui.available_width() - right).max(240.0);
+                        ui.vertical(|ui| {
+                            ui.set_width(left);
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            if featured {
+                                ui.label(display("Last played", 12.0).color(ACCENT));
                             }
-                            if last {
-                                badge(ui, ACCENT, "Last played");
+                            ui.label(display_name(&c.name, if featured { 34.0 } else { 26.0 }).color(TEXT));
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = S1;
+                                dot(ui, color);
+                                ui.label(display(status, 13.0).color(if c.status == Status::Unknown { MUTED } else { color }));
+                                if let Some(r) = &c.region {
+                                    ui.label(RichText::new("·").color(FAINT));
+                                    ui.label(display(r, 13.0).color(MUTED));
+                                }
+                                ui.label(RichText::new("·").color(FAINT));
+                                ping(ui, c.ping);
+                            });
+                            if !c.description.is_empty() {
+                                ui.add(egui::Label::new(RichText::new(&c.description).color(MUTED)).wrap());
+                            }
+                            if !c.tags.is_empty() {
+                                let tags: Vec<String> = c.tags.iter().take(6).map(|t| t.to_uppercase()).collect();
+                                ui.add(egui::Label::new(display(&tags.join("   "), 11.0).color(FAINT)).wrap());
                             }
                         });
-                        if !c.description.is_empty() {
-                            ui.add(egui::Label::new(RichText::new(&c.description).color(MUTED)).wrap());
-                        }
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            dot(ui, color);
-                            ui.label(display(status, 13.0).color(TEXT));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = S4;
+                            let size = if featured { vec2(184.0, 60.0) } else { vec2(150.0, 52.0) };
+                            let play = ui
+                                .add_enabled(!busy, primary("Play", if featured { 24.0 } else { 20.0 }).min_size(size))
+                                .on_hover_text(format!("Installs or updates SixM, starts the game and joins {}", c.join))
+                                .on_disabled_hover_text("Working…");
+                            if play.clicked() {
+                                acts.push(Act::PlayServer(c.clone()));
+                            }
                             if let Some((n, most)) = c.players {
-                                ui.label(RichText::new(format!("  {n} / {most} players")).color(MUTED).small());
-                            }
-                            for t in c.tags.iter().take(6) {
-                                chip(ui, t);
+                                players(ui, n, most, if featured { 38.0 } else { 32.0 });
                             }
                         });
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let play = ui
-                            .add_enabled(!busy, primary("Play", 18.0).min_size(vec2(120.0, 44.0)))
-                            .on_hover_text(format!("Installs or updates SixM, starts the game and joins {}", c.join))
-                            .on_disabled_hover_text("Working…");
-                        if play.clicked() {
-                            acts.push(Act::PlayServer(c.clone()));
-                        }
                     });
                 });
-            });
+            if featured {
+                accent_edge(ui, r.response.rect, 4.0);
+            }
+        });
     });
 }
 
 fn confirm(ui: &mut egui::Ui, label: &str, ok: bool, locked: bool, enter: bool) -> bool {
     let mut go = false;
+    ui.add_space(S1);
     ui.horizontal(|ui| {
         go = ui
             .add_enabled(ok && !locked, primary(label, 15.0))
@@ -2182,7 +2972,7 @@ fn confirm(ui: &mut egui::Ui, label: &str, ok: bool, locked: bool, enter: bool) 
 }
 
 fn cancel(ui: &mut egui::Ui) -> bool {
-    ui.add(Button::new(display("Close", 14.0).color(MUTED)).frame(false)).clicked()
+    ui.add(quiet("Close")).clicked()
 }
 
 impl eframe::App for App {
@@ -2191,6 +2981,7 @@ impl eframe::App for App {
         self.poll(&ctx);
         self.poll_server(&ctx);
         self.poll_hub(&ctx);
+        self.poll_account(&ctx);
         if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
             self.size = Some([r.width(), r.height()]);
         }
@@ -2202,32 +2993,40 @@ impl eframe::App for App {
         egui::Panel::top("top")
             .resizable(false)
             .exact_size(TOP_BAR)
-            .frame(Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::symmetric(18, 0)))
+            .frame(Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::symmetric(S3 as i8, 0)))
             .show(ui, |ui| self.top_bar(ui, &mut acts));
         egui::Panel::bottom("activity")
             .resizable(false)
-            .frame(Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::symmetric(18, 4)))
+            .frame(Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::symmetric(S3 as i8, 0)))
             .show(ui, |ui| self.activity(ui, busy));
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(24, 18)))
-            .show(ui, |ui| {
-                self.update_banner(ui, &mut acts, busy);
-                self.banner(ui);
-                match self.tab {
-                    Tab::Play => {
-                        egui::ScrollArea::vertical().id_salt("play").auto_shrink([false, false]).show(ui, |ui| {
-                            self.play_tab(ui, &mut acts, busy)
-                        });
-                    }
-                    Tab::Forge => search_left = self.forge_tab(ui, &mut acts, busy),
-                    Tab::Settings => {
-                        egui::ScrollArea::vertical().id_salt("settings").auto_shrink([false, false]).show(ui, |ui| {
-                            self.settings_tab(ui, &mut acts, busy)
-                        });
-                    }
-                }
-            });
+        egui::CentralPanel::default().frame(Frame::new().fill(BG)).show(ui, |ui| match self.tab {
+            // The map list scrolls by itself, under the library's heading.
+            Tab::Forge => {
+                ui.add_space(S4);
+                page(ui, |ui| {
+                    self.update_banner(ui, &mut acts, busy);
+                    self.banner(ui);
+                    search_left = self.forge_tab(ui, &mut acts, busy);
+                });
+            }
+            tab => {
+                egui::ScrollArea::vertical().id_salt(tab.name()).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.add_space(S4);
+                    page(ui, |ui| {
+                        self.update_banner(ui, &mut acts, busy);
+                        self.banner(ui);
+                        if tab == Tab::Play {
+                            self.play_tab(ui, &mut acts, busy);
+                        } else {
+                            self.settings_tab(ui, &mut acts, busy);
+                        }
+                        ui.add_space(S4);
+                    });
+                });
+            }
+        });
         self.dialog(&ctx, &mut acts, enter);
+        self.account_panel(&ctx);
         self.toast_area(&ctx, &mut acts);
         self.keys(&ctx, &mut acts, busy, search_left);
         for act in acts {
@@ -2242,5 +3041,40 @@ impl eframe::App for App {
         }
         // Forge saves, then the server it runs on stops.
         self.forge.server.stop_blocking(Duration::from_secs(3));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_icon_is_the_launchers_icon() {
+        let icon = window_icon(include_bytes!("../assets/gameroo.ico"), 64).expect("a 64 px bitmap");
+        assert_eq!((icon.width, icon.height, icon.rgba.len()), (64, 64, 64 * 64 * 4));
+        // Yellow at the corner, top-down and opaque.
+        assert_eq!(&icon.rgba[..4], &[0xff, 0xcb, 0x1f, 0xff]);
+        assert!(window_icon(include_bytes!("../assets/gameroo.ico"), 65).is_none());
+        assert!(window_icon(b"not an icon", 64).is_none());
+    }
+    #[test]
+    fn a_saved_size_smaller_than_the_window_may_be_is_not_used() {
+        assert_eq!(window_size(None), DEFAULT_SIZE);
+        // An older launcher's 720 x 640.
+        assert_eq!(window_size(Some([720.0, 640.0])), DEFAULT_SIZE);
+        assert_eq!(window_size(Some([1400.0, 600.0])), DEFAULT_SIZE);
+        assert_eq!(window_size(Some([f32::NAN, 900.0])), DEFAULT_SIZE);
+        assert_eq!(window_size(Some(MIN_SIZE)), MIN_SIZE);
+        assert_eq!(window_size(Some([1300.0, 820.0])), [1300.0, 820.0]);
+        assert_eq!(window_size(Some([9000.0, 9000.0])), [4000.0, 3000.0]);
+    }
+
+    #[test]
+    fn play_with_the_game_running_says_what_happened() {
+        let (tone, said) = running_message(&Launched::JoinedInGame("1.2.3.4:30120".into()), Some("GameRoo US #1"));
+        assert_eq!((tone, said.as_str()), (Tone::Good, "The game is already running: joining GameRoo US #1 in game."));
+        assert_eq!(running_message(&Launched::JoinedInGame("1.2.3.4:30120".into()), None).1, "The game is already running: joining 1.2.3.4:30120 in game.");
+        assert_eq!(running_message(&Launched::CloseToUpdate, None), (Tone::Warn, CLOSE_TO_UPDATE.to_owned()));
+        assert!(running_message(&Launched::AlreadyRunning(None), None).1.starts_with("The game is already running"));
     }
 }

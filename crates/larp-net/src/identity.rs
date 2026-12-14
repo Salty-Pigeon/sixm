@@ -47,6 +47,12 @@ impl Identity {
         Ok(id)
     }
 
+    /// The key in `path` if there is one, read only: nothing is made or
+    /// changed (for a program that only looks, such as the launcher).
+    pub fn load(path: &Path) -> Result<Option<Identity>, Error> {
+        keyfile::read_open(path)?.map(|bytes| Identity::from_pkcs8(&bytes)).transpose()
+    }
+
     /// The key's PKCS#8 bytes (what [`Identity::load_or_create`] keeps).
     pub fn pkcs8(&self) -> &[u8] {
         &self.pkcs8
@@ -87,8 +93,11 @@ mod tests {
     fn the_same_key_comes_back_and_a_bad_file_is_left_alone() {
         let dir = keyfile::tests::folder("identity");
         let file = dir.join("in/identity.key");
+        assert!(Identity::load(&file).unwrap().is_none(), "looking makes nothing");
+        assert!(!file.exists());
         let made = Identity::load_or_create(&file).unwrap().public_hex();
         assert_eq!(Identity::load_or_create(&file).unwrap().public_hex(), made);
+        assert_eq!(Identity::load(&file).unwrap().unwrap().public_hex(), made);
         std::fs::write(&file, b"not a key").unwrap();
         assert!(Identity::load_or_create(&file).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"not a key");

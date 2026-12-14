@@ -27,6 +27,10 @@
 //! - `data.read`, `data.write`, `data.list`, `data.remove`, `data.rename`,
 //!   `data.exists`: the resource's own files in its `data/` folder
 //!   (`crate::data`).
+//! - `accounts.enabled()`, `accounts.of(id)`, `accounts.load(account, fn)`,
+//!   `accounts.save(account, table)` and the events `player_account(id,
+//!   account)` and `account_reloaded(account, data)`: GameRoo accounts, on
+//!   a server listed on a hub (`crate::accounts`).
 //! - `set_zone(id, n)`: moves a player to zone `n`, a separate copy of the
 //!   world (players and cars are seen only within one); `player(id).zone`;
 //! - `commands()`: every resource's commands (`{name, help, restricted,
@@ -54,6 +58,8 @@ use larp_net::{Bundle, Impact, PlayerInfo};
 use mlua::{Lua, Value, Variadic};
 use serde::Deserialize;
 use sixm_script::{Json, Limits, Vm, to_json};
+
+use crate::accounts::{Accounts, Outcome};
 
 mod fivem;
 
@@ -153,13 +159,19 @@ pub struct Resources {
 impl Resources {
     /// Loads the resources in `dir` and starts their thread; the server
     /// tells it of players from now on.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn start(server: &larp_net::server::Server, dir: PathBuf, admins: Admins, log: impl Fn(String) + Send + 'static) -> Resources {
+        Resources::start_with(server, dir, admins, None, log)
+    }
+
+    /// The same, with GameRoo accounts (a server listed on a hub).
+    pub fn start_with(server: &larp_net::server::Server, dir: PathBuf, admins: Admins, accounts: Option<Accounts>, log: impl Fn(String) + Send + 'static) -> Resources {
         let (tx, rx) = mpsc::channel();
         server.set_scripts(Arc::new(ToThread(tx.clone())));
         let handle = server.handle();
         std::thread::Builder::new()
             .name("sixm-resources".into())
-            .spawn(move || Host::new(handle, dir, admins, Box::new(log)).run(rx))
+            .spawn(move || Host::new(handle, dir, admins, accounts, Box::new(log)).run(rx))
             .expect("the resources' thread");
         Resources { tx }
     }
@@ -194,6 +206,8 @@ struct Running {
     vm: Vm,
     manifest: Manifest,
     has_client: bool,
+    /// Its `accounts.load` callbacks, waiting for the hub.
+    waiting: crate::accounts::Waiting,
 }
 
 struct Host {
@@ -201,6 +215,8 @@ struct Host {
     handle: Handle,
     dir: PathBuf,
     admins: Admins,
+    /// GameRoo accounts, on a server listed on a hub.
+    accounts: Option<Accounts>,
     log: Arc<dyn Fn(String) + Send>,
     running: BTreeMap<String, Running>,
     later: std::rc::Rc<std::cell::RefCell<Vec<Later>>>,
@@ -304,12 +320,13 @@ fn good_name(name: &str) -> bool {
 }
 
 impl Host {
-    fn new(handle: Handle, dir: PathBuf, admins: Admins, log: Box<dyn Fn(String) + Send>) -> Host {
+    fn new(handle: Handle, dir: PathBuf, admins: Admins, accounts: Option<Accounts>, log: Box<dyn Fn(String) + Send>) -> Host {
         Host {
             session: Default::default(),
             handle,
             dir,
             admins,
+            accounts,
             log: Arc::from(log),
             running: BTreeMap::new(),
             later: Default::default(),
@@ -357,6 +374,7 @@ impl Host {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
+            self.accounts_news();
             for (name, r) in &self.running {
                 for e in r.vm.tick() {
                     (self.log)(format!("[{name}] error: {e}"));
@@ -366,15 +384,52 @@ impl Host {
         }
     }
 
+    /// What the hub answered (`crate::accounts`), handed to the scripts.
+    fn accounts_news(&mut self) {
+        let Some(a) = &self.accounts else { return };
+        for news in a.take() {
+            match news {
+                Outcome::Resolved { id, status } => {
+                    // Only for a player still here.
+                    if self.handle.player(id).is_some() {
+                        self.fire_all("player_account", &[Json::from(id), crate::accounts::linked_json(&status)]);
+                    }
+                }
+                Outcome::Loaded { req, resource, result } => {
+                    let Some(r) = self.running.get(&resource) else { continue };
+                    let Some(f) = r.waiting.borrow_mut().remove(&req) else { continue };
+                    let args = match result {
+                        Ok((data, version)) => vec![data, Json::from(version)],
+                        Err(why) => vec![Json::Null, Json::from(why)],
+                    };
+                    if let Err(e) = r.vm.call(&f, &args) {
+                        (self.log)(format!("[{resource}] error in an accounts.load callback: {e}"));
+                    }
+                }
+                Outcome::Reloaded { account, data } => self.fire_all("account_reloaded", &[Json::from(account), data]),
+            }
+        }
+        self.do_later();
+    }
+
     fn take(&mut self, i: In) {
         match i {
             In::Joined(p) => {
+                // Looked up at the hub; `accounts.of` says "pending" until then.
+                if let Some(a) = &self.accounts {
+                    a.joined(p.id, &p.key);
+                }
                 let player = player_json(&p, None, self.handle.zone(p.id));
                 self.fire_all("player_joined", &[player]);
             }
             In::Left(p) => {
                 let player = player_json(&p, None, self.handle.zone(p.id));
                 self.fire_all("player_left", &[player]);
+                // After the scripts' last save for them: it is sent now.
+                self.do_later();
+                if let Some(a) = &self.accounts {
+                    a.left(p.id);
+                }
             }
             In::Event { from, name, args } => {
                 let mut heard = false;
@@ -494,7 +549,9 @@ impl Host {
     }
 
     fn is_admin(&self, id: u32) -> bool {
-        id == 0 || self.handle.player(id).is_some_and(|(p, _)| admin_key(&self.admins, &p.key))
+        id == 0
+            || self.handle.player(id).is_some_and(|(p, _)| admin_key(&self.admins, &p.key))
+            || self.accounts.as_ref().is_some_and(|a| a.super_admin(id))
     }
 
     /// A console line: the resources' own commands, else a resource's.
@@ -542,6 +599,7 @@ impl Host {
             Some(r) => {
                 if name == VOICE_RESOURCE { self.handle.set_voice_policy(None); }
                 r.vm.fire("resource_stopping", &[]);
+                self.flush_accounts();
                 if r.has_client {
                     self.handle.stop_resource(name);
                 }
@@ -575,6 +633,8 @@ impl Host {
             self.api(&vm, cars.1.clone())?;
             store_api(&vm, dir.join("store.json"))?;
             crate::data::api(&vm, dir.join("data"))?;
+            let waiting = crate::accounts::Waiting::default();
+            crate::accounts::api(&vm, self.accounts.clone(), waiting.clone())?;
             if name == "weapons" {
                 vm.set("weapon_list", read(&dir, "weapons.txt")?)?;
             }
@@ -610,7 +670,7 @@ impl Host {
             if has_client {
                 self.handle.start_resource(bundle);
             }
-            Ok(Running { vm, manifest, has_client, _cars: cars })
+            Ok(Running { vm, manifest, has_client, _cars: cars, waiting })
         })();
         match loaded {
             Ok(r) => {
@@ -618,6 +678,7 @@ impl Host {
                 let had_client = self.running.get(name).is_some_and(|o| o.has_client);
                 if let Some(old) = self.running.remove(name) {
                     old.vm.fire("resource_stopping", &[]);
+                    self.flush_accounts();
                 }
                 if had_client && !r.has_client {
                     self.handle.stop_resource(name);
@@ -639,6 +700,14 @@ impl Host {
                 what
             }
             Err(e) => format!("{name} not started: {e}"),
+        }
+    }
+
+    /// A resource stopped: what it saved last goes to the hub now (a
+    /// restart's load reads it, as loads wait for their account's saves).
+    fn flush_accounts(&self) {
+        if let Some(a) = &self.accounts {
+            a.flush_soon();
         }
     }
 
@@ -709,8 +778,11 @@ impl Host {
         vm.function("", "remove_object", move |_, object: u32| Ok(h.remove_object(object)))?;
         let h = self.handle.clone();
         vm.function("", "set_zone", move |_, (id, zone): (u32, u32)| Ok(h.set_zone(id, zone)))?;
-        let (h, admins) = (self.handle.clone(), self.admins.clone());
-        vm.function("", "is_admin", move |_, id: u32| Ok(id == 0 || h.player(id).is_some_and(|(p, _)| admin_key(&admins, &p.key))))?;
+        let (h, admins, accounts) = (self.handle.clone(), self.admins.clone(), self.accounts.clone());
+        // An admin: the console, a key in admins.txt, or a hub super admin's account.
+        vm.function("", "is_admin", move |_, id: u32| {
+            Ok(id == 0 || h.player(id).is_some_and(|(p, _)| admin_key(&admins, &p.key)) || accounts.as_ref().is_some_and(|a| a.super_admin(id)))
+        })?;
         let commands = self.commands.clone();
         vm.function("", "commands", move |lua: &Lua, ()| {
             let list: Vec<Json> = commands
