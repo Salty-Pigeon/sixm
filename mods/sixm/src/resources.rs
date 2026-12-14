@@ -1350,11 +1350,7 @@ impl Runtime {
             use crate::world;
             use std::time::{Duration, Instant};
             // Only local-player grants witnessed on this title, even on a custom server.
-            const VERIFIED: &[&str] = &[
-                "13a8dc79", "362c337e", "29e48687", "0208ac5f", "027df103",
-                "ed6e6008", "6b992eee", "d39bacd9", "517ab3f0", "25eae03c",
-                "c24e18bf", "82ace2d4", "eba4bbde", "9b1c613c", "ccca787d",
-            ];
+            const VERIFIED: &[&str] = crate::gamemode::WEAPONS;
             let mm = m.clone();
             let pending = RefCell::new(None::<(larp_mod_api::Guid, Instant, bool, u64)>);
             vm.function("", "weapon_step", move |_, key: Option<String>| {
@@ -1656,6 +1652,46 @@ impl Runtime {
         let mm = m.clone();
         vm.function("ped", "leave_vehicle", move |_, ()| {
             crate::gamemode::leave_vehicle(&mm).map_err(mlua::Error::runtime)
+        })?;
+        let mm = m.clone();
+        vm.function("ped", "enter_vehicle", move |_, (id, seat): (u32, Option<i32>)| {
+            crate::gamemode::enter_vehicle(&mm, id, seat.unwrap_or(-1)).map_err(mlua::Error::runtime)
+        })?;
+        let mm = m.clone();
+        vm.function("ped", "weapon", move |_, ()| Ok(crate::gamemode::weapon(&mm)))?;
+        let mm = m.clone();
+        vm.function("ped", "equip", move |_, key: String| {
+            crate::gamemode::equip(&mm, &key).map_err(mlua::Error::runtime)
+        })?;
+        // Build tools: the camera, world places on the screen, and glows.
+        let mm = m.clone();
+        vm.function("world", "camera", move |lua, ()| {
+            use mlua::IntoLuaMulti;
+            match crate::gamemode::camera(&mm) {
+                Some([x, y, z, heading, pitch]) => (x, y, z, heading, pitch).into_lua_multi(lua),
+                None => Value::Nil.into_lua_multi(lua),
+            }
+        })?;
+        let mm = m.clone();
+        vm.function("world", "project", move |_, flat: Vec<f32>| Ok(crate::gamemode::project(&mm, &flat)))?;
+        let owner = name.clone();
+        vm.function("world", "lights", move |_, list: Option<mlua::Table>| {
+            let mut out = Vec::new();
+            if let Some(list) = list {
+                for l in list.sequence_values::<mlua::Table>().take(crate::gamemode::MAX_LIGHTS) {
+                    let l = l?;
+                    let num = |k: &str, d: f32| -> mlua::Result<f32> { Ok(l.get::<Option<f32>>(k)?.unwrap_or(d)) };
+                    let byte = |k: &str| -> mlua::Result<u8> { Ok(num(k, 255.0)?.clamp(0.0, 255.0) as u8) };
+                    out.push(crate::gamemode::Light {
+                        at: [num("x", f32::NAN)?, num("y", f32::NAN)?, num("z", f32::NAN)?],
+                        rgb: [byte("r")?, byte("g")?, byte("b")?],
+                        range: num("range", 6.0)?,
+                        intensity: num("intensity", 4.0)?,
+                    });
+                }
+            }
+            crate::gamemode::set_lights(&owner, out);
+            Ok(())
         })?;
         vm.set("FORK", crate::gamemode::FORK)?;
         vm.set("FORK_BUILD", crate::update::RELEASE)?;

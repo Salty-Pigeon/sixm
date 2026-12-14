@@ -12,7 +12,7 @@
 //! stops (or the server changes). They are put on again if the ped changes
 //! (a respawn, a skin), and freezing waits while a teleport runs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -51,7 +51,24 @@ struct Holds {
     at: Option<Instant>,
     /// When noclip last moved the player.
     flown: Option<Instant>,
+    /// `world.lights`: each resource's glows, drawn every tick.
+    lights: BTreeMap<String, Vec<Light>>,
 }
+
+/// A glow in the world: place, colour, range and intensity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Light {
+    pub at: [f32; 3],
+    pub rgb: [u8; 3],
+    pub range: f32,
+    pub intensity: f32,
+}
+
+/// Most glows a resource may keep, and how far from the camera one is drawn.
+pub const MAX_LIGHTS: usize = 64;
+const LIGHT_DISTANCE: f32 = 250.0;
+/// Most places `world.project` takes in one call.
+pub const MAX_PROJECT: usize = 256;
 
 static HOLDS: Mutex<Holds> = Mutex::new(Holds {
     frozen: BTreeSet::new(),
@@ -60,6 +77,7 @@ static HOLDS: Mutex<Holds> = Mutex::new(Holds {
     ped: None,
     at: None,
     flown: None,
+    lights: BTreeMap::new(),
 });
 
 fn holds() -> std::sync::MutexGuard<'static, Holds> {
@@ -225,6 +243,7 @@ pub fn release(m: &Mod, owner: &str) {
         let f = h.frozen.remove(owner) && h.frozen.is_empty();
         let i = h.invincible.remove(owner) && h.invincible.is_empty();
         let l = h.noclip.remove(owner) && h.noclip.is_empty();
+        h.lights.remove(owner);
         (f, i, l)
     };
     if let Some(ped) = game::player_ped(m) {
@@ -238,10 +257,13 @@ pub fn release(m: &Mod, owner: &str) {
 /// again now and then (the game or SixM may have let go of them). `typing`:
 /// a text box has the keys, so noclip does not move.
 pub fn tick(m: &Mod, typing: bool) {
-    let (frozen, inv, noclip) = {
+    let (frozen, inv, noclip, glowing) = {
         let h = holds();
-        (!h.frozen.is_empty(), !h.invincible.is_empty(), !h.noclip.is_empty())
+        (!h.frozen.is_empty(), !h.invincible.is_empty(), !h.noclip.is_empty(), !h.lights.is_empty())
     };
+    if glowing {
+        draw_lights(m);
+    }
     if noclip {
         if let Some(ped) = game::player_ped(m) {
             fly(m, ped, typing);
@@ -263,6 +285,80 @@ pub fn tick(m: &Mod, typing: bool) {
     }
     if frozen { freeze(m, ped, true); }
     if inv { invincible(m, ped, true); }
+}
+
+fn finite(v: &[f32]) -> bool {
+    v.iter().all(|c| c.is_finite() && c.abs() < 100_000.0)
+}
+
+/// `world.lights(list)`: replaces `owner`'s glows (an empty list ends them).
+pub fn set_lights(owner: &str, mut list: Vec<Light>) {
+    list.retain(|l| finite(&l.at) && l.range.is_finite() && l.intensity.is_finite());
+    list.truncate(MAX_LIGHTS);
+    for l in &mut list {
+        l.range = l.range.clamp(0.5, 50.0);
+        l.intensity = l.intensity.clamp(0.0, 50.0);
+    }
+    let mut h = holds();
+    if list.is_empty() {
+        h.lights.remove(owner);
+    } else {
+        h.lights.insert(owner.to_owned(), list);
+    }
+}
+
+/// The glows near the camera, every tick (a light lasts one frame).
+fn draw_lights(m: &Mod) {
+    let Some(cam) = m.call(n::GET_FINAL_RENDERED_CAM_COORD, &Args::new()).map(|r| r.vector()) else { return };
+    let lights: Vec<Light> = holds().lights.values().flatten().copied().collect();
+    let far = LIGHT_DISTANCE * LIGHT_DISTANCE;
+    for l in lights {
+        let d = [l.at[0] - cam.x, l.at[1] - cam.y, l.at[2] - cam.z];
+        if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > far {
+            continue;
+        }
+        m.call(
+            n::DRAW_LIGHT_WITH_RANGE,
+            &Args::new()
+                .vector(Vector3::new(l.at[0], l.at[1], l.at[2]))
+                .int(l.rgb[0].into())
+                .int(l.rgb[1].into())
+                .int(l.rgb[2].into())
+                .float(l.range)
+                .float(l.intensity),
+        );
+    }
+}
+
+/// `world.camera()`: where the camera is and where it looks: x, y, z, then
+/// heading (degrees, 0 is north, turning to the west) and pitch (degrees).
+pub fn camera(m: &Mod) -> Option<[f32; 5]> {
+    let at = m.call(n::GET_FINAL_RENDERED_CAM_COORD, &Args::new()).map(|r| r.vector())?;
+    let rot = m.call(n::GET_FINAL_RENDERED_CAM_ROT, &Args::new().int(2)).map(|r| r.vector())?;
+    let v = [at.x, at.y, at.z, rot.z, rot.x];
+    finite(&v).then_some(v)
+}
+
+/// `world.project(list)`: world places (x, y, z, x, y, z, ...) as places on
+/// the screen, 0 to 1 from the top left (x, y, x, y, ...); -1, -1 for one
+/// behind the camera or off the screen.
+pub fn project(m: &Mod, flat: &[f32]) -> Vec<f32> {
+    let mut out = Vec::with_capacity(flat.len() / 3 * 2);
+    for p in flat.chunks_exact(3).take(MAX_PROJECT) {
+        let (mut x, mut y) = (f32::NAN, f32::NAN);
+        let seen = finite(p)
+            && m.call(
+                n::GET_SCREEN_COORD_FROM_WORLD_COORD,
+                &Args::new().vector(Vector3::new(p[0], p[1], p[2])).ptr(&mut x).ptr(&mut y),
+            )
+            .is_some_and(|r| r.bool());
+        if seen && x.is_finite() && y.is_finite() && (-0.5..=1.5).contains(&x) && (-0.5..=1.5).contains(&y) {
+            out.extend([x, y]);
+        } else {
+            out.extend([-1.0, -1.0]);
+        }
+    }
+    out
 }
 
 /// `ped.vehicle()`: the server's object id of the vehicle the player is in,
@@ -288,9 +384,95 @@ pub fn leave_vehicle(m: &Mod) -> Result<bool, String> {
     Ok(true)
 }
 
+/// The weapons the title is known to hand the local player (8 hex digits,
+/// as in the `weapons` resource's list): only these may be asked for.
+pub const WEAPONS: &[&str] = &[
+    "13a8dc79", "362c337e", "29e48687", "0208ac5f", "027df103",
+    "ed6e6008", "6b992eee", "d39bacd9", "517ab3f0", "25eae03c",
+    "c24e18bf", "82ace2d4", "eba4bbde", "9b1c613c", "ccca787d",
+];
+
+/// A weapon asked for and not yet in hand is asked for again only after this.
+const REGIVE: Duration = Duration::from_secs(3);
+
+/// The last weapon asked for, and when: a give arrives some frames later, so
+/// polling `ped.equip` must not stack copies.
+static GIVEN: Mutex<Option<(Guid, u64, Instant)>> = Mutex::new(None);
+
+/// `ped.weapon()`: the weapon in the player's hand, as 8 hex digits
+/// (unarmed is `5595784f`), nil without a ped.
+pub fn weapon(m: &Mod) -> Option<String> {
+    let ped = game::player_ped(m)?;
+    Some(format!("{:08x}", world::weapon(m, ped) & 0xffff_ffff))
+}
+
+/// `ped.equip(key)`: puts a weapon from [`WEAPONS`] in the player's hand,
+/// asking for it first if they don't have it. True once it is in hand; call
+/// again (a timer is fine) until then. False while dead, in a vehicle or
+/// teleporting. A weapon not on the list is an error.
+pub fn equip(m: &Mod, key: &str) -> Result<bool, String> {
+    let key = key.trim_start_matches("0x").to_ascii_lowercase();
+    if !WEAPONS.contains(&key.as_str()) {
+        return Err(format!("not a known weapon: {key}"));
+    }
+    let item = u64::from_str_radix(&key, 16).map_err(|e| e.to_string())?;
+    let ped = me(m)?;
+    if crate::tp::pending() || crate::story::active(m) || crate::combat::dead() || world::is_dead(m, ped)
+        || !world::health(m, ped).is_some_and(|hp| hp > 0)
+        || game::in_any_vehicle(m, ped) != Some(false)
+    {
+        return Ok(false);
+    }
+    if world::weapon(m, ped) & 0xffff_ffff == item {
+        return Ok(true);
+    }
+    let now = Instant::now();
+    let ask = {
+        let mut given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
+        let fresh = !matches!(*given, Some((p, i, at)) if p == ped && i == item && now.duration_since(at) < REGIVE);
+        if fresh {
+            *given = Some((ped, item, now));
+        }
+        fresh
+    };
+    Ok(world::equip(m, ped, item, ask) && world::weapon(m, ped) & 0xffff_ffff == item)
+}
+
+/// `ped.enter_vehicle(id)`: puts the player in the driver's seat (or `seat`,
+/// passengers from 0) of the server object `id` (from `spawn_car` on the
+/// server) at once. True once they sit in it; false while the car has not
+/// arrived here yet, or the player is falling, dead or teleporting: call again.
+pub fn enter_vehicle(m: &Mod, id: u32, seat: i32) -> Result<bool, String> {
+    let ped = me(m)?;
+    let Some(car) = crate::objects::seat_vehicle(id) else { return Ok(false) };
+    if world::vehicle_of(m, ped) == Some(car) {
+        return Ok(true);
+    }
+    if crate::tp::pending() {
+        return Ok(false);
+    }
+    if !(-1..=15).contains(&seat) {
+        return Err("a seat is -1 (driver) to 15".into());
+    }
+    if world::vehicle_of(m, ped).is_some() {
+        leave_vehicle(m)?;
+        return Ok(false);
+    }
+    world::put_in(m, ped, car, seat);
+    Ok(world::vehicle_of(m, ped) == Some(car))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_weapons_are_eight_hex_digits() {
+        for key in WEAPONS {
+            assert_eq!(key.len(), 8);
+            assert!(u64::from_str_radix(key, 16).is_ok());
+        }
+    }
 
     #[test]
     fn holds_are_per_resource() {
@@ -301,12 +483,30 @@ mod tests {
             ped: None,
             at: None,
             flown: None,
+            lights: BTreeMap::new(),
         };
         h.frozen.insert("a".into());
         h.frozen.insert("b".into());
         assert!(h.frozen.remove("a") && !h.frozen.is_empty(), "b still holds");
         assert!(!h.frozen.remove("a"), "a has nothing left to release");
         assert!(h.frozen.remove("b") && h.frozen.is_empty());
+    }
+
+    #[test]
+    fn lights_are_per_resource_bounded_and_end_with_it() {
+        let glow = |x: f32| Light { at: [x, 0.0, 0.0], rgb: [255, 0, 0], range: 500.0, intensity: -1.0 };
+        set_lights("test-a", vec![glow(1.0), glow(f32::NAN)]);
+        set_lights("test-b", (0..100).map(|i| glow(i as f32)).collect());
+        {
+            let h = holds();
+            let a = &h.lights["test-a"];
+            assert_eq!(a.len(), 1, "a place that is not a number is dropped");
+            assert_eq!((a[0].range, a[0].intensity), (50.0, 0.0));
+            assert_eq!(h.lights["test-b"].len(), MAX_LIGHTS);
+        }
+        set_lights("test-a", Vec::new());
+        holds().lights.remove("test-b");
+        assert!(!holds().lights.contains_key("test-a"));
     }
 
     fn near(a: [f32; 3], b: [f32; 3]) -> bool {

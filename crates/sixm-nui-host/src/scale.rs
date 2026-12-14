@@ -28,7 +28,7 @@ fn overlay_fits((w, h): (i32, i32), scale: f64) -> bool {
 }
 
 /// GameRoo fork: the player's interface size (`ui size` in the F8 console,
-/// kept in `ui-scale.txt`) applies to these pages too. `percent` is from
+/// kept in `ui-scale.txt`) applies to SixM's pages and resources' pages too. `percent` is from
 /// that file; anything unreadable or out of 50..=250 counts as 100.
 fn with_player_size(zoom: f64, percent: Option<u32>) -> f64 {
     let p = percent.filter(|p| (50..=250).contains(p)).unwrap_or(100);
@@ -59,6 +59,9 @@ const REREAD: std::time::Duration = std::time::Duration::from_secs(2);
 pub struct MenuScale {
     controller: ICoreWebView2Controller3,
     overlay: bool,
+    /// SixM's own pages take the 1080p-relative zoom; a resource's page
+    /// keeps WebView2's monitor scale, and both take the player's size.
+    menu: bool,
     last: Option<f64>,
     size: Option<u32>,
     read: Option<std::time::Instant>,
@@ -68,11 +71,23 @@ pub struct MenuScale {
 #[cfg(windows)]
 impl MenuScale {
     pub fn new(controller: &ICoreWebView2Controller, overlay: bool) -> Option<Self> {
+        Self::with_kind(controller, overlay, true)
+    }
+
+    /// A resource's own page: only the player's size applies. Used by the
+    /// helper process (host.rs), not the in-game composition.
+    #[allow(dead_code)]
+    pub fn resource(controller: &ICoreWebView2Controller) -> Option<Self> {
+        Self::with_kind(controller, true, false)
+    }
+
+    fn with_kind(controller: &ICoreWebView2Controller, overlay: bool, menu: bool) -> Option<Self> {
         use windows::core::Interface;
         // Older runtimes without RasterizationScale retain their usual zoom.
         Some(Self {
             controller: controller.cast().ok()?,
             overlay,
+            menu,
             last: None,
             size: None,
             read: None,
@@ -91,7 +106,13 @@ impl MenuScale {
         // SAFETY: both calls run on the controller's owning STA.
         unsafe {
             if self.controller.RasterizationScale(&mut raster).is_ok()
-                && let Some(zoom) = menu_zoom(client, raster, self.overlay)
+                && let Some(zoom) = if self.menu {
+                    menu_zoom(client, raster, self.overlay)
+                } else if raster.is_finite() && raster > 0.0 {
+                    Some(1.0)
+                } else {
+                    None
+                }
             {
                 let zoom = with_player_size(zoom, self.size);
                 if self.last != Some(zoom) && self.controller.SetZoomFactor(zoom).is_ok() {
@@ -103,15 +124,17 @@ impl MenuScale {
     }
 
     /// Writes what was chosen once, for working out a wrong size
-    /// (`nui-scale.txt` beside `ui-scale.txt`).
+    /// (`nui-scale.txt` for SixM's pages, `nui-scale-resource.txt` for a
+    /// resource's, beside `ui-scale.txt`).
     fn note(&mut self, client: (i32, i32), raster: f64, zoom: f64) {
         if self.noted {
             return;
         }
         self.noted = true;
         if let Some(dir) = data_dir() {
+            let file = if self.menu { "nui-scale.txt" } else { "nui-scale-resource.txt" };
             let _ = std::fs::write(
-                dir.join("nui-scale.txt"),
+                dir.join(file),
                 format!(
                     "client {}x{}, windows scale {raster}, zoom {zoom}, ui size {:?}, so 1 css px = {} screen px\n",
                     client.0,

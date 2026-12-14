@@ -208,6 +208,28 @@ fn player_menu_policy_is_scoped_and_rate_limited() {
     vm.load("check", "assert(replies == 1)").unwrap();
 }
 #[test]
+fn another_resource_can_keep_characters_for_admins() {
+    let vm = Vm::new("menu-characters", Limits::SERVER, |_| {}).unwrap();
+    vm.load("fixtures", r#"
+        function player(id) return {id=id} end
+        function is_admin(id) return id == 1 end
+        answers = {}
+        net.emit = function(target, name, ticket, pages) answers[target] = pages end
+    "#).unwrap();
+    vm.load("policy", include_str!("../../../apps/sixm-server/resources/peds/server.luau")).unwrap();
+    assert!(vm.fire_net("peds:open", Some(2), &[json!("1")]).is_empty());
+    vm.load("stock", "assert(answers[2].no_characters == nil and answers[2].characters == nil)").unwrap();
+    assert!(vm.fire("peds:visibility", &[json!("characters"), json!("admin")]).is_empty());
+    assert!(vm.fire("peds:visibility", &[json!("unknown"), json!("all")]).is_empty());
+    for id in [1, 3] {
+        assert!(vm.fire_net("peds:open", Some(id), &[json!("1")]).is_empty());
+    }
+    vm.load("check", "assert(answers[1].no_characters == nil and answers[3].no_characters == true and answers[3].unknown == nil)").unwrap();
+
+    let h = menu_harness(true, json!({"no_characters":true,"settings":true}));
+    assert_eq!(labels(&h), ["Vehicles", "SixM settings"]);
+}
+#[test]
 fn menu_ignores_expired_receipt_before_timer_dispatch() {
     let h = Harness::new(true);
     let clock = Rc::new(Cell::new(0.0_f64));

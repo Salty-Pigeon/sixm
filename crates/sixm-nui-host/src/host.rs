@@ -23,7 +23,10 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, RECT},
     System::LibraryLoader::GetModuleHandleW,
     UI::{
-        HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
+        HiDpi::{
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DPI_HOSTING_BEHAVIOR_MIXED,
+            SetThreadDpiAwarenessContext, SetThreadDpiHostingBehavior,
+        },
         Input::KeyboardAndMouse::{
             EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_F8, VK_SHIFT,
         },
@@ -356,7 +359,8 @@ fn make_page(
         scale: if menu_page(&name) {
             MenuScale::new(&view.controller(), name != DIRECTORY_PANE)
         } else {
-            None
+            // GameRoo fork: resource pages follow the player's `ui size` too.
+            MenuScale::resource(&view.controller())
         },
         view,
         container,
@@ -458,6 +462,12 @@ pub fn run() -> Result<(), String> {
     }
     unsafe {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        // GameRoo fork: the panes are children of the game's window, and by
+        // default a child takes its parent's DPI mode. A game Windows scales
+        // for it (DPI-unaware) then had its panes drawn at 96 DPI and
+        // stretched by the display scale (300%: three times, the page cut
+        // off at the right). Mixed hosting keeps the panes per-monitor aware.
+        SetThreadDpiHostingBehavior(DPI_HOSTING_BEHAVIOR_MIXED);
     }
     let class = register_class()?;
     let (tx, rx) = mpsc::sync_channel::<Value>(8);

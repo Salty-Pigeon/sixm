@@ -100,6 +100,12 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}`. 
 | `ped.noclip` | `on` | GameRoo fork. Void. Fly through walls with the camera: W A S D, Space or E up, Ctrl or Q down, Shift faster; unhurt meanwhile. Held per resource; released when it stops. | `ped.noclip(true)` |
 | `ped.vehicle` | none | GameRoo fork. Server object id of the vehicle the player is in, false for one that is not a server object, nil on foot. | `ped.vehicle()` |
 | `ped.leave_vehicle` | none | GameRoo fork. Boolean: was in a vehicle and is now beside it. Error during a teleport. | `ped.leave_vehicle()` |
+| `ped.enter_vehicle` | `id, seat?` | GameRoo fork. Boolean: sits in server object `id` (from `spawn_car`), driver by default, passengers from 0. False until the car is here and the player can be seated: call again. | `ped.enter_vehicle(car)` |
+| `ped.weapon` | none | GameRoo fork. The weapon in hand as 8 hex digits (unarmed `5595784f`), nil without a ped. | `ped.weapon()` |
+| `ped.equip` | `key` | GameRoo fork. Boolean: puts a weapon from the `weapons` resource's verified list in hand, giving it first if needed. False until it is in hand, and while dead, in a vehicle or teleporting: call again. Unknown key: error. | `ped.equip("362c337e")` |
+| `world.camera` | none | GameRoo fork. `x, y, z, heading, pitch` of the rendered camera (degrees; heading 0 is north and turns west), nil without one. | `local x, y, z, h = world.camera()` |
+| `world.project` | `flat` | GameRoo fork. World places `{x, y, z, x, y, z, ...}` (at most 256) as screen places `{x, y, ...}`, 0 to 1 from the top left; `-1, -1` for one behind the camera or off screen. | `world.project({0, 0, 30})` |
+| `world.lights` | `list?` | GameRoo fork. Void. Replaces this resource's glows: `{x, y, z, r?, g?, b?, range?, intensity?}` each, at most 64, drawn every frame within 250 m of the camera. Nil or empty ends them; they end when the resource stops. | `world.lights({{x=0, y=0, z=30, r=255, g=200, b=0}})` |
 | `car_tool` | `action` | Only in car-tools. `fix` or `flip` for the car you drive; the result is shown as a notice. | `car_tool("fix")` |
 | `IsTitleOverlayOpen` | none | Boolean: title map/overlay state. | `IsTitleOverlayOpen()` |
 | `ui.page` | `page?` | Client boolean. [F3 page](menu-pages.md) for this VM; nil removes. Reserved for the menu directory in peds. | `ui.page(nil)` |
@@ -179,7 +185,8 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `chat:message` | `src, text` | Server. Cleans UTF-8, caps at 200 characters, five-line burst then one per 1.5 s. | `net.on("chat:message", fn)` |
 | `peds:open` | `src, ticket` | Server. Positive connected source; one decimal ticket string (1-9 digits); one response per 0.5 seconds per player. |
 | `menu_select` | `id` | Client local, only to the page owner. Visibility never authorises gameplay. | `on("menu_select", print)` |
-| `peds:pages` | `ticket, flags` | Client. One matching receipt within 3.5 seconds per open. Boolean true exposes a known local shortcut. Ignore late or duplicate replies. Never use this as shared authority. |
+| `peds:pages` | `ticket, flags` | Client. One matching receipt within 3.5 seconds per open. Boolean true exposes a known local shortcut; `no_characters` takes Characters out. Ignore late or duplicate replies. Never use this as shared authority. |
+| `peds:visibility` | `key, role` | Server, local `emit`. Sets who sees a stock F3 row (`characters`, `looks`, `players`, `cars`, `settings`, `controls`, `scale`) to `all`, `admin` or `hidden`. The peds resource emits `peds:started` when it loads, so say it again then. |
 | `save:hello` | `src` | Server. Requests free-roam restore, zone 0 only. | `net.on("save:hello", fn)` |
 | `save:restore` | `saved` | Client. `{x,y,z,ped}` (ped optional) or false. | `net.on("save:restore", fn)` |
 | `save:ped` | `src, ped` | Server. Marks ready; up to 16 hex digits or clears saved model. | `net.on("save:ped", fn)` |

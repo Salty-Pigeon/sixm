@@ -216,6 +216,8 @@ local large = false
 -- The page directory is a snapshot. Selection sends only a stable row id
 -- back to the VM that published it, never a command from a label.
 local epoch, admin = -1, false
+-- Characters shows unless the server's answer says no_characters.
+local hideCharacters = false
 local function pageItems(p)
     local entries = {}
     for _, row in ipairs(p.rows) do
@@ -270,8 +272,10 @@ function rebuild()
     local chosen = root.items[root.at]
     local items = {
         {key="vehicles", label="Vehicles", opens=true, go=vehicleMenu},
-        {key="characters", label="Characters", opens=true, go=characterMenu},
     }
+    if not hideCharacters then
+        table.insert(items, {key="characters", label="Characters", opens=true, go=characterMenu})
+    end
     local stillHere = false
     for _, p in ipairs(pages) do
         local entries = pageItems(p)
@@ -305,6 +309,7 @@ net.on("peds:pages", function(ticket, allow)
     if not open or not waiting or waiting ~= ticket or type(allow) ~= "table" then return end
     waiting = nil
     if now() >= deadline then return end
+    hideCharacters = allow.no_characters == true
     for _, key in {"looks", "players", "cars", "settings", "controls", "scale"} do
         allowed[key] = allow[key] == true
     end
