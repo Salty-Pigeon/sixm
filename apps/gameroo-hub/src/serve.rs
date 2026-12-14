@@ -336,6 +336,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
     let max_file = (hub.config.max_file_mib as usize) << 20;
     Router::new()
         .route("/", get(front))
+        .route("/account.js", get(page::account_script))
         .route("/download", get(download))
         .route("/v1/health", get(|| async { reply(StatusCode::OK, json!({ "ok": true })) }))
         .route("/v1/channel/{name}/{file}", get(channel_file))
@@ -425,10 +426,9 @@ async fn front(State(hub): Shared, ConnectInfo(peer): Peer, headers: HeaderMap) 
         return r;
     }
     let stable = hub.stable();
-    let html = page::front(&hub.config.name, stable.as_ref().map(|(m, _)| m), &hub.listings());
-    let mut r = axum::response::Html(html).into_response();
-    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    r
+    let accounts = hub.config.accounts.then_some(hub.config.registration_open);
+    let html = page::front(&hub.config.name, stable.as_ref().map(|(m, _)| m), &hub.listings(), accounts);
+    page::secured(axum::response::Html(html).into_response())
 }
 
 /// A stored file as a response, or 404.

@@ -167,9 +167,15 @@ fn publishes_and_serves_a_verifiable_channel() {
     assert!(hub.data.join("channels/stable/history/1.sig").is_file());
 
     // The front page, escaped; no download yet.
-    let (status, _, page) = get(&format!("{}/", hub.url), None);
+    let (status, headers, page) = get(&format!("{}/", hub.url), None);
     let page = String::from_utf8(page).unwrap();
     assert_eq!(status, 200);
+    assert!(headers.get("content-security-policy").unwrap().to_str().unwrap().contains("script-src 'self'"), "no inline script");
+    assert!(page.contains("<script src=\"/account.js\">") && page.contains("id=\"signin\""), "accounts are on");
+    let (status, headers, js) = get(&format!("{}/account.js", hub.url), None);
+    assert_eq!(status, 200);
+    assert!(headers.get("content-type").unwrap().to_str().unwrap().starts_with("text/javascript"));
+    assert!(String::from_utf8(js).unwrap().contains("/v1/auth/login"));
     assert!(page.contains("Roo &lt;EU&gt; &amp; Co") && page.contains("GameRoo &lt;Test&gt;") && page.contains("Offline"));
     assert!(!page.contains("<EU>"));
     assert_eq!(get(&format!("{}/download", hub.url), None).0, 404);

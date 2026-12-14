@@ -511,6 +511,8 @@ struct AccountForm {
     current: String,
     new_password: String,
     new_confirm: String,
+    /// The Change password fields are shown (they hide behind a button).
+    password_open: bool,
     /// The hub's last refusal: the field it was about, and what it said.
     error: Option<(Option<String>, String)>,
     /// What just worked.
@@ -823,10 +825,14 @@ impl App {
                             self.form.new_name = name.clone().unwrap_or_default();
                         }
                         Op::Rename => self.form.new_name = name.clone().unwrap_or_default(),
-                        Op::Password => self.form.clear_secrets(),
+                        Op::Password => {
+                            self.form.clear_secrets();
+                            self.form.password_open = false;
+                        }
                         Op::SignOut => {
                             self.form.clear_secrets();
                             self.form.create = false;
+                            self.form.password_open = false;
                         }
                         Op::Check => {}
                     }
@@ -2544,6 +2550,7 @@ impl App {
             AccountDo::Close => {
                 self.account_open = false;
                 f.clear_secrets();
+                f.password_open = false;
                 f.error = None;
                 f.done = None;
             }
@@ -2694,6 +2701,13 @@ fn signed_in_form(ui: &mut egui::Ui, f: &mut AccountForm, me: &account::Me, key:
         ui.vertical(|ui| {
             ui.label(display_name(&me.display_name, 28.0).color(TEXT));
             ui.label(RichText::new(&me.email).color(MUTED).small());
+            let pcs = match me.linked_keys.len() {
+                0 => "no linked PCs".to_owned(),
+                1 => "1 linked PC".to_owned(),
+                n => format!("{n} linked PCs"),
+            };
+            let joined = if me.created > 0 { format!("Joined {} · ", store::ago(store::now_ms(), me.created * 1000)) } else { String::new() };
+            ui.label(RichText::new(format!("{joined}{pcs}")).color(FAINT).small());
         });
     });
     if let Some(done) = &f.done {
@@ -2730,7 +2744,8 @@ fn signed_in_form(ui: &mut egui::Ui, f: &mut AccountForm, me: &account::Me, key:
     let name_problem = Some(f.new_name.as_str()).filter(|n| !n.trim().is_empty()).and_then(|n| gameroo_channel::account::check_display_name(n).err());
     ui.horizontal(|ui| {
         let r = ui.add(TextEdit::singleline(&mut f.new_name).desired_width(ui.available_width() - 90.0).margin(vec2(12.0, 10.0)));
-        if std::mem::take(&mut focus) {
+        // Opening Change password focuses its first field instead.
+        if !f.password_open && std::mem::take(&mut focus) {
             r.request_focus();
         }
         let changed = f.new_name.trim() != me.display_name && !f.new_name.trim().is_empty() && name_problem.is_none();
@@ -2741,23 +2756,51 @@ fn signed_in_form(ui: &mut egui::Ui, f: &mut AccountForm, me: &account::Me, key:
     });
     problem(ui, name_problem.as_deref().or(f.error_for(&["display_name"])));
     ui.add_space(S3);
-    ui.label(caps("Password"));
-    let new_problem = account::new_password_problem(&f.new_password, &me.email, &me.display_name);
-    let (_, e) = form_field(ui, "Current password", &mut f.current, "", !f.show, Some(&mut f.show), &mut false);
-    entered |= e;
-    problem(ui, f.error_for(&["current"]));
-    let (_, e) = form_field(ui, "New password", &mut f.new_password, "At least 10 characters", !f.show, None, &mut false);
-    entered |= e;
-    problem(ui, new_problem.as_deref().or(f.error_for(&["new"])));
-    let (_, e) = form_field(ui, "Confirm new password", &mut f.new_confirm, "", !f.show, None, &mut false);
-    entered |= e;
-    let mismatch = !f.new_confirm.is_empty() && f.new_confirm != f.new_password;
-    problem(ui, mismatch.then_some("The passwords don't match."));
-    let ready = !f.current.is_empty() && !f.new_password.is_empty() && new_problem.is_none() && f.new_confirm == f.new_password;
-    general_error(ui, &f.error, &["display_name", "current", "new"]);
-    let go = ui.add_enabled(ready && !busy, ghost("Change password")).on_hover_text("Signs out your other devices");
-    if (go.clicked() || entered) && ready && !busy {
-        todo = Some(AccountDo::Password);
+    if f.password_open {
+        card(ui, |ui| {
+            ui.label(caps("Change password"));
+            ui.add_space(2.0);
+            let new_problem = account::new_password_problem(&f.new_password, &me.email, &me.display_name);
+            let mut first = std::mem::take(&mut focus);
+            let (_, e) = form_field(ui, "Current password", &mut f.current, "", !f.show, Some(&mut f.show), &mut first);
+            entered |= e;
+            problem(ui, f.error_for(&["current"]));
+            let (_, e) = form_field(ui, "New password", &mut f.new_password, "At least 10 characters", !f.show, None, &mut false);
+            entered |= e;
+            problem(ui, new_problem.as_deref().or(f.error_for(&["new"])));
+            let (_, e) = form_field(ui, "Confirm new password", &mut f.new_confirm, "", !f.show, None, &mut false);
+            entered |= e;
+            let mismatch = !f.new_confirm.is_empty() && f.new_confirm != f.new_password;
+            problem(ui, mismatch.then_some("The passwords don't match."));
+            let ready = !f.current.is_empty() && !f.new_password.is_empty() && new_problem.is_none() && f.new_confirm == f.new_password;
+            general_error(ui, &f.error, &["display_name", "current", "new"]);
+            ui.label(RichText::new("Your other devices are signed out.").color(FAINT).small());
+            ui.add_space(S1 / 2.0);
+            ui.horizontal(|ui| {
+                let go = ui.add_enabled(ready && !busy, primary("Save password", 15.0)).on_hover_text("Enter");
+                if (go.clicked() || entered) && ready && !busy {
+                    todo = Some(AccountDo::Password);
+                }
+                if ui.add_enabled(!busy, quiet("Cancel")).clicked() {
+                    f.password_open = false;
+                    f.clear_secrets();
+                    f.error = None;
+                }
+            });
+        });
+    } else {
+        general_error(ui, &f.error, &["display_name", "current", "new"]);
+        ui.horizontal(|ui| {
+            ui.label(caps("Password"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add_enabled(!busy, ghost("Change password…")).clicked() {
+                    f.password_open = true;
+                    f.focus = true;
+                    f.done = None;
+                    f.error = None;
+                }
+            });
+        });
     }
     rule(ui);
     ui.add_space(S1);
