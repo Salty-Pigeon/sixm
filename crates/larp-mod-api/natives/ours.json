@@ -764,7 +764,7 @@
      "name": "p8"
     }
    ],
-   "comment": "title+0x4C129C0 (guess by order in the OBJECT file: before CREATE_OBJECT_NO_OFFSET, after nothing named)."
+   "comment": "title+0x4C129C0 (guess by order in the OBJECT file: before CREATE_OBJECT_NO_OFFSET, after nothing named). NOT VERIFIED: sixm's props call it as (model, pos, false, true, false, false, 0, 0, 0x80000004), the last int taken to be the id box type as the last slot of CREATE_PED and CREATE_VEHICLE is, and find the object with GET_CLOSEST_OBJECT_OF_TYPE by place and model; `mod sixm prop <hex>` reports what happens."
   },
   {
    "name": "CREATE_OBJECT_NO_OFFSET",
@@ -804,7 +804,7 @@
      "name": "p7"
     }
    ],
-   "comment": "title+0x4C12A70 (guess by order)."
+   "comment": "title+0x4C12A70 (guess by order). NOT VERIFIED: sixm's props try it as (model, pos, false, true, false, 0, 0, 0x80000004) when CREATE_OBJECT made nothing."
   }
  ],
  "ENTITY": [

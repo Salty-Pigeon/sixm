@@ -18,6 +18,16 @@ if (!$HostDll) {
 $HostDll = (Resolve-Path -LiteralPath $HostDll).Path
 if ((Get-FileHash -LiteralPath $HostDll -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Host SHA256 mismatch; refusing to embed it.' }
 $prior = $env:SIXM_HOST_DLL
+# The GameRoo hub's address is built in, never kept in the source: GAMEROO_HUB,
+# else the release PC's %USERPROFILE%\.gameroo-release\hub.txt (only that file
+# is read there). Without either the launcher has no hub (GitHub updates).
+$priorHub = $env:GAMEROO_HUB
+$hubFile = Join-Path $env:USERPROFILE '.gameroo-release\hub.txt'
+if (!$env:GAMEROO_HUB -and (Test-Path -LiteralPath $hubFile -PathType Leaf)) {
+    $env:GAMEROO_HUB = ([string](Get-Content -LiteralPath $hubFile -TotalCount 1)).Trim()
+}
+if ($env:GAMEROO_HUB) { Write-Host 'Building with the GameRoo hub built in.' }
+else { Write-Warning 'No GAMEROO_HUB and no hub.txt: this launcher has no hub (GitHub updates and a server box).' }
 Push-Location $root
 try {
     $env:SIXM_HOST_DLL = $HostDll
@@ -34,5 +44,6 @@ try {
     if ($verify.ExitCode) { throw 'Built launcher did not verify its embedded host.' }
 } finally {
     if ($null -ne $prior) { $env:SIXM_HOST_DLL = $prior } else { Remove-Item Env:SIXM_HOST_DLL -ErrorAction SilentlyContinue }
+    if ($null -ne $priorHub) { $env:GAMEROO_HUB = $priorHub } else { Remove-Item Env:GAMEROO_HUB -ErrorAction SilentlyContinue }
     Pop-Location
 }

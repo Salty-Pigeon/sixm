@@ -12,7 +12,7 @@ use std::process::Command;
 use serde_json::Value;
 
 use super::{
-    MODS_FOLDER, Opts, Profile, atomic, env_path, game_running, is_exe, json, open_mods_folder,
+    MODS_FOLDER, Opts, Profile, atomic, env_path, game_running, hub, is_exe, json, open_mods_folder,
     path, portable_host, queue_join, running, update,
 };
 
@@ -120,7 +120,7 @@ pub(crate) fn launch(
     p: &Profile,
     o: &Opts,
     local: &Path,
-    join: Option<&str>,
+    join: Option<(&str, Option<&str>)>,
 ) -> Result<(), String> {
     let mods = path(p.mods.clone()).unwrap_or_else(|| local.join("larp").join(MODS_FOLDER));
     let config = config_file().ok_or("Windows APPDATA is unavailable.")?;
@@ -149,7 +149,7 @@ pub(crate) fn launch(
         return Err("Close the game before installing or launching SixM. No files were changed.".into());
     }
     portable_host::verify()?;
-    update(&mods, game_running)?;
+    update(&mods, game_running, hub::client_offer(p, local).as_ref())?;
     portable_host::install_at(&mods.join("sixm_host.dll"), game_running)?;
     let open = running(&[LAUNCHER])?;
     if !pointed {
@@ -178,8 +178,8 @@ pub(crate) fn launch(
     if o.install_only {
         return Ok(());
     }
-    if let Some(server) = join {
-        queue_join(&local.join("larp/mods-data/sixm"), server)?;
+    if let Some((server, pin)) = join {
+        queue_join(&local.join("larp/mods-data/sixm"), server, pin)?;
     }
     if open {
         say!("VODKA's launcher is already open: press Play there.");

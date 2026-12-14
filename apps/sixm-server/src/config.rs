@@ -414,7 +414,8 @@ mod tests {
                 let path = entry.unwrap().path();
                 let name = path.file_name().unwrap().to_string_lossy().into_owned();
                 if path.is_dir() {
-                    if name != "tests" {
+                    // A resource's `data/` is what it saved (`data.*`).
+                    if name != "tests" && !(name == "data" && dir.parent() == Some(root)) {
                         files(&path, root, found);
                     }
                 } else if name != "store.json" && (name != "README.md" || dir == root) {

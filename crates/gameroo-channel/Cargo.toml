@@ -1,0 +1,21 @@
+﻿[package]
+name = "gameroo-channel"
+description = "The GameRoo channel manifest (what the hub serves and the launcher installs), its checks, and resource zips."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+larp-net = { path = "../larp-net" }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+thiserror.workspace = true
+# Resource zips: stored or deflated entries only.
+zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
+# Its pure-Rust backend, for zip's deflate.
+flate2 = "1"
+
+[lints]
+workspace = true

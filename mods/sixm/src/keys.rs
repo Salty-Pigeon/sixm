@@ -476,13 +476,15 @@ pub fn talk_held(m: &Mod, was: bool) -> bool {
     key || b.pad != 0
         && crate::pad_source::sample(m).is_some_and(|p| pad_matches(p.buttons, b.pad) || was && p.buttons & b.pad == b.pad)
 }
+/// Whether mouse button `k` (a virtual key below 8) is down, from Windows:
+/// larp reports no mouse buttons.
 #[cfg(windows)]
-fn mouse_down(k: u32) -> bool {
+pub(crate) fn mouse_down(k: u32) -> bool {
     // SAFETY: a plain query.
     unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(k as i32) < 0 }
 }
 #[cfg(not(windows))]
-fn mouse_down(_: u32) -> bool {
+pub(crate) fn mouse_down(_: u32) -> bool {
     false
 }
 /// What to hold to talk, as shown to the player; none if nothing is bound.

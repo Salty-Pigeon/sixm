@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/sixm-server", "apps/sixm-launcher", "mods/sixm", "mods/sixm-host", "mods/larp-freemode"]
+members = ["crates/*", "apps/sixm-server", "apps/sixm-launcher", "apps/gameroo-hub", "mods/sixm", "mods/sixm-host", "mods/larp-freemode"]
 # The server list website (Node, deployed to Vercel), not a crate.
 exclude = ["apps/sixm-list"]
 

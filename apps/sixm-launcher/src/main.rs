@@ -7,9 +7,15 @@ use larp_net::update::{FROM, Manifest, fetch, sha256_hex};
 macro_rules! say {
     ($($arg:tt)*) => { $crate::emit(format!($($arg)*)) };
 }
+mod forge;
 mod gui;
+mod hub;
 mod portable_host;
 mod vodka;
+
+/// The launcher's own release: a plain counter, raised for every launcher
+/// that goes out on the hub. A channel offering a higher one replaces it.
+pub const LAUNCHER_RELEASE: u32 = 1;
 
 /// Where `say!` also goes: the window's log, while a task runs from it.
 static SINK: std::sync::Mutex<Option<std::sync::mpsc::Sender<String>>> = std::sync::Mutex::new(None);
@@ -59,6 +65,24 @@ struct Profile {
     join_server: Option<bool>,
     /// The player allowed pointing VODKA's extra mods folder at ours.
     vodka_mods: Option<bool>,
+    /// Servers joined from the window, newest first.
+    recent_servers: Option<Vec<String>>,
+    /// The window's size when it was last closed (points).
+    window: Option<[f32; 2]>,
+    /// The window's tab when it was last closed: "play", "forge" or "settings".
+    tab: Option<String>,
+    /// The `sixm-server.exe` Forge runs on, over the one found.
+    forge_server: Option<PathBuf>,
+    /// The `forge` resource's folder, over the one found.
+    forge_resource: Option<PathBuf>,
+    /// Developer: a hub other than the one built in.
+    hub: Option<String>,
+    /// Developer: the hub's channel (`stable` when unset).
+    channel: Option<String>,
+    /// Developer: the server box, to join any address (with a hub).
+    direct_connect: Option<bool>,
+    /// The key of the official server last played.
+    last_hub_server: Option<String>,
 }
 fn path(p: Option<PathBuf>) -> Option<PathBuf> {
     p.filter(|p| p.is_absolute())
@@ -350,20 +374,35 @@ fn prepare_port_profile(selected: &Plan) -> Result<(), String> {
 fn valid_server(s: &str) -> bool {
     !s.is_empty() && s.len() <= 255 && s.chars().all(|c| c.is_ascii_graphic())
 }
+/// A certificate fingerprint: 64 hex digits.
+fn valid_pin(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
 /// Has the mod join `server` once the world is up: it rejoins the server in
-/// `last-server.txt` at start (joined online, see `net::rejoin`). A note for
-/// the same server is kept, since it may carry the server's pinned key.
-fn queue_join(data: &Path, server: &str) -> Result<(), String> {
+/// `last-server.txt` at start (joined online, see `net::rejoin`). With a
+/// `pin` (an official server's fingerprint) the note is `server pin` and the
+/// game checks the certificate; without, a note for the same server is kept,
+/// since it may carry the server's pinned key.
+fn queue_join(data: &Path, server: &str, pin: Option<&str>) -> Result<(), String> {
     if !valid_server(server) {
         return Err(format!("Not a server address: {server:?}"));
     }
+    if let Some(pin) = pin.filter(|p| !valid_pin(p)) {
+        return Err(format!("Not a certificate fingerprint: {pin:?}"));
+    }
     fs::create_dir_all(data).map_err(|e| format!("{}: {e}", data.display()))?;
     let last = data.join("last-server.txt");
-    let same = fs::read_to_string(&last)
-        .ok()
-        .is_some_and(|note| note.split_whitespace().next() == Some(server));
-    if !same {
-        atomic(&last, server.as_bytes()).map_err(|e| format!("Could not set the server to join: {e}"))?;
+    let note = match pin {
+        Some(pin) => format!("{server} {}", pin.to_ascii_lowercase()),
+        None => server.to_owned(),
+    };
+    let old = fs::read_to_string(&last).ok();
+    let keep = match pin {
+        Some(_) => old.as_deref().map(str::trim) == Some(note.as_str()),
+        None => old.is_some_and(|n| n.split_whitespace().next() == Some(server)),
+    };
+    if !keep {
+        atomic(&last, note.as_bytes()).map_err(|e| format!("Could not set the server to join: {e}"))?;
     }
     atomic(&data.join("last-server-mode.txt"), b"free")
         .map_err(|e| format!("Could not set the server to join: {e}"))?;
@@ -395,7 +434,13 @@ fn save_profile(p: &Profile, file: &Path) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())
 }
-fn update(mods: &Path, game_is_running: impl Fn() -> Result<bool, String>) -> Result<(), String> {
+/// Installs or updates `sixm.dll` in `mods`: from the hub's channel when it
+/// names one (`hub`), else from the latest GitHub release.
+fn update(
+    mods: &Path,
+    game_is_running: impl Fn() -> Result<bool, String>,
+    hub: Option<&hub::ClientOffer>,
+) -> Result<(), String> {
     #[cfg(windows)]
     use std::os::windows::fs::OpenOptionsExt;
     fs::create_dir_all(mods).map_err(|e| format!("{}: {e}", mods.display()))?;
@@ -418,17 +463,49 @@ fn update(mods: &Path, game_is_running: impl Fn() -> Result<bool, String>) -> Re
         .ok()
         .filter(|m| old_hash.as_ref() == Some(&m.sha256));
     let have = known.as_ref().map_or(0, |m| m.build);
-    say!("Checking the signed SixM release...");
-    let offer = match fetch(FROM, RELEASE_KEY, have) {
-        Ok(r) => r,
-        Err(e) if have > 0 => {
-            say!("Update unavailable ({e}); keeping verified SixM build {have}.");
-            return Ok(());
+    let offer = match hub {
+        // The signed channel says which build: install it unless it is the
+        // one there (a lower release too, if the channel went back).
+        Some(o) if old_hash.as_deref() == Some(o.client.file.sha256.as_str()) => {
+            if have == o.client.release {
+                say!("SixM build {have} is up to date (GameRoo hub).");
+                return Ok(());
+            }
+            old.clone().map(|dll| (o.client.release, dll))
         }
-        Err(e) => {
-            return Err(format!(
-                "Could not verify the SixM download: {e}. No DLL was changed."
-            ));
+        Some(o) => {
+            say!("Downloading SixM build {} from the GameRoo hub...", o.client.release);
+            let mut told = 0;
+            let got = hub::fetch::download(&o.hub, &o.client.file, &mut |done, total| {
+                let pct = (done * 100).checked_div(total).unwrap_or(100);
+                if pct >= told + 25 {
+                    told = pct - pct % 25;
+                    say!("sixm.dll: {told}%");
+                }
+            });
+            match got {
+                Ok(dll) => Some((o.client.release, dll)),
+                Err(e) if have > 0 => {
+                    say!("Update unavailable ({e}); keeping verified SixM build {have}.");
+                    return Ok(());
+                }
+                Err(e) => return Err(format!("Could not verify the SixM download: {e}. No DLL was changed.")),
+            }
+        }
+        None => {
+            say!("Checking the signed SixM release...");
+            match fetch(FROM, RELEASE_KEY, have) {
+                Ok(r) => r,
+                Err(e) if have > 0 => {
+                    say!("Update unavailable ({e}); keeping verified SixM build {have}.");
+                    return Ok(());
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "Could not verify the SixM download: {e}. No DLL was changed."
+                    ));
+                }
+            }
         }
     };
     let Some((build, dll)) = offer else {
@@ -536,6 +613,10 @@ pub(crate) struct Opts {
     pub interactive: bool,
     /// A server to join this time, over the saved one.
     pub join: Option<String>,
+    /// The certificate `join` must have (an official server's).
+    pub pin: Option<String>,
+    /// Join `join` or nothing: not the saved server (the hub's PLAY tab).
+    pub only_join: bool,
     /// May point VODKA's extra mods folder at ours (`--set-vodka-mods`).
     pub set_vodka_mods: bool,
     pub mods_override: Option<PathBuf>,
@@ -552,10 +633,17 @@ pub(crate) fn load_settings(file: &Path) -> Result<Profile, String> {
     if file.exists() { json(file) } else { Ok(Profile::default()) }
 }
 
+/// The SixM build the launcher installed in the usual mods folder, if any
+/// (what the window's status shows; a Neo profile keeps its own).
+pub(crate) fn installed_build(p: &Profile, local: &Path) -> Option<u32> {
+    let mods = path(p.mods.clone()).unwrap_or_else(|| local.join("larp").join(MODS_FOLDER));
+    json::<Manifest>(&mods.join(".sixm-launcher-state.json")).ok().map(|m| m.build)
+}
+
 /// The server to join: this launch's, else the saved one if joining is on.
 fn server_to_join(p: &Profile, o: &Opts) -> Option<String> {
     o.join.clone().or_else(|| {
-        (p.join_server != Some(false))
+        (p.join_server != Some(false) && !o.only_join)
             .then(|| p.server.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
             .flatten()
     })
@@ -565,12 +653,13 @@ fn server_to_join(p: &Profile, o: &Opts) -> Option<String> {
 pub(crate) fn launch(mut p: Profile, settings: &Path, o: &Opts) -> Result<(), String> {
     let local = local_app_data()?;
     let join = server_to_join(&p, o);
+    let join = join.as_deref().map(|s| (s, o.join.as_ref().and(o.pin.as_deref())));
     let saved_mods = p.mods.clone();
     if let Some(folder) = o.mods_override.clone() {
         p.mods = Some(folder);
     }
     if let Some(runner) = vodka::runner(&p, &local) {
-        return vodka::launch(&runner, &p, o, &local, join.as_deref());
+        return vodka::launch(&runner, &p, o, &local, join);
     }
     let a = Americas::load(o.americas.clone().unwrap_or_else(|| local.join("AmericasLauncher")));
     let exe = env::current_exe().map_err(|e| e.to_string())?;
@@ -585,7 +674,7 @@ pub(crate) fn launch(mut p: Profile, settings: &Path, o: &Opts) -> Result<(), St
         if let Some(runner) = vodka::runner(&p, &local) {
             p.mods = saved_mods;
             save_profile(&p, settings)?;
-            return vodka::launch(&runner, &p, o, &local, join.as_deref());
+            return vodka::launch(&runner, &p, o, &local, join);
         }
         p.game = Some(parse_input("Game executable")?);
         let selected = plan(p.clone(), &a, &local, adjacent)?;
@@ -618,14 +707,14 @@ pub(crate) fn launch(mut p: Profile, settings: &Path, o: &Opts) -> Result<(), St
         return Err("Close the game before installing or launching SixM. No files were changed.".into());
     }
     portable_host::verify()?;
-    update(&selected.mods, game_running)?;
+    update(&selected.mods, game_running, hub::client_offer(&p, &local).as_ref())?;
     portable_host::install(&selected.larp, game_running)?;
     prepare_port_profile(&selected)?;
     if o.install_only {
         return Ok(());
     }
-    if let Some(server) = &join {
-        queue_join(&selected.local.join("larp/mods-data/sixm"), server)?;
+    if let Some((server, pin)) = join {
+        queue_join(&selected.local.join("larp/mods-data/sixm"), server, pin)?;
     }
     let folder = selected.game.parent().ok_or("Missing game folder")?;
     let work = selected.larp.parent().ok_or("Missing runner folder")?;
@@ -701,6 +790,15 @@ fn run() -> Result<(), String> {
                 portable_host::verify()?;
                 say!("Bundled SixM host verified (API v4).");
                 return Ok(());
+            }
+            // For packaging: whether this build has a hub built in.
+            Some("--has-hub") => {
+                return if hub::BAKED.is_some_and(|h| hub::valid_url(h.trim())) {
+                    say!("Built with a GameRoo hub.");
+                    Ok(())
+                } else {
+                    Err("Built without a GameRoo hub (GAMEROO_HUB).".into())
+                };
             }
             Some("--help" | "-h" | "/?") => {
                 say!(
@@ -894,19 +992,110 @@ mod tests {
     fn join_queues_the_server_and_keeps_a_pin_for_the_same_one() {
         let t = tempfile::tempdir().unwrap();
         let data = t.path().join("mods-data/sixm");
-        queue_join(&data, "127.0.0.1:7777").unwrap();
+        queue_join(&data, "127.0.0.1:7777", None).unwrap();
         assert_eq!(fs::read_to_string(data.join("last-server.txt")).unwrap(), "127.0.0.1:7777");
         assert_eq!(fs::read_to_string(data.join("last-server-mode.txt")).unwrap(), "free");
         fs::write(data.join("last-server.txt"), "127.0.0.1:7777 abcd").unwrap();
         fs::write(data.join("last-server-mode.txt"), "story").unwrap();
-        queue_join(&data, "127.0.0.1:7777").unwrap();
+        queue_join(&data, "127.0.0.1:7777", None).unwrap();
         assert_eq!(fs::read_to_string(data.join("last-server.txt")).unwrap(), "127.0.0.1:7777 abcd");
         assert_eq!(fs::read_to_string(data.join("last-server-mode.txt")).unwrap(), "free");
-        queue_join(&data, "10.0.0.2").unwrap();
+        queue_join(&data, "10.0.0.2", None).unwrap();
         assert_eq!(fs::read_to_string(data.join("last-server.txt")).unwrap(), "10.0.0.2");
         for bad in ["", "a b", "x\ny", &"x".repeat(256)] {
-            assert!(queue_join(&data, bad).is_err(), "{bad:?}");
+            assert!(queue_join(&data, bad, None).is_err(), "{bad:?}");
         }
+    }
+    #[test]
+    fn an_official_server_is_joined_with_its_pin() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("mods-data/sixm");
+        let pin = "AB".repeat(32);
+        // A pin from the signed manifest replaces any note, even for the same address.
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("last-server.txt"), "127.0.0.1:30120 ffff").unwrap();
+        queue_join(&data, "127.0.0.1:30120", Some(&pin)).unwrap();
+        assert_eq!(fs::read_to_string(data.join("last-server.txt")).unwrap(), format!("127.0.0.1:30120 {}", "ab".repeat(32)));
+        assert!(queue_join(&data, "127.0.0.1:30120", Some("abcd")).is_err());
+        assert!(queue_join(&data, "127.0.0.1:30120", Some(&"g".repeat(64))).is_err());
+        // The window's server browser never joins the server saved before.
+        let p = Profile { server: Some("127.0.0.1:7777".into()), join_server: Some(true), ..Default::default() };
+        assert_eq!(server_to_join(&p, &Opts::default()).as_deref(), Some("127.0.0.1:7777"));
+        assert_eq!(server_to_join(&p, &Opts { only_join: true, ..Default::default() }), None);
+        let card = Opts { join: Some("127.0.0.1:30120".into()), only_join: true, ..Default::default() };
+        assert_eq!(server_to_join(&p, &card).as_deref(), Some("127.0.0.1:30120"));
+    }
+    #[test]
+    fn the_hub_channel_installs_its_client_and_keeps_the_same_records() {
+        use hub::fetch::test_server::{routes, serve};
+        let root = tempfile::tempdir().unwrap();
+        let mods = root.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        fs::write(mods.join("sixm.dll"), b"MZ old").unwrap();
+        let dll = b"MZ the hub's build".to_vec();
+        let file = gameroo_channel::FileRef::of("sixm.dll", &dll);
+        let r = routes(&[(&format!("/v1/files/{}", file.sha256), &dll)]);
+        let offer = hub::ClientOffer {
+            hub: serve(r.clone()),
+            client: gameroo_channel::Release { release: 18801, file: file.clone() },
+        };
+        update(&mods, || Ok(false), Some(&offer)).unwrap();
+        assert_eq!(fs::read(mods.join("sixm.dll")).unwrap(), dll);
+        assert_eq!(fs::read(mods.join("sixm.dll.before-launcher.bak")).unwrap(), b"MZ old");
+        let marker = json::<Manifest>(&mods.join(".sixm-launcher-state.json")).unwrap();
+        assert_eq!((marker.build, marker.sha256.as_str()), (18801, file.sha256.as_str()));
+        // Current: nothing is downloaded or written.
+        r.lock().unwrap().clear();
+        update(&mods, || panic!("already current"), Some(&offer)).unwrap();
+        // A swapped file is refused and the installed one kept.
+        let evil = b"MZ not signed".to_vec();
+        let newer = gameroo_channel::Release { release: 18802, file: gameroo_channel::FileRef::of("sixm.dll", b"MZ newer") };
+        r.lock().unwrap().insert(format!("/v1/files/{}", newer.file.sha256), (200, evil));
+        let offer = hub::ClientOffer { client: newer, ..offer };
+        update(&mods, || Ok(false), Some(&offer)).unwrap();
+        assert_eq!(fs::read(mods.join("sixm.dll")).unwrap(), dll, "kept the verified build");
+        // With nothing installed, a bad download is an error.
+        let empty = root.path().join("empty");
+        assert!(update(&empty, || Ok(false), Some(&offer)).is_err());
+        // A running game stops the install.
+        r.lock().unwrap().insert(format!("/v1/files/{}", offer.client.file.sha256), (200, b"MZ newer".to_vec()));
+        assert!(update(&mods, || Ok(true), Some(&offer)).unwrap_err().contains("LARP"));
+        assert_eq!(fs::read(mods.join("sixm.dll")).unwrap(), dll);
+    }
+    #[test]
+    fn older_settings_still_load_and_new_ones_round_trip() {
+        let old: Profile = serde_json::from_str(r#"{"larp":null,"server":"1.2.3.4:7777","join_server":true,"vodka_mods":false}"#).unwrap();
+        assert_eq!(old.server.as_deref(), Some("1.2.3.4:7777"));
+        assert!(old.window.is_none() && old.tab.is_none() && old.recent_servers.is_none() && old.forge_server.is_none());
+        let p = Profile {
+            window: Some([800.0, 600.0]),
+            tab: Some("forge".into()),
+            recent_servers: Some(vec!["1.2.3.4:7777".into()]),
+            ..old
+        };
+        let back: Profile = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+        assert_eq!(back.window, Some([800.0, 600.0]));
+        assert_eq!(back.tab.as_deref(), Some("forge"));
+        assert_eq!(back.recent_servers.unwrap(), ["1.2.3.4:7777"]);
+        // A settings file from before the hub: no hub settings, as before.
+        let before: Profile = serde_json::from_str(
+            r#"{"larp":null,"game":null,"server":"1.2.3.4:7777","join_server":true,"vodka_mods":true,
+                "recent_servers":["1.2.3.4:7777"],"window":[720.0,640.0],"tab":"settings",
+                "forge_server":null,"forge_resource":null}"#,
+        )
+        .unwrap();
+        assert!(before.hub.is_none() && before.channel.is_none() && before.direct_connect.is_none() && before.last_hub_server.is_none());
+        assert_eq!(hub::channel(&before), "stable");
+        let hubbed = Profile {
+            hub: Some("https://hub.example.com".into()),
+            channel: Some("beta".into()),
+            direct_connect: Some(true),
+            last_hub_server: Some("ab".repeat(32)),
+            ..before
+        };
+        let back: Profile = serde_json::from_slice(&serde_json::to_vec(&hubbed).unwrap()).unwrap();
+        assert_eq!(hub::url(&back).as_deref(), Some("https://hub.example.com"));
+        assert_eq!((hub::channel(&back).as_str(), back.direct_connect), ("beta", Some(true)));
     }
     #[test]
     #[ignore = "downloads the current signed SixM release, without changing the real game"]
@@ -926,7 +1115,7 @@ mod tests {
         fs::write(&dll, b"Old local copy").unwrap();
         let other = mods.join("another.dll");
         fs::write(&other, b"Separate mod").unwrap();
-        update(&mods, || Ok(false)).unwrap();
+        update(&mods, || Ok(false), None).unwrap();
         let bytes = fs::read(&dll).unwrap();
         assert!(bytes.starts_with(b"MZ"));
         let stamp = fs::metadata(&dll).unwrap().modified().unwrap();
@@ -937,9 +1126,11 @@ mod tests {
             fs::read(mods.join("sixm.dll.before-launcher.bak")).unwrap(),
             b"Old local copy"
         );
-        update(&mods, || {
-            panic!("Already current: no install should be attempted")
-        })
+        update(
+            &mods,
+            || panic!("Already current: no install should be attempted"),
+            None,
+        )
         .unwrap();
         assert_eq!(fs::metadata(&dll).unwrap().modified().unwrap(), stamp);
         assert_eq!(fs::read(save).unwrap(), b"Existing save");

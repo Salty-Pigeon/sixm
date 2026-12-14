@@ -6,10 +6,47 @@ modes need. It installs beside any other SixM you have and never replaces
 it: its copy lives in %LOCALAPPDATA%\larp\mods-gameroo, and only games
 started from this launcher use it. Your other SixM launcher keeps working.
 
-Double-click sixm-launcher.exe to open the GameRoo window: pick your runner
-(VODKA is found by itself), type a server to join if you like, and press
-Play. launcher.bat with options is the command-line version
-(launcher.bat --help).
+Double-click sixm-launcher.exe to open the GameRoo window. PLAY: the
+official GameRoo servers; press Play on one to install or update SixM,
+start the game and join it. SETTINGS: the GameRoo hub and Check for
+updates, your runner (VODKA is found by itself), the game, the mods
+folder and Check setup. Enter does the current tab's main action (on
+PLAY: the server you played last) and Ctrl+1/2/3 switch tabs. What the
+launcher does is in the Activity drawer at the bottom. launcher.bat with
+options is the command-line version (launcher.bat --help).
+
+SERVERS AND UPDATES (THE GAMEROO HUB)
+-------------------------------------
+The launcher asks the GameRoo hub for the official server list and for
+updates: the launcher itself, SixM (sixm.dll), the Forge server and the
+forge resource. Everything it installs is signed with GameRoo's release
+key and checked before use; a list or file that doesn't check out is
+refused. Each server card shows Online, Offline, or Unknown when the hub
+can't be reached; the game checks the server's certificate when it joins.
+Without the hub the launcher uses what it saved last time (SETTINGS shows
+how old), and the content\ folder from the ZIP. When a new launcher is
+out it downloads beside sixm-launcher.exe and a banner says "Update ready
+· Restart". If the folder can't be written to (Program Files, a read-only
+share), get the new ZIP from the hub's download page instead. Downloads
+are kept in %LOCALAPPDATA%\GameRooLauncher\content; the server list in
+%LOCALAPPDATA%\GameRooLauncher\channel. A launcher built without a hub
+updates SixM from GitHub releases and has a box to type a server.
+
+FORGE (MAP EDITOR)
+------------------
+The FORGE tab is GameRoo's map library: New map, Open in Forge, Duplicate,
+Rename, Delete (to the trash, with Undo), Backups and Import/Export of
+.json maps. Open in Forge starts a small server on this PC only
+(127.0.0.1, port 30125 or the next free one), then starts the game and
+joins it; if the game is already running, press F8 in game and join the
+address the launcher shows. Closing the launcher (or Stop) saves and
+stops that server. Maps live in
+%LOCALAPPDATA%\GameRooLauncher\forge\resources\forge\data; while the
+server runs, the launcher leaves those files to it. Forge uses the
+sixm-server.exe and forge resource downloaded from the hub, else the ones
+in the ZIP's content folder; updates replace the resource's code and
+never your maps. Testers can choose others under SETTINGS, Developer.
+The server's log is %LOCALAPPDATA%\GameRooLauncher\forge\server.log.
 
 VODKA: VODKA's own launcher keeps your graphics settings, saves and shader
 cache, so GameRoo doesn't start the game itself. Play installs GameRoo's
@@ -24,8 +61,9 @@ LARP runner can launch your own local game files. The SixM launcher includes
 the host bridge, installs both required DLLs automatically, and does not
 install LARP or download the game. No separate host download is needed.
 
-1. On GitHub Releases, download SixM-Windows-Launcher.zip from Assets.
-   Do not download "Source code (zip)" or the server ZIP to play.
+1. Download GameRoo-Launcher.zip (the GameRoo hub's download button, or
+   Assets on GitHub Releases). Do not download "Source code (zip)" or the
+   server ZIP to play.
 2. In Downloads, right-click the ZIP and choose Extract All. Open the
    extracted folder. Keep launcher.bat and sixm-launcher.exe together.
 3. Close the game and LARP if either is open. Double-click launcher.bat
@@ -100,7 +138,11 @@ BUILDING THE LAUNCHER
 Run tools/build_launcher.ps1 in an MSVC developer shell. It fetches and
 hash-checks the pinned host, or accepts -HostDll for an existing verified
 build (-Offline avoids downloads). Release builds require an embedded host;
-the packaging script verifies it. apps/sixm-launcher/host-source.json links
+the packaging script verifies it. The hub's address is built in from the
+GAMEROO_HUB environment variable (build_launcher.ps1 reads it from the
+release PC's .gameroo-release\hub.txt); it is never in the source.
+apps/sixm-launcher/package.ps1 makes GameRoo-Launcher.zip and refuses a
+launcher without a hub unless given -AllowNoHub. apps/sixm-launcher/host-source.json links
 the exact host source commit. No host binaries are stored in Git.
 
 GameRoo releases: https://github.com/Salty-Pigeon/sixm/releases

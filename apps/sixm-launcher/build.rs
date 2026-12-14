@@ -2,6 +2,8 @@ use std::{env, fs, path::PathBuf};
 
 fn main() {
     println!("cargo:rerun-if-env-changed=SIXM_HOST_DLL");
+    // The hub's address is built in (`option_env!`): a change rebuilds.
+    println!("cargo:rerun-if-env-changed=GAMEROO_HUB");
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("sixm_host.dll");
     let bytes = if let Some(path) = env::var_os("SIXM_HOST_DLL") {
         let path = PathBuf::from(path);

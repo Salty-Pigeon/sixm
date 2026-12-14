@@ -65,6 +65,12 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}`. 
 | `execute` | `line` | Void. Queues a resource console line as source 0. Never forward untrusted text. | `execute("resources")` |
 | `store.get` | `key` | Stored JSON value or nil. String key local to this resource. | `store.get("count")` |
 | `store.set` | `key, value` | Void. Rewrites `store.json`; nil removes. Serialized map over 4 MiB or write error raises; memory may already have changed. | `store.set("count", 2)` |
+| `data.read` | `path` | GameRoo fork. The file's text (bytes as a string) or nil if there is none. Files live in the resource's `data/` folder. Paths: relative, `/` between, at most 4 parts of `[A-Za-z0-9._-]{1,64}`, not `.`/`..`, no Windows device names or trailing dot. A bad path or a read error raises. | `data.read("maps/a.json")` |
+| `data.write` | `path, text` | GameRoo fork. `true`. Atomic: written to a temporary file beside it, then renamed over it; folders are made. At most 8 MiB a file and 512 MiB the whole store. Any failure raises. Synchronous: keep files small. | `data.write("index.json", json)` |
+| `data.list` | `dir?` | GameRoo fork. List of `{name, size, modified, dir}` (modified in unix ms), by name; `""` or nil is the root. A folder that isn't there lists nothing. Links and temporary files are left out. | `data.list("maps")` |
+| `data.remove` | `path` | GameRoo fork. Boolean: removed a file or an empty folder; false if absent or not empty. | `data.remove("autosave/a.json")` |
+| `data.rename` | `from, to` | GameRoo fork. Boolean: moved, replacing a file at `to` (never a folder); folders for `to` are made. False if `from` is absent. | `data.rename("maps/a.json", "trash/a.json")` |
+| `data.exists` | `path` | GameRoo fork. Boolean. `""` is the root. | `data.exists("settings.json")` |
 | `give_weapon` | `id, name` | Void. Queue a server-only request for the optional weapons resource. Same recipient permissions, rate and matching as /weapon. No delivery receipt. | `give_weapon(id, "pistol")` |
 | `spawn_car` | `id, model` | Shared object ID or nil. Hex string up to 64 bits without prefix. Needs player position; requests a car 5 m ahead. Server cap 16 non-ambient objects per owner. | `spawn_car(id, "3d45e1e69ec09232")` |
 | `spawn_car` (opt in) | `id, model, {handoff=true}` | Same return. Replaces this resource's empty cars for the holder only on success. Leave, reconnect or zone change transfers to a connected exact rider in the old zone (accepted state <=2 s, driver then seat then ID); otherwise deletes. Seat reports are not independent proof. Stop/reload clears even inherited cars. Do not also delete on leave. | |
@@ -97,15 +103,28 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}`. 
 | `ped.kill` | none | GameRoo fork. Void. A death like any other: the server is told and the player comes back as usual. Lets go of invincibility first. | `ped.kill()` |
 | `ped.freeze` | `on` | GameRoo fork. Void. Held per resource; released when it stops. Not applied during a teleport. | `ped.freeze(true)` |
 | `ped.invincible` | `on` | GameRoo fork. Void. Held per resource; released when it stops. | `ped.invincible(true)` |
-| `ped.noclip` | `on` | GameRoo fork. Void. Fly through walls with the camera: W A S D, Space or E up, Ctrl or Q down, Shift faster; unhurt meanwhile. Held per resource; released when it stops. | `ped.noclip(true)` |
+| `ped.noclip` | `on` | GameRoo fork. Void. Fly through walls with the camera: W A S D, Space or E up, Ctrl or Q down, Shift faster; unhurt meanwhile. Held per resource; released when it stops. Optional `opts`: `{ keys = false }` reads no keys and the resource steers with `ped.fly` instead; `speed` is metres a second (1..200, default 12). | `ped.noclip(true)`, `ped.noclip(true, { keys = false, speed = 20 })` |
+| `ped.fly` | `forward, right, up, fast?` | GameRoo fork. Void. This tick's steer for a `keys = false` noclip: each -1..1 along the camera (a half-pushed stick flies at half speed), `fast` a multiplier 0.1..10. Held about 150 ms, so call it every tick; the flight stops by itself when the calls stop. | `ped.fly(1, 0, 0, 4)` |
 | `ped.vehicle` | none | GameRoo fork. Server object id of the vehicle the player is in, false for one that is not a server object, nil on foot. | `ped.vehicle()` |
 | `ped.leave_vehicle` | none | GameRoo fork. Boolean: was in a vehicle and is now beside it. Error during a teleport. | `ped.leave_vehicle()` |
 | `ped.enter_vehicle` | `id, seat?` | GameRoo fork. Boolean: sits in server object `id` (from `spawn_car`), driver by default, passengers from 0. False until the car is here and the player can be seated: call again. | `ped.enter_vehicle(car)` |
 | `ped.weapon` | none | GameRoo fork. The weapon in hand as 8 hex digits (unarmed `5595784f`), nil without a ped. | `ped.weapon()` |
 | `ped.equip` | `key` | GameRoo fork. Boolean: puts a weapon from the `weapons` resource's verified list in hand, giving it first if needed. False until it is in hand, and while dead, in a vehicle or teleporting: call again. Unknown key: error. | `ped.equip("362c337e")` |
-| `world.camera` | none | GameRoo fork. `x, y, z, heading, pitch` of the rendered camera (degrees; heading 0 is north and turns west), nil without one. | `local x, y, z, h = world.camera()` |
+| `world.camera` | none | GameRoo fork. `x, y, z, heading, pitch` of the rendered camera (radians, as GET_FINAL_RENDERED_CAM_ROT gives them; heading 0 is north and turns west, forward is `(-sin h, cos h)`), nil without one. | `local x, y, z, h = world.camera()` |
 | `world.project` | `flat` | GameRoo fork. World places `{x, y, z, x, y, z, ...}` (at most 256) as screen places `{x, y, ...}`, 0 to 1 from the top left; `-1, -1` for one behind the camera or off screen. | `world.project({0, 0, 30})` |
 | `world.lights` | `list?` | GameRoo fork. Void. Replaces this resource's glows: `{x, y, z, r?, g?, b?, range?, intensity?}` each, at most 64, drawn every frame within 250 m of the camera. Nil or empty ends them; they end when the resource stops. | `world.lights({{x=0, y=0, z=30, r=255, g=200, b=0}})` |
+| `props.create` | `spec` | GameRoo fork. The new prop's id (whole numbers, this resource's own), or nil and a reason. `spec = {model = hex, kind = "object"|"vehicle"|nil, x, y, z, rx?, ry?, rz?, alpha? = 255, collision? = true, frozen? = true}`; rotations in degrees (rz is the heading); nil kind is a vehicle if `IS_THIS_MODEL_A_CAR/HELI/PLANE/BOAT/JETSKI` says so (give `"vehicle"` for bikes). Local to this game, never networked; at most 2000 a resource; all removed when the resource stops. Spawned asynchronously, a few a tick, nearest the camera first. | `props.create({model="a71a14de62abc578", x=0, y=0, z=30})` |
+| `props.update` | `id, partial` | GameRoo fork. Boolean: false for an unknown id. Any of `x y z rx ry rz alpha collision frozen`; applied at once when made, else kept for when it is. A value that isn't a finite number below 100000 raises. | `props.update(id, {rz=90})` |
+| `props.remove` | `id` | GameRoo fork. Boolean. | `props.remove(id)` |
+| `props.clear` | none | GameRoo fork. Void. All of this resource's props. | `props.clear()` |
+| `props.state` | `id` | GameRoo fork. `"pending"`, `"ready"`, `"streamed"` (out of range, no entity) or `"failed"` and a reason; nil for an unknown id. A model that failed is not tried again this session. | `local s, why = props.state(id)` |
+| `props.stats` | none | GameRoo fork. `{total, ready, pending, streamed, failed}`. | `props.stats().ready` |
+| `props.stream` | `metres` | GameRoo fork. Void. Spawn radius around the camera, 50 to 1500, default 400; props are deleted past 1.15 times it and come back when the camera nears. | `props.stream(600)` |
+| `props.model_valid` | `hex` | GameRoo fork. `IS_MODEL_VALID`: boolean, or nil if the check didn't run. Bad hex raises. | `props.model_valid(hex)` |
+| `props.aim` | `max?` | GameRoo fork, EXPERIMENTAL (unverified shape test natives): what the camera looks at within `max` m (1 to 1000, default 100): `{x, y, z, nx, ny, nz, model = hex or nil, id = this resource's prop id or nil}`, or nil. May be nil on this build: cope with it. | `local hit = props.aim(50)` |
+| `props.dimensions` | `hex` | GameRoo fork, EXPERIMENTAL. `minx, miny, minz, maxx, maxy, maxz` of the model from its middle, or nil. | `local x0, y0, z0, x1, y1, z1 = props.dimensions(hex)` |
+| `props.ground` | `x, y, z` | GameRoo fork, EXPERIMENTAL (`GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD`, unverified). The ground's height under the place, or nil. | `props.ground(x, y, 100)` |
+| `props.probe` | `hex` | GameRoo fork. Diagnostics text: tries making the model 8 m in front of the camera the way a prop is made (`CREATE_OBJECT` is unverified) and reports each step. It takes some seconds: call again for the rest. Also `mod sixm prop <hex>`. | `print(props.probe(hex))` |
 | `car_tool` | `action` | Only in car-tools. `fix` or `flip` for the car you drive; the result is shown as a notice. | `car_tool("fix")` |
 | `IsTitleOverlayOpen` | none | Boolean: title map/overlay state. | `IsTitleOverlayOpen()` |
 | `ui.page` | `page?` | Client boolean. [F3 page](menu-pages.md) for this VM; nil removes. Reserved for the menu directory in peds. | `ui.page(nil)` |
@@ -129,6 +148,8 @@ Key and action presses are hidden by the console, menu, a capturing page or anot
 | `input.has_key` | `key` | Boolean: recognised key name, not whether held. | `input.has_key("enter")` |
 | `input.pressed` | `key` | Boolean press edge; unknown key raises. Page keys also follow wheel during text entry. | `input.pressed("escape")` |
 | `input.down` | `key` | Boolean held; unknown key raises. | `input.down("shift")` |
+| `input.pad` | none | GameRoo fork. The controller, or nil while the input is held elsewhere (as for keys), the game is not in front, or there is no pad: `{connected, a, b, x, y, lb, rb, ls, rs, up, down, left, right, menu, view}` booleans, `lx, ly, rx, ry` (-1 to 1, up positive), `lt, rt` (0 to 1). | `local p = input.pad()` |
+| `input.wheel` | none | GameRoo fork. Mouse-wheel notches since the last tick, up positive; 0 while the input is held elsewhere. | `input.wheel()` |
 | `input.pad_pressed` | `name` | Boolean foreground controller press; unknown returns false. | `input.pad_pressed("a")` |
 | `input.action_pressed` | `id` | Boolean keyboard or controller edge; unknown actions false. Page actions also follow wheel during text entry. | `input.action_pressed("accept")` |
 | `input.action_pad_pressed` | `id` | Boolean controller edge only; unknown false. | `input.action_pad_pressed("back")` |
@@ -138,7 +159,7 @@ Key and action presses are hidden by the console, menu, a capturing page or anot
 
 Actions: menu, console, ride, spawn, chat, command_chat, roster, talk, up, down, left, right, accept, back, secondary, tertiary, page_up, page_down.
 Pad: a, b, x, y, up, down, left, right, lb, rb, lb+left, lb+right, rb+up, rb+down.
-Keys (case-insensitive): ASCII letters and digits, f1–f12, enter/return, escape/esc, tab, space, backspace, up/down/left/right, pageup, pagedown, home, end, shift, ctrl, insert, delete, capital/capslock, lalt/alt, rshift, rcontrol, minus, equals, lbracket, rbracket, backslash, semicolon, apostrophe, comma, period, slash or /, grave/backquote or the backtick, numpad0–numpad9 and numpad followed by multiply, add, subtract, decimal or divide.
+Keys (case-insensitive): ASCII letters and digits, f1–f12, enter/return, escape/esc, tab, space, backspace, up/down/left/right, pageup, pagedown, home, end, shift, ctrl, insert, delete, capital/capslock, lalt/alt, rshift, rcontrol, minus, equals, lbracket, rbracket, backslash, semicolon, apostrophe, comma, period, slash or /, grave/backquote or the backtick, numpad0–numpad9 and numpad followed by multiply, add, subtract, decimal or divide; on the GameRoo fork also mouse1–mouse5 (left, right, middle, back, forward), read only while the game is in front.
 
 ### Resource-specific bindings
 

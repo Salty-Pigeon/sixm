@@ -41,6 +41,38 @@ Joining: `--join SERVER`, or the window's server box, joins once the game is
 up, through the mod's "join the last server at start" (turned off by
 `no-autojoin.txt`).
 
+### The GameRoo hub: server list and updates
+
+The launcher's side of [GAMEROO-HUB.md](GAMEROO-HUB.md) is `src/hub/`; the
+manifest, its checks, live listings and resource zips are the shared
+`crates/gameroo-channel`.
+
+- **The hub's address** is built in from `GAMEROO_HUB` (`option_env!`;
+  `tools/build_launcher.ps1` reads `%USERPROFILE%\.gameroo-release\hub.txt`
+  when it is unset). It is never in the source. Without it, and without a
+  Developer override, the launcher works as before: GitHub DLL updates and a
+  server box. `sixm-launcher --has-hub` tells a script which it is;
+  `package.ps1` refuses a launcher without one unless `-AllowNoHub`.
+- **The channel** (`stable`, or another under SETTINGS → Developer): the
+  manifest is checked against `RELEASE_KEY`, a lower `seq` than the highest
+  taken is refused, and it is kept in
+  `%LOCALAPPDATA%\GameRooLauncher\channel\<name>\` for when the hub can't be
+  reached (shown with its age).
+- **The server list** (PLAY): one card per server in the manifest, with
+  `/v1/servers` asked every 20 s while PLAY shows. A live listing counts only
+  if its key signed it and the manifest names the key. Play joins with the
+  pin: `last-server.txt` gets `join fingerprint`.
+- **Updates**: `sixm.dll` from the manifest's `client` (same
+  `.sixm-launcher-state.json`, backup and checks as the GitHub path); the
+  `forge` resource and `sixm-server.exe` into
+  `%LOCALAPPDATA%\GameRooLauncher\content\<kind>\<sha256>\` with
+  `current.json` (the version before is kept until a newer one is live), the
+  ZIP's `content\` folder until then. Forge's workspace takes the new code and
+  keeps `data/`. The launcher itself: `LAUNCHER_RELEASE` in `main.rs`; a
+  higher `launcher.release` downloads `sixm-launcher.new.exe` beside it, and
+  Restart swaps it in (the old one is `sixm-launcher.old.exe` until the next
+  start).
+
 **VODKA** (`src/vodka.rs`): VODKA's launcher passes the player's settings to
 `vodka.exe` as environment variables, so we don't start `vodka.exe` ourselves.
 Play installs the host and client into `mods-gameroo`, points VODKA's extra

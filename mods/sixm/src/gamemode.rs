@@ -53,7 +53,28 @@ struct Holds {
     flown: Option<Instant>,
     /// `world.lights`: each resource's glows, drawn every tick.
     lights: BTreeMap<String, Vec<Light>>,
+    /// `ped.noclip(true, opts)`: each flying resource's way of flying.
+    fly: BTreeMap<String, Flight>,
+    /// `ped.fly(...)`: the last steer a resource gave, and when.
+    steer: Option<([f32; 3], f32, Instant)>,
 }
+
+/// How a resource flies: by noclip's own keys, or steered (`ped.fly`), and
+/// how fast.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flight {
+    pub keys: bool,
+    pub speed: f32,
+}
+
+impl Default for Flight {
+    fn default() -> Self {
+        Flight { keys: true, speed: FLY_SPEED }
+    }
+}
+
+/// A steer is the resource's for this long; then the flight stops.
+const STEER_FOR: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// A glow in the world: place, colour, range and intensity.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -78,6 +99,8 @@ static HOLDS: Mutex<Holds> = Mutex::new(Holds {
     at: None,
     flown: None,
     lights: BTreeMap::new(),
+    fly: BTreeMap::new(),
+    steer: None,
 });
 
 fn holds() -> std::sync::MutexGuard<'static, Holds> {
@@ -157,18 +180,42 @@ pub fn set_invincible(m: &Mod, owner: &str, on: bool) -> Result<(), String> {
 /// `ped.noclip(on)`: flies the player through walls with the camera. W A S D
 /// move, Space or E go up, Ctrl or Q go down, Shift goes faster. The player
 /// cannot be hurt while flying. A hold, kept per resource like freezing.
-pub fn set_noclip(m: &Mod, owner: &str, on: bool) -> Result<(), String> {
+///
+/// `flight`: with `keys` false noclip reads no keys and the resource steers
+/// it (`ped.fly`), so its own keys (Q, E, Ctrl, a pad) stay its own.
+pub fn set_noclip(m: &Mod, owner: &str, on: bool, flight: Option<Flight>) -> Result<(), String> {
     let ped = me(m)?;
     let landed = {
         let mut h = holds();
         let was = !h.noclip.is_empty();
-        if on { h.noclip.insert(owner.to_owned()); } else { h.noclip.remove(owner); }
+        if on {
+            h.noclip.insert(owner.to_owned());
+            let mut f = flight.unwrap_or_default();
+            f.speed = if f.speed.is_finite() { f.speed.clamp(1.0, 200.0) } else { FLY_SPEED };
+            h.fly.insert(owner.to_owned(), f);
+        } else {
+            h.noclip.remove(owner);
+            h.fly.remove(owner);
+        }
         h.flown = None;
+        h.steer = None;
         was && h.noclip.is_empty()
     };
     if landed {
         land(m, ped);
     }
+    Ok(())
+}
+
+/// `ped.fly(forward, right, up, fast)`: this tick's steer for a steered
+/// noclip (each -1..1, `fast` a speed multiplier 0.1..10). Kept for
+/// [`STEER_FOR`], so a resource steers every tick.
+pub fn set_steer(forward: f32, right: f32, up: f32, fast: f32) -> Result<(), String> {
+    if ![forward, right, up, fast].iter().all(|v| v.is_finite()) {
+        return Err("not a number".into());
+    }
+    let c = |v: f32| v.clamp(-1.0, 1.0);
+    holds().steer = Some(([c(forward), c(right), c(up)], fast.clamp(0.1, 10.0), Instant::now()));
     Ok(())
 }
 
@@ -221,16 +268,28 @@ fn fly(m: &Mod, ped: Guid, typing: bool) {
     invincible(m, ped, true);
     let Some(rot) = m.call(n::GET_FINAL_RENDERED_CAM_ROT, &Args::new().int(2)).map(|r| r.vector()) else { return };
     let Some(at) = game::coords(m, ped) else { return };
-    let keys = !typing && crate::controller::foreground();
-    let (fwd, right, up) = if keys {
-        (axis(m, &[VK_W], &[VK_S]), axis(m, &[VK_D], &[VK_A]), axis(m, &[VK_SPACE, VK_E], &[VK_CONTROL, VK_Q]))
-    } else {
-        (0.0, 0.0, 0.0)
+    // Steered when any flying resource steers; the slowest speed asked wins.
+    let (steered, speed, steer) = {
+        let h = holds();
+        let steered = h.fly.values().any(|f| !f.keys);
+        let speed = h.fly.values().map(|f| f.speed).fold(f32::INFINITY, f32::min);
+        (steered, if speed.is_finite() { speed } else { FLY_SPEED }, h.steer)
     };
-    let fast = if keys && m.key_down(VK_SHIFT) { FAST } else { 1.0 };
+    let (fwd, right, up, fast) = if steered {
+        match steer {
+            Some((v, mult, at)) if now.duration_since(at) < STEER_FOR => (v[0], v[1], v[2], mult),
+            _ => (0.0, 0.0, 0.0, 1.0),
+        }
+    } else if !typing && crate::controller::foreground() {
+        let fast = if m.key_down(VK_SHIFT) { FAST } else { 1.0 };
+        (axis(m, &[VK_W], &[VK_S]), axis(m, &[VK_D], &[VK_A]), axis(m, &[VK_SPACE, VK_E], &[VK_CONTROL, VK_Q]), fast)
+    } else {
+        (0.0, 0.0, 0.0, 1.0)
+    };
     let d = fly_direction(rot.x, rot.z, fwd, right, up);
     let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    let step = if len > 0.0 { FLY_SPEED * fast * dt / len } else { 0.0 };
+    // Not normalised below 1: a half-pushed stick flies at half speed.
+    let step = if len > 0.0 { speed * fast * dt / len.max(1.0) } else { 0.0 };
     let to = Vector3::new(at.x + d[0] * step, at.y + d[1] * step, at.z + d[2] * step);
     // Face where the camera looks, so the player is seen flying that way.
     world::set_coords_heading_no_offset(m, ped, to, rot.z.to_degrees());
@@ -244,6 +303,9 @@ pub fn release(m: &Mod, owner: &str) {
         let i = h.invincible.remove(owner) && h.invincible.is_empty();
         let l = h.noclip.remove(owner) && h.noclip.is_empty();
         h.lights.remove(owner);
+        if h.fly.remove(owner).is_some_and(|f| !f.keys) {
+            h.steer = None;
+        }
         (f, i, l)
     };
     if let Some(ped) = game::player_ped(m) {
@@ -484,6 +546,8 @@ mod tests {
             at: None,
             flown: None,
             lights: BTreeMap::new(),
+            fly: BTreeMap::new(),
+            steer: None,
         };
         h.frozen.insert("a".into());
         h.frozen.insert("b".into());

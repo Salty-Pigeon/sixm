@@ -1,0 +1,26 @@
+[package]
+name = "gameroo-hub"
+description = "The GameRoo hub: the official server list, signed channel manifests and the files they name."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gameroo-channel = { path = "../../crates/gameroo-channel" }
+larp-net = { path = "../../crates/larp-net" }
+tokio = { version = "1.47", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "sync", "time", "signal"] }
+tokio-util = { version = "0.7", features = ["io"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+futures-util = { version = "0.3", default-features = false }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+toml = "1.2.3"
+clap.workspace = true
+ring = "0.17.14"
+# publish and show: blocking requests, as larp-net makes them.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[lints]
+workspace = true

@@ -63,7 +63,8 @@ The [script reference](../../apps/sixm-server/resources/README.md) has every fun
 | Looks | | `skin.set`, `skin.reset` |
 | Screen and keys | | `ui.show`, `ui.notify`, `input` |
 | Web pages | | an HTML page over the game: [NUI](../../NUI.md) |
-| Saved data | `store.get`, `store.set` | |
+| Saved data | `store.get`, `store.set`; files: `data.*` (GameRoo fork) | |
+| Props | | `props.*` (GameRoo fork, local to each game) |
 | Fights | the `impact` event; return `false` to cancel a hit | |
 
 Not there yet: ammunition, setting health, changing clothes, markers on

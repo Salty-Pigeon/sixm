@@ -61,6 +61,7 @@
 use std::time::{Duration, Instant};
 
 mod config;
+mod data;
 mod links;
 mod reach;
 mod resources;
@@ -640,6 +641,11 @@ fn serve(
         }
         server.set_own_peds(own_peds);
         println!("{} sixm-server on {} (UDP/QUIC); certificate sha256 {}", stamp(), server.addr, server.fingerprint);
+        // What a hub's channel manifest names this server by (`--add-server key=...`).
+        println!("{} server key {}", stamp(), to.identity.public_hex());
+        if let Some(story) = &to.story {
+            println!("{} server key (story mode) {}", stamp(), story.public_hex());
+        }
         println!("{} builds: min_build={} old_builds={}", stamp(), builds.minimum(), if builds.refuse { "refuse" } else { "warn" });
         println!("{} world: {}", stamp(), show(&server.world()));
         let resources = resources::Resources::start(&server, resource_dir, admins.keys.clone(), |line| println!("{} {line}", stamp()));

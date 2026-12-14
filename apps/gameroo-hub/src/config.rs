@@ -1,0 +1,192 @@
+//! `hub.toml`: where the hub listens and keeps its files, the release key,
+//! the admin token's hash, and whose `X-Forwarded-For` is believed.
+
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use gameroo_channel::is_hex64;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    #[serde(default = "default_bind")]
+    pub bind: String,
+    /// Relative to the config file's folder.
+    #[serde(default = "default_data")]
+    pub data_dir: PathBuf,
+    #[serde(default = "default_name")]
+    pub name: String,
+    /// The release key's public half (hex): what every manifest is signed with.
+    pub release_key: String,
+    /// SHA-256 (hex) of the admin token (`gameroo-hub token`).
+    pub admin_token_sha256: String,
+    /// Proxies whose `X-Forwarded-For` is believed: IPs or CIDRs, comma
+    /// separated, or `loopback`. None: the peer's address is the client's.
+    #[serde(default)]
+    pub trusted_proxy: Option<String>,
+    /// Server keys allowed to heartbeat besides the channels' servers.
+    #[serde(default)]
+    pub extra_server_keys: Vec<String>,
+    /// The biggest file an admin may upload.
+    #[serde(default = "default_max_file")]
+    pub max_file_mib: u64,
+}
+
+fn default_bind() -> String {
+    "127.0.0.1:8080".into()
+}
+fn default_data() -> PathBuf {
+    "data".into()
+}
+fn default_name() -> String {
+    "GameRoo".into()
+}
+fn default_max_file() -> u64 {
+    128
+}
+
+impl Config {
+    /// The config in `path`, checked, with `data_dir` made absolute.
+    pub fn load(path: &Path) -> Result<Config, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut config: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        if config.data_dir.is_relative() {
+            let base = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            config.data_dir = base.join(&config.data_dir);
+        }
+        config.check()?;
+        Ok(config)
+    }
+
+    /// Everything in it makes sense.
+    pub fn check(&mut self) -> Result<(), String> {
+        self.release_key = self.release_key.trim().to_ascii_lowercase();
+        self.admin_token_sha256 = self.admin_token_sha256.trim().to_ascii_lowercase();
+        if !is_hex64(&self.release_key) {
+            return Err("release_key: 64 hex digits (the release key's public half)".into());
+        }
+        if !is_hex64(&self.admin_token_sha256) {
+            return Err("admin_token_sha256: 64 hex digits (`gameroo-hub token` prints it)".into());
+        }
+        for k in &mut self.extra_server_keys {
+            *k = k.trim().to_ascii_lowercase();
+            if !is_hex64(k) {
+                return Err(format!("extra_server_keys: `{k}` is not 64 hex digits"));
+            }
+        }
+        if self.max_file_mib == 0 || self.max_file_mib > 1024 {
+            return Err("max_file_mib: 1-1024".into());
+        }
+        if self.name.trim().is_empty() || self.name.chars().count() > 64 {
+            return Err("name: 1-64 characters".into());
+        }
+        self.proxies()?;
+        Ok(())
+    }
+
+    /// `trusted_proxy`, read.
+    pub fn proxies(&self) -> Result<Vec<Net>, String> {
+        let Some(s) = self.trusted_proxy.as_deref().map(str::trim).filter(|s| !s.is_empty()) else { return Ok(Vec::new()) };
+        if s.eq_ignore_ascii_case("loopback") {
+            return Ok(vec![Net::parse("127.0.0.0/8").unwrap_or_default(), Net::parse("::1").unwrap_or_default()]);
+        }
+        s.split(',').map(str::trim).filter(|p| !p.is_empty()).map(|p| Net::parse(p).ok_or(format!("trusted_proxy: `{p}` is not an IP or CIDR"))).collect()
+    }
+}
+
+/// An IP network (`192.0.2.0/24`, `::1`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Net {
+    addr: IpAddr,
+    prefix: u8,
+}
+
+impl Default for Net {
+    fn default() -> Net {
+        Net { addr: IpAddr::from([127, 0, 0, 1]), prefix: 32 }
+    }
+}
+
+impl Net {
+    pub fn parse(s: &str) -> Option<Net> {
+        let (ip, prefix) = match s.split_once('/') {
+            Some((ip, p)) => (ip, Some(p.parse::<u8>().ok()?)),
+            None => (s, None),
+        };
+        let addr = canonical(ip.trim().parse().ok()?);
+        let most = if addr.is_ipv4() { 32 } else { 128 };
+        let prefix = prefix.unwrap_or(most);
+        (prefix <= most).then_some(Net { addr, prefix })
+    }
+
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        match (self.addr, canonical(ip)) {
+            (IpAddr::V4(n), IpAddr::V4(a)) => {
+                let mask = if self.prefix == 0 { 0 } else { u32::MAX << (32 - self.prefix) };
+                u32::from(n) & mask == u32::from(a) & mask
+            }
+            (IpAddr::V6(n), IpAddr::V6(a)) => {
+                let mask = if self.prefix == 0 { 0 } else { u128::MAX << (128 - self.prefix) };
+                u128::from(n) & mask == u128::from(a) & mask
+            }
+            _ => false,
+        }
+    }
+}
+
+/// `::ffff:a.b.c.d` as plain IPv4.
+pub fn canonical(ip: IpAddr) -> IpAddr {
+    ip.to_canonical()
+}
+
+/// The client behind `peer`: the peer itself, unless it is a trusted proxy;
+/// then `X-Forwarded-For` read from the right, skipping trusted hops.
+pub fn client_ip(peer: IpAddr, forwarded: Option<&str>, proxies: &[Net]) -> IpAddr {
+    let peer = canonical(peer);
+    if !proxies.iter().any(|n| n.contains(peer)) {
+        return peer;
+    }
+    let Some(hops) = forwarded else { return peer };
+    let mut last = peer;
+    for hop in hops.rsplit(',').map(str::trim).filter(|h| !h.is_empty()) {
+        let Ok(ip) = hop.parse::<IpAddr>() else { return last };
+        let ip = canonical(ip);
+        if !proxies.iter().any(|n| n.contains(ip)) {
+            return ip;
+        }
+        last = ip;
+    }
+    last
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forwarded_for_is_read_only_from_a_trusted_proxy() {
+        let proxies = vec![Net::parse("127.0.0.1").unwrap(), Net::parse("192.0.2.0/24").unwrap()];
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert_eq!(client_ip(ip("198.51.100.7"), Some("203.0.113.1"), &proxies), ip("198.51.100.7"));
+        assert_eq!(client_ip(ip("127.0.0.1"), Some("203.0.113.1, 198.51.100.2"), &proxies), ip("198.51.100.2"));
+        assert_eq!(client_ip(ip("127.0.0.1"), Some("203.0.113.1, 192.0.2.3"), &proxies), ip("203.0.113.1"));
+        assert_eq!(client_ip(ip("127.0.0.1"), None, &proxies), ip("127.0.0.1"));
+        assert_eq!(client_ip(ip("127.0.0.1"), Some("junk"), &proxies), ip("127.0.0.1"));
+        assert_eq!(client_ip(ip("::ffff:127.0.0.1"), Some("2001:db8::1"), &proxies), ip("2001:db8::1"));
+        assert_eq!(client_ip(ip("127.0.0.1"), Some("203.0.113.1"), &[]), ip("127.0.0.1"));
+    }
+
+    #[test]
+    fn a_config_is_checked() {
+        let good = format!("release_key = \"{}\"\nadmin_token_sha256 = \"{}\"\ntrusted_proxy = \"127.0.0.1\"\n", "a".repeat(64), "B".repeat(64));
+        let mut c: Config = toml::from_str(&good).unwrap();
+        c.check().unwrap();
+        assert_eq!(c.admin_token_sha256, "b".repeat(64));
+        assert_eq!(c.bind, "127.0.0.1:8080");
+        assert!(toml::from_str::<Config>(&format!("{good}typo = 1\n")).is_err());
+        let mut bad: Config = toml::from_str(&good.replace("127.0.0.1", "not an ip")).unwrap();
+        assert!(bad.check().is_err());
+    }
+}

@@ -46,8 +46,8 @@
 | EEBA5EB63ACE1175 | IS_DOOR_CLOSED | bool IS_DOOR_CLOSED(Any p0) | db | title+0x3cd3fe0 |
 | 53E6C6D4AD58F0D5 |  | slots `q f` -> `q` |  | title+0x3cd4040 |
 | 1FC35DBBC3E4B1EF |  | slots `v` -> `q` |  | title+0x3cd40a0 |
-| B5D931480F975EE7 | CREATE_OBJECT | Any CREATE_OBJECT(uint64_t model, Vector3 pos, bool p2, bool p3, bool p4, bool p5, int p6, Any p7, int p8) | ours | title+0x4C129C0 (guess by order in the OBJECT file: before CREATE_OBJECT_NO_OFFSET, after nothing named). |
-| 62D7F2A8EC299D67 | CREATE_OBJECT_NO_OFFSET | Any CREATE_OBJECT_NO_OFFSET(uint64_t model, Vector3 pos, bool p2, bool p3, bool p4, int p5, Any p6, int p7) | ours | title+0x4C12A70 (guess by order). |
+| B5D931480F975EE7 | CREATE_OBJECT | Any CREATE_OBJECT(uint64_t model, Vector3 pos, bool p2, bool p3, bool p4, bool p5, int p6, Any p7, int p8) | ours | title+0x4C129C0 (guess by order in the OBJECT file: before CREATE_OBJECT_NO_OFFSET, after nothing named). NOT VERIFIED: sixm's props call it as (model, pos, false, true, false, false, 0, 0, 0x80000004), the last int taken to be the id box type as the last slot of CREATE_PED and CREATE_VEHICLE is, and find the object with GET_CLOSEST_OBJECT_OF_TYPE by place and model; `mod sixm prop <hex>` reports what happens. |
+| 62D7F2A8EC299D67 | CREATE_OBJECT_NO_OFFSET | Any CREATE_OBJECT_NO_OFFSET(uint64_t model, Vector3 pos, bool p2, bool p3, bool p4, int p5, Any p6, int p7) | ours | title+0x4C12A70 (guess by order). NOT VERIFIED: sixm's props try it as (model, pos, false, true, false, 0, 0, 0x80000004) when CREATE_OBJECT made nothing. |
 | C22A05A7045F73AF | CREATE_PICKUP | Entity CREATE_PICKUP(int p0, Entity p1, int p2, int p3, int p4, Any p5, int p6, float p7, Entity p8, int p9) | db | title+0x4c12ca0 |
 | 406466F555530CC3 | _DAMAGE_OBJECT_FRAGMENT_BY_INDEX | void _DAMAGE_OBJECT_FRAGMENT_BY_INDEX(Object p0, int p1) | db | title+0x4c12d80 |
 | 78DD3D9C6CE6EBD9 | DELETE_OBJECT | void DELETE_OBJECT(Any p0) | db | title+0x4c12de0 |

@@ -23,7 +23,9 @@
 //!   Backspace, "\27" Escape), `input.pressed(key)`, `input.down(key)`
 //!   (keys: a letter or digit, "enter", "escape", "tab", "space",
 //!   "backspace", "up", "down", "left", "right", "pageup", "pagedown",
-//!   "home", "end", "slash", "f1".."f12");
+//!   "home", "end", "slash", "f1".."f12", "mouse1".."mouse5"), `input.pad()`,
+//!   `input.wheel()`;
+//! - `props.*` (`crate::props`): objects and vehicles in this game only;
 //! - `me()` (`{id, name}`), `players()`, `player(id)` (`{id, name, pos}`);
 //! - `skin.set(hex)`, `skin.reset()`, `skin.current()`, `teleport.to(x, y, z)`: play as another ped, and be yourself
 //!   again;
@@ -194,6 +196,11 @@ struct Shared {
     /// Wheel notches turned this tick while a resource takes the typing,
     /// up positive: that resource reads them as Page Up and Page Down.
     wheel: i32,
+    /// Wheel notches turned this tick, whoever types (`input.wheel`).
+    turned: i32,
+    /// The mouse buttons down this tick and the last ([`MOUSE`] bits).
+    mouse: u8,
+    mouse_was: u8,
     /// What to send once the calls are done (the network's lock is not to be
     /// taken inside them).
     out: Vec<Out>,
@@ -595,6 +602,7 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
         rt.finish_change(|rt, name| rt.stop(m, name));
         let typing = rt.shared.borrow().typist().is_some() || crate::console::is_open() || crate::menu::is_open();
         crate::gamemode::tick(m, typing);
+        crate::props::tick(m);
         {
             let mut s = rt.shared.borrow_mut();
             s.me = view.as_ref().and_then(|v| v.id).map(|id| (id, crate::net::name(m)));
@@ -765,10 +773,53 @@ fn held_controls(m: &Mod) -> [u64;5] {
     bits
 }
 
+/// The mouse buttons `mouse1` to `mouse5` (left, right, middle, back,
+/// forward) as virtual keys. larp reports none of them as keys, so they are
+/// read from Windows once a tick ([`mouse_buttons`]).
+const MOUSE: [u32; 5] = [0x01, 0x02, 0x04, 0x05, 0x06];
+
+/// Which mouse buttons are down, a bit each in [`MOUSE`]'s order.
+fn mouse_buttons() -> u8 {
+    MOUSE.iter().enumerate().fold(0, |bits, (i, k)| if crate::keys::mouse_down(*k) { bits | 1 << i } else { bits })
+}
+
+/// The bit of mouse button `vk` in [`mouse_buttons`], if it is one.
+fn mouse_bit(vk: u32) -> Option<u8> {
+    MOUSE.iter().position(|k| *k == vk).map(|i| 1 << i)
+}
+
+/// The pad as `input.pad` gives it: buttons as booleans, sticks -1 to 1
+/// (up positive), triggers 0 to 1.
+fn pad_table(lua: &Lua, p: larp_mod_api::RawPad) -> mlua::Result<Table> {
+    use larp_mod_api::pad;
+    let t = lua.create_table()?;
+    t.set("connected", p.connected != 0)?;
+    for (name, bit) in [
+        ("a", pad::A), ("b", pad::B), ("x", pad::X), ("y", pad::Y),
+        ("lb", pad::LEFT_SHOULDER), ("rb", pad::RIGHT_SHOULDER), ("ls", pad::LEFT_STICK), ("rs", pad::RIGHT_STICK),
+        ("up", pad::UP), ("down", pad::DOWN), ("left", pad::LEFT), ("right", pad::RIGHT),
+        ("menu", pad::MENU), ("view", pad::VIEW),
+    ] {
+        t.set(name, p.buttons & bit != 0)?;
+    }
+    let axis = |v: f32, lo: f32| if v.is_finite() { v.clamp(lo, 1.0) } else { 0.0 };
+    for (name, v) in [("lx", p.left_x), ("ly", p.left_y), ("rx", p.right_x), ("ry", p.right_y)] {
+        t.set(name, axis(v, -1.0))?;
+    }
+    t.set("lt", axis(p.left_trigger, 0.0))?;
+    t.set("rt", axis(p.right_trigger, 0.0))?;
+    Ok(t)
+}
+
 /// A key's name as its virtual key.
 fn key(name: &str) -> Option<u32> {
     let n = name.to_ascii_lowercase();
     Some(match n.as_str() {
+        "mouse1" => MOUSE[0],
+        "mouse2" => MOUSE[1],
+        "mouse3" => MOUSE[2],
+        "mouse4" => MOUSE[3],
+        "mouse5" => MOUSE[4],
         "enter" | "return" => vk::ENTER,
         "escape" | "esc" => vk::ESCAPE,
         "tab" => vk::TAB,
@@ -1027,6 +1078,7 @@ impl Runtime {
         }
         if name == "car-tools" { s.car_tool = None; s.repair = None; }
         crate::gamemode::release(m, name);
+        crate::props::release(m, name);
         s.release_input(name);
         let ks: Vec<u32> = s.panels.keys().copied().collect();
         for k in ks {
@@ -1204,6 +1256,14 @@ impl Runtime {
         }
         let typed: String = if text { m.typed().into_iter().collect() } else { String::new() };
         let wheel = crate::ui::take_wheel_notches();
+        {
+            // For `input.wheel` and the mouse keys: only the game's own.
+            let mut s = self.shared.borrow_mut();
+            let front = crate::controller::foreground();
+            s.turned = if front { wheel } else { 0 };
+            s.mouse_was = s.mouse;
+            s.mouse = if front { mouse_buttons() } else { 0 };
+        }
         if console_open {
             console::typed(m, &typed);
         } else if menu_text {
@@ -1521,22 +1581,50 @@ impl Runtime {
             Ok(holding_input() || console::is_open() || crate::menu::is_open()
                 || crate::nui::captures_game_input())
         })?;
-        let (busy, turned, under) = (others_typing.clone(), wheel, covered.clone());
+        let (busy, turned, under, buttons) = (others_typing.clone(), wheel, covered.clone(), self.shared.clone());
         vm.function("input", "pressed", move |_, k: String| {
             let vk = key(&k).ok_or_else(|| mlua::Error::runtime(format!("no key `{k}`")))?;
+            let pressed = match mouse_bit(vk) {
+                Some(bit) => {
+                    let s = buttons.borrow();
+                    s.mouse & bit != 0 && s.mouse_was & bit == 0
+                }
+                None => mm.key_pressed(vk) || turned(&k),
+            };
             Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy() && !under()
-                && (mm.key_pressed(vk) || turned(&k)))
+                && pressed)
         })?;
-        let (mm, busy, under) = (m.clone(), others_typing, covered);
+        let (mm, busy, under, buttons) = (m.clone(), others_typing.clone(), covered.clone(), self.shared.clone());
         vm.function("input", "down", move |_, k: String| {
             let vk = key(&k).ok_or_else(|| mlua::Error::runtime(format!("no key `{k}`")))?;
+            let down = match mouse_bit(vk) {
+                Some(bit) => buttons.borrow().mouse & bit != 0,
+                None => mm.key_down(vk),
+            };
             Ok(!console::is_open()
                 && !crate::menu::is_open()
                 && !crate::nui::captures_game_input()
                 && !busy()
                 && !under()
-                && mm.key_down(vk))
+                && down)
         })?;
+        // The controller and the wheel, under the same gates as the keys.
+        let (busy, under) = (others_typing, covered);
+        let open = Rc::new(move || {
+            !console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy() && !under()
+        });
+        let (mm, may) = (m.clone(), open.clone());
+        vm.function("input", "pad", move |lua, ()| {
+            if !may() || !crate::controller::foreground() {
+                return Ok(Value::Nil);
+            }
+            match crate::pad_source::sample(&mm) {
+                Some(p) => Ok(Value::Table(pad_table(lua, p)?)),
+                None => Ok(Value::Nil),
+            }
+        })?;
+        let shared = self.shared.clone();
+        vm.function("input", "wheel", move |_, ()| Ok(if open() { shared.borrow().turned } else { 0 }))?;
 
         let shared = self.shared.clone();
         let session = self.shared.clone();
@@ -1638,8 +1726,18 @@ impl Runtime {
             crate::gamemode::set_invincible(&mm, &owner, on).map_err(mlua::Error::runtime)
         })?;
         let (mm, owner) = (m.clone(), name.clone());
-        vm.function("ped", "noclip", move |_, on: bool| {
-            crate::gamemode::set_noclip(&mm, &owner, on).map_err(mlua::Error::runtime)
+        vm.function("ped", "noclip", move |_, (on, opts): (bool, Option<mlua::Table>)| {
+            let flight = match opts {
+                Some(t) => Some(crate::gamemode::Flight {
+                    keys: t.get::<Option<bool>>("keys")?.unwrap_or(true),
+                    speed: t.get::<Option<f32>>("speed")?.unwrap_or(f32::NAN),
+                }),
+                None => None,
+            };
+            crate::gamemode::set_noclip(&mm, &owner, on, flight).map_err(mlua::Error::runtime)
+        })?;
+        vm.function("ped", "fly", move |_, (forward, right, up, fast): (f32, f32, f32, Option<f32>)| {
+            crate::gamemode::set_steer(forward, right, up, fast.unwrap_or(1.0)).map_err(mlua::Error::runtime)
         })?;
         let mm = m.clone();
         vm.function("ped", "vehicle", move |_, ()| {
@@ -1693,6 +1791,8 @@ impl Runtime {
             crate::gamemode::set_lights(&owner, out);
             Ok(())
         })?;
+        // Forge's props: this game's own objects and vehicles (`crate::props`).
+        crate::props::register(vm, m, &name)?;
         vm.set("FORK", crate::gamemode::FORK)?;
         vm.set("FORK_BUILD", crate::update::RELEASE)?;
         if b.name == "car-tools" {

@@ -24,6 +24,9 @@
 //! - `players()`, `player(id)` (`{id, name, key, pos}`), `notice(id, text)`,
 //!   `kick(id, reason)`, `is_admin(id)` (the console, id 0, is);
 //! - `store.get(key)`, `store.set(key, value)`: kept between runs.
+//! - `data.read`, `data.write`, `data.list`, `data.remove`, `data.rename`,
+//!   `data.exists`: the resource's own files in its `data/` folder
+//!   (`crate::data`).
 //! - `set_zone(id, n)`: moves a player to zone `n`, a separate copy of the
 //!   world (players and cars are seen only within one); `player(id).zone`;
 //! - `commands()`: every resource's commands (`{name, help, restricted,
@@ -571,6 +574,7 @@ impl Host {
             let cars = Cars(self.handle.clone(), Arc::new(()));
             self.api(&vm, cars.1.clone())?;
             store_api(&vm, dir.join("store.json"))?;
+            crate::data::api(&vm, dir.join("data"))?;
             if name == "weapons" {
                 vm.set("weapon_list", read(&dir, "weapons.txt")?)?;
             }

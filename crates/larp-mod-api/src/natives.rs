@@ -1956,11 +1956,15 @@ pub mod object {
     /// `Any CREATE_OBJECT(uint64_t model, Vector3 pos, bool p2, bool p3, bool p4, bool p5, int p6, Any p7, int p8)`
     ///
     /// title+0x4C129C0 (guess by order in the OBJECT file: before CREATE_OBJECT_NO_OFFSET, after nothing
-    /// named).
+    /// named). NOT VERIFIED: sixm's props call it as (model, pos, false, true, false, false, 0, 0,
+    /// 0x80000004), the last int taken to be the id box type as the last slot of CREATE_PED and
+    /// CREATE_VEHICLE is, and find the object with GET_CLOSEST_OBJECT_OF_TYPE by place and model; `mod
+    /// sixm prop <hex>` reports what happens.
     pub const CREATE_OBJECT: u64 = 0xb5d931480f975ee7;
     /// `Any CREATE_OBJECT_NO_OFFSET(uint64_t model, Vector3 pos, bool p2, bool p3, bool p4, int p5, Any p6, int p7)`
     ///
-    /// title+0x4C12A70 (guess by order).
+    /// title+0x4C12A70 (guess by order). NOT VERIFIED: sixm's props try it as (model, pos, false, true,
+    /// false, 0, 0, 0x80000004) when CREATE_OBJECT made nothing.
     pub const CREATE_OBJECT_NO_OFFSET: u64 = 0x62d7f2a8ec299d67;
 }
 
