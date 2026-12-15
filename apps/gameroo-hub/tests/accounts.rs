@@ -53,7 +53,8 @@ fn start(name: &str) -> Hub {
 /// A new client address, from the documentation range (2001:db8::/32).
 fn new_ip() -> String {
     static N: AtomicU32 = AtomicU32::new(1);
-    format!("2001:db8::{:x}", N.fetch_add(1, Ordering::Relaxed))
+    // Each in its own /64: that is what the hub counts as one client.
+    format!("2001:db8:{:x}::1", N.fetch_add(1, Ordering::Relaxed))
 }
 
 /// Status, `Retry-After`, and the JSON answer (Null if none).
@@ -248,6 +249,53 @@ fn failed_sign_ins_slow_down() {
 }
 
 /// Links `id`'s key to the account behind `token`: the status and answer.
+#[test]
+fn sign_ins_sent_together_get_no_extra_guesses() {
+    let hub = start("throttle-together");
+    hub.register("Quokka", "quokka@example.com", PW);
+    // Twelve wrong guesses at once, each from its own address: one login is
+    // checked at a time, so they can't all slip in ahead of the wait.
+    let url = format!("{}/v1/auth/login", hub.url);
+    let codes: Vec<u16> = std::thread::scope(|s| {
+        let tries: Vec<_> = (0..12)
+            .map(|i| {
+                let url = &url;
+                s.spawn(move || call("POST", url, &new_ip(), None, Some(&json!({ "login": "quokka", "password": format!("guess number {i}") }))).0)
+            })
+            .collect();
+        tries.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let wrong = codes.iter().filter(|&&c| c == 401).count();
+    assert!(codes.iter().all(|c| [401, 429].contains(c)), "{codes:?}");
+    assert!((1..=5).contains(&wrong), "at most the free failures were checked: {codes:?}");
+    // The checks under way are let go of: the right password gets in after the wait.
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    hub.token("quokka", PW);
+}
+
+#[test]
+fn an_ipv6_network_is_one_client() {
+    let hub = start("throttle-address");
+    hub.register("Numbat", "numbat@example.com", PW);
+    let login = |ip: &str, name: &str, pw: &str| call("POST", &format!("{}/v1/auth/login", hub.url), ip, None, Some(&json!({ "login": name, "password": pw }))).0;
+    // Forty addresses in one /64 share one bucket: the burst, then a wait.
+    let codes: Vec<u16> = (0..40).map(|i| login(&format!("2001:db8:ffff:1::{:x}", i + 1), &format!("nobody{i}"), "not it at all")).collect();
+    assert_eq!(codes.iter().filter(|&&c| c == 401).count(), 20, "{codes:?}");
+    assert_eq!(codes.iter().filter(|&&c| c == 429).count(), 20, "{codes:?}");
+    // The /64 beside it is someone else.
+    assert_eq!(login("2001:db8:ffff:2::1", "numbat", PW), 200);
+}
+
+#[test]
+fn a_map_body_is_not_read_from_a_stranger() {
+    let hub = start("body-after-auth");
+    // 401 for both, whatever the body: it is checked first.
+    for path in ["/v1/community/m-abc-1234", "/v1/maps/m-abc-1234"] {
+        let (s, _, v) = call("PUT", &format!("{}{path}", hub.url), &new_ip(), None, Some(&json!({ "map": "x".repeat(200_000) })));
+        assert_eq!(s, 401, "{path}: {v}");
+    }
+}
+
 fn link(hub: &Hub, token: &str, user: i64, id: &Identity) -> (u16, Value) {
     let (s, c) = hub.get("/v1/me/key-challenge", Some(token));
     assert_eq!(s, 200, "{c}");

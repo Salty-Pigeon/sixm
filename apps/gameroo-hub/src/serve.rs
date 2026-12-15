@@ -33,6 +33,8 @@ use crate::page;
 const MAX_BEAT: usize = 32 * 1024;
 /// The biggest publish body: the manifest, escaped, and its signature.
 const MAX_PUBLISH: usize = 1 << 20;
+/// How long a checked sender has to send a body read by `read_body`.
+const BODY_WAIT: Duration = Duration::from_secs(60);
 
 /// What requests a bucket counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -139,6 +141,28 @@ pub(crate) fn error(status: StatusCode, why: impl Into<String>) -> Response {
     reply(status, json!({ "error": why.into() }))
 }
 
+/// The address a limit is kept for. An IPv6 client holds a whole /64, so
+/// the /64 is the client: counting each address would be no limit at all.
+pub(crate) fn limit_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6((u128::from(v6) & !u128::from(u64::MAX)).into()),
+        },
+        v4 => v4,
+    }
+}
+
+/// A body read only once its sender is known, so that a stranger can't make
+/// the hub hold megabytes (the `Bytes` extractor reads it before the handler runs).
+pub(crate) async fn read_body(body: Body, most: usize) -> Result<Bytes, Response> {
+    match tokio::time::timeout(BODY_WAIT, axum::body::to_bytes(body, most)).await {
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(_)) => Err(error(StatusCode::PAYLOAD_TOO_LARGE, "the body is too big")),
+        Err(_) => Err(error(StatusCode::REQUEST_TIMEOUT, "the body took too long")),
+    }
+}
+
 /// Writes `bytes` to `path` whole or not at all: a file beside it, then renamed over it.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -192,6 +216,14 @@ impl Hub {
         };
         for dir in [hub.files_dir(), hub.channels_dir()] {
             std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        // An upload cut short (a dropped connection, a restart) leaves its part file.
+        if let Ok(files) = std::fs::read_dir(hub.files_dir()) {
+            for f in files.flatten() {
+                if f.file_name().to_str().is_some_and(|n| n.starts_with(".upload-")) {
+                    let _ = std::fs::remove_file(f.path());
+                }
+            }
         }
         hub.load()?;
         Ok(hub)
@@ -262,7 +294,7 @@ impl Hub {
         let (per_min, burst) = class.rate();
         let mut buckets = self.buckets.lock().unwrap();
         let now = Instant::now();
-        let b = buckets.entry((ip, class)).or_insert(Bucket { tokens: burst, at: now });
+        let b = buckets.entry((limit_ip(ip), class)).or_insert(Bucket { tokens: burst, at: now });
         b.tokens = (b.tokens + now.duration_since(b.at).as_secs_f64() * per_min / 60.0).min(burst);
         b.at = now;
         if b.tokens >= 1.0 {

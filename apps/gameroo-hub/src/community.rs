@@ -17,7 +17,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path as UrlPath, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -26,8 +26,8 @@ use serde_json::{Value, json};
 
 use crate::accounts::{Fail, now};
 use crate::auth::{accounts, blocking, signed_in};
-use crate::maps::{MAX_MAP, check_map, valid_id, valid_mode};
-use crate::serve::{Class, Hub, error, reply, write_atomic};
+use crate::maps::{MAX_BODY, MAX_MAP, check_map, valid_id, valid_mode};
+use crate::serve::{Class, Hub, error, read_body, reply, write_atomic};
 
 /// The most maps one account may have submitted at a time (a super admin: any).
 pub const MAX_PER_PLAYER: u64 = 10;
@@ -154,7 +154,7 @@ struct Submit {
 }
 
 /// `PUT /v1/community/{id}`: submits a map, or updates the account's own.
-pub async fn put(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, UrlPath(id): UrlPath<String>, body: Bytes) -> Response {
+pub async fn put(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, UrlPath(id): UrlPath<String>, body: Body) -> Response {
     if let Err(r) = accounts(&hub).and_then(|_| hub.admit(peer, &headers, Class::Auth)) {
         return r;
     }
@@ -169,6 +169,10 @@ pub async fn put(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<Soc
     if !valid_id(&id) {
         return error(StatusCode::BAD_REQUEST, "not a Forge map id");
     }
+    let body = match read_body(body, MAX_BODY).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
     let s: Submit = match serde_json::from_slice(&body) {
         Ok(s) => s,
         Err(e) => return error(StatusCode::BAD_REQUEST, format!("the body isn't {{ map, description, modes }}: {e}")),

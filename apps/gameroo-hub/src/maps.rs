@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use axum::body::Bytes;
+use axum::body::Body;
 use axum::extract::{ConnectInfo, Path as UrlPath, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::accounts::now;
 use crate::auth::signed_in;
-use crate::serve::{Class, Hub, error, reply, write_atomic};
+use crate::serve::{Class, Hub, error, read_body, reply, write_atomic};
 
 /// The biggest map, as JSON.
 pub const MAX_MAP: usize = 4 << 20;
@@ -228,7 +228,7 @@ pub async fn put(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     UrlPath(id): UrlPath<String>,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     let by = match publisher(&hub, peer, &headers).await {
         Ok(by) => by,
@@ -236,6 +236,10 @@ pub async fn put(
     };
     let m = match maps(&hub) {
         Ok(m) => m,
+        Err(r) => return r,
+    };
+    let body = match read_body(body, MAX_BODY).await {
+        Ok(b) => b,
         Err(r) => return r,
     };
     let p: Publish = match serde_json::from_slice(&body) {

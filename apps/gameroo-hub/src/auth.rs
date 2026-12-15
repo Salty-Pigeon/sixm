@@ -4,9 +4,11 @@
 //! Store work and password hashing run on blocking threads; at most a few
 //! hashes at once, so a burst of sign-ins can't use up the memory.
 
-use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path as UrlPath, State};
@@ -19,7 +21,7 @@ use gameroo_channel::account::link_message;
 use gameroo_channel::is_hex64;
 
 use crate::accounts::{self, Db, Fail, User, clean_label, hash_password, needs_rehash, now, token_hash, verify_password};
-use crate::serve::{Class, Hub, error, reply};
+use crate::serve::{Class, Hub, error, limit_ip, reply};
 
 /// The biggest account request body.
 pub const MAX_BODY: usize = 4 * 1024;
@@ -31,16 +33,65 @@ const FREE_FAILURES: u32 = 5;
 const MAX_WAIT: u64 = 15 * 60;
 /// Failures are forgotten this long after the last one.
 const FORGET_FAILURES: u64 = 3600;
+/// Wrong passwords from one address (any accounts) before it has to wait:
+/// more than one person's worth, as a household or a cafe shares an address.
+const FREE_FAILURES_IP: u32 = 30;
+/// The most logins and addresses failures are kept for.
+const MOST_FAILURES: usize = 100_000;
 /// Password hashes worked out at once.
 const HASHING_AT_ONCE: usize = 4;
+/// Requests that may wait for a hash, and for how long: past that the hub
+/// says it is busy, and a flood of sign-ins holds no more than this.
+const HASHING_QUEUE: usize = 32;
+const HASHING_WAIT: Duration = Duration::from_secs(10);
 
 const WRONG_LOGIN: &str = "Wrong email/name or password.";
 
-/// Sign-in failures for one login.
+/// Sign-in failures for one login, or one address.
 struct Failures {
     count: u32,
     last: u64,
     until: u64,
+}
+
+/// Who has to wait, and whose password is being checked this moment.
+#[derive(Default)]
+struct Throttle {
+    failures: HashMap<String, Failures>,
+    /// One check at a time for a login: requests sent together would all
+    /// get past a wait that only starts when the first of them fails.
+    trying: HashSet<String>,
+}
+
+/// A password check under way: `begin` gives it, and dropping it lets the
+/// next one for that login start.
+pub(crate) struct Trying {
+    hub: Arc<Hub>,
+    key: String,
+    ip: Option<String>,
+}
+
+impl Trying {
+    fn failed(&self, a: &Accounts, at: u64) {
+        a.failed(&self.key, at, FREE_FAILURES);
+        if let Some(ip) = &self.ip {
+            a.failed(ip, at, FREE_FAILURES_IP);
+        }
+    }
+
+    /// A right password clears the login's failures; the address keeps
+    /// its own, or one good account would let it guess at the others.
+    fn succeeded(&self, a: &Accounts) {
+        a.throttle.lock().unwrap().failures.remove(&self.key);
+    }
+}
+
+impl Drop for Trying {
+    fn drop(&mut self) {
+        if let Some(a) = &self.hub.accounts {
+            a.throttle.lock().unwrap_or_else(|e| e.into_inner()).trying.remove(&self.key);
+        }
+    }
 }
 
 pub struct Accounts {
@@ -49,9 +100,10 @@ pub struct Accounts {
     /// so that takes as long as a wrong password.
     dummy: String,
     hashing: tokio::sync::Semaphore,
+    hashing_queue: AtomicUsize,
     /// Each account's open key-link challenge, and when it runs out.
     challenges: Mutex<HashMap<i64, (String, u64)>>,
-    failures: Mutex<HashMap<String, Failures>>,
+    throttle: Mutex<Throttle>,
     registration_open: bool,
 }
 
@@ -63,8 +115,9 @@ impl Accounts {
             db: Mutex::new(db),
             dummy,
             hashing: tokio::sync::Semaphore::new(HASHING_AT_ONCE),
+            hashing_queue: AtomicUsize::new(0),
             challenges: Mutex::new(HashMap::new()),
-            failures: Mutex::new(HashMap::new()),
+            throttle: Mutex::new(Throttle::default()),
             registration_open,
         })
     }
@@ -78,30 +131,70 @@ impl Accounts {
         self.db(f)
     }
 
-    /// How long `login` must wait before trying again, if at all.
-    fn waiting(&self, login: &str, at: u64) -> Option<u64> {
-        let f = self.failures.lock().unwrap();
-        f.get(login).map(|f| f.until.saturating_sub(at)).filter(|&w| w > 0)
+    /// Starts a password check for `key` (a login, or an account changing
+    /// its password), from `ip` when that counts too. Says to wait when the
+    /// key or the address has failed too often, or when a check for the key
+    /// is under way. The wait and the start are one step under the lock.
+    fn begin(&self, hub: &Arc<Hub>, key: String, ip: Option<IpAddr>, at: u64) -> Result<Trying, Response> {
+        let ip = ip.map(|ip| format!("ip:{}", limit_ip(ip)));
+        let mut t = self.throttle.lock().unwrap();
+        let waits = |k: &str| t.failures.get(k).map(|f| f.until.saturating_sub(at)).filter(|&w| w > 0);
+        if let Some(w) = waits(&key).or_else(|| ip.as_deref().and_then(waits)) {
+            return Err(wait(w));
+        }
+        if !t.trying.insert(key.clone()) {
+            return Err(wait(1));
+        }
+        Ok(Trying { hub: hub.clone(), key, ip })
     }
 
-    /// One more failure for `login`: after a few, a wait that doubles.
-    fn failed(&self, login: &str, at: u64) {
-        let mut all = self.failures.lock().unwrap();
-        let f = all.entry(login.to_owned()).or_insert(Failures { count: 0, last: at, until: 0 });
+    /// One more failure for `key`: after `free` of them, a wait that doubles.
+    fn failed(&self, key: &str, at: u64, free: u32) {
+        let mut t = self.throttle.lock().unwrap();
+        if !t.failures.contains_key(key) && t.failures.len() >= MOST_FAILURES {
+            // Full: what isn't holding anyone back goes first.
+            t.failures.retain(|_, f| f.until > at);
+            if t.failures.len() >= MOST_FAILURES {
+                return;
+            }
+        }
+        let f = t.failures.entry(key.to_owned()).or_insert(Failures { count: 0, last: at, until: 0 });
         f.count += 1;
         f.last = at;
-        if f.count >= FREE_FAILURES {
-            f.until = at + (1u64 << (f.count - FREE_FAILURES).min(10)).min(MAX_WAIT);
+        if f.count >= free {
+            f.until = at + (1u64 << (f.count - free).min(10)).min(MAX_WAIT);
         }
     }
 
-    fn succeeded(&self, login: &str) {
-        self.failures.lock().unwrap().remove(login);
+    /// A turn at hashing a password. Few wait for one, and not for long:
+    /// the rest are told the hub is busy and hold nothing.
+    async fn hashing_turn(&self) -> Result<tokio::sync::SemaphorePermit<'_>, Response> {
+        struct Queued<'a>(&'a AtomicUsize);
+        impl Drop for Queued<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+        let busy = || {
+            let mut r = error(StatusCode::SERVICE_UNAVAILABLE, "The hub is busy: try again in a moment.");
+            r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(5u64));
+            r
+        };
+        let queued = Queued(&self.hashing_queue);
+        if self.hashing_queue.fetch_add(1, Ordering::Relaxed) >= HASHING_QUEUE {
+            return Err(busy());
+        }
+        let turn = tokio::time::timeout(HASHING_WAIT, self.hashing.acquire()).await;
+        drop(queued);
+        match turn {
+            Ok(Ok(permit)) => Ok(permit),
+            _ => Err(busy()),
+        }
     }
 
     /// Forgets old failures and challenges; drops run-out sessions.
     pub fn tidy(&self, at: u64) {
-        self.failures.lock().unwrap().retain(|_, f| at.saturating_sub(f.last) < FORGET_FAILURES || f.until > at);
+        self.throttle.lock().unwrap().failures.retain(|_, f| at.saturating_sub(f.last) < FORGET_FAILURES || f.until > at);
         self.challenges.lock().unwrap().retain(|_, (_, until)| *until > at);
     }
 
@@ -215,7 +308,10 @@ pub async fn register(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInf
     if let Err(f) = checked {
         return fail(f);
     }
-    let _hashing = a.hashing.acquire().await;
+    let _hashing = match a.hashing_turn().await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
     let made = blocking(&hub, move |a| {
         let hash = hash_password(&r.password).map_err(|e| Fail::new(500, None, e))?;
         let u = a.db(|db| db.create_user(&r.display_name, &r.email, &hash, now()))?;
@@ -241,9 +337,10 @@ pub async fn login(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<S
         Ok(a) => a,
         Err(r) => return r,
     };
-    if let Err(r) = hub.admit(peer, &headers, Class::Auth) {
-        return r;
-    }
+    let ip = match hub.admit(peer, &headers, Class::Auth) {
+        Ok(ip) => ip,
+        Err(r) => return r,
+    };
     let r: Login = match parse(&body) {
         Ok(r) => r,
         Err(r) => return r,
@@ -252,20 +349,25 @@ pub async fn login(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<S
     if login.is_empty() || login.len() > 254 || r.password.len() > 1024 {
         return error(StatusCode::UNAUTHORIZED, WRONG_LOGIN);
     }
-    if let Some(w) = a.waiting(&login, now()) {
-        return wait(w);
-    }
-    let _hashing = a.hashing.acquire().await;
+    // "login:" keeps a login apart from the other keys, whatever is typed.
+    let trying = match a.begin(&hub, format!("login:{login}"), Some(ip), now()) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let _hashing = match a.hashing_turn().await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
     let done = blocking(&hub, move |a| {
         let found = a.db(|db| db.find(&login))?;
         // No such account: the dummy hash is checked all the same.
         let hash = found.as_ref().map_or(a.dummy.as_str(), |(_, h)| h.as_str());
         let good = verify_password(hash, &r.password);
         let Some((u, hash)) = found.filter(|_| good) else {
-            a.failed(&login, now());
+            trying.failed(a, now());
             return Err(Fail::new(401, None, WRONG_LOGIN));
         };
-        a.succeeded(&login);
+        trying.succeeded(a);
         if u.disabled {
             return Err(Fail::new(403, None, "This account is disabled."));
         }
@@ -359,22 +461,25 @@ pub async fn password(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInf
         Err(r) => return r,
     };
     // Guessing the current password through a stolen session is throttled too.
-    let throttle = format!("#{}", u.id);
-    if let Some(w) = a.waiting(&throttle, now()) {
-        return wait(w);
-    }
     if let Err(f) = accounts::check_new_password(&r.new, &u.email, &u.display_name) {
         return fail(Fail { field: Some("new"), ..f });
     }
-    let _hashing = a.hashing.acquire().await;
+    let trying = match a.begin(&hub, format!("account:{}", u.id), None, now()) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let _hashing = match a.hashing_turn().await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
     let done = blocking(&hub, move |a| {
         let (_, hash) = a.db(|db| db.find(&u.email))?.ok_or_else(|| Fail::new(401, None, "the session has ended: sign in again"))?;
         if !verify_password(&hash, &r.current) {
-            a.failed(&throttle, now());
+            trying.failed(a, now());
             // 403, not 401: the session is fine, the password isn't.
             return Err(Fail::new(403, Some("current"), "That isn't your current password."));
         }
-        a.succeeded(&throttle);
+        trying.succeeded(a);
         let new = hash_password(&r.new).map_err(|e| Fail::new(500, None, e))?;
         a.db(|db| db.set_password_hash(u.id, &new, now()))?;
         let ended = a.db(|db| db.drop_sessions(u.id, Some(&session)))?;

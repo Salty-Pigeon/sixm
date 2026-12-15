@@ -42,7 +42,7 @@ fn start(name: &str) -> Hub {
 
 fn new_ip() -> String {
     static N: AtomicU32 = AtomicU32::new(1);
-    format!("2001:db8::1:{:x}", N.fetch_add(1, Ordering::Relaxed))
+    format!("2001:db8:1:{:x}::1", N.fetch_add(1, Ordering::Relaxed))
 }
 
 fn agent() -> ureq::Agent {

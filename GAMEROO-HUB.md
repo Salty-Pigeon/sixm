@@ -176,7 +176,7 @@ Status codes for admin requests:
 
 A file upload answers `201` when the file is stored and `200` when the hub already has it.
 
-Rate limits are per IP: separate token buckets for reads, heartbeats, admin requests, account changes (sign-in and the like) and new accounts. Request bodies are capped.
+Rate limits are per IP (an IPv6 /64 counts as one address): separate token buckets for reads, heartbeats, admin requests, account changes (sign-in and the like) and new accounts. Request bodies are capped.
 
 ### Accounts
 
@@ -216,11 +216,13 @@ Signing in:
 - A disabled account gets `403`, but only when the password is right.
 - Failures are counted per login, whether or not the account exists. Five are free. After that the login waits 1 s, then 2 s, 4 s and so on, up to 15 minutes, and is answered `429` with `Retry-After` until then. A success clears the count.
 - A wrong `current` password on `/v1/me/password` is throttled the same way, per account.
+- One password check runs at a time for a login. A second sign-in for it sent meanwhile gets `429`, so requests sent together get no extra guesses.
+- An address (or IPv6 /64) with 30 wrong passwords, at any accounts, waits the same doubling way.
 
 Password hashes:
 - argon2id (19 MiB, 2 passes, 1 lane), kept as PHC strings.
 - A hash made with other settings is made again at the next sign-in.
-- At most 4 hashes are worked out at once.
+- At most 4 hashes are worked out at once. Up to 32 requests wait for one, for at most 10 s; the rest get `503` and `Retry-After`.
 
 Linking a SixM key:
 - The signed message names the account and the purpose, so a signature can't be reused for another account or taken for something else the key signs.
