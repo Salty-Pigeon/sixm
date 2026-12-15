@@ -910,6 +910,19 @@ pub fn ground(m: &Mod, at: Vector3) -> Option<f32> {
     (found && z[0].is_finite() && z[0].abs() < 100_000.0).then_some(z[0])
 }
 
+/// `props.water(x, y, z)`: the water's surface height at a place, or None
+/// where there is none (land). EXPERIMENTAL (not live-tested):
+/// `GET_WATER_HEIGHT_NO_WAVES(pos, &height)`, else `GET_WATER_HEIGHT`, the
+/// same shape as the ground probe. Sea, lakes, rivers and pools alike.
+pub fn water(m: &Mod, at: Vector3) -> Option<f32> {
+    for native in [n::GET_WATER_HEIGHT_NO_WAVES, n::GET_WATER_HEIGHT] {
+        let mut h = [f32::NAN; 4];
+        let Some(r) = m.call(native, &Args::new().vector(at).ptr(h.as_mut_ptr())) else { continue };
+        return (r.bool() && h[0].is_finite() && h[0].abs() < 100_000.0).then_some(h[0]);
+    }
+    None
+}
+
 // ---- the probe
 
 /// `props.probe(hex)` and `mod sixm prop <hex>`: tries making `hex` in front
@@ -1149,6 +1162,13 @@ pub fn register(vm: &sixm_script::Vm, m: &Mod, owner: &str) -> Result<(), String
             return Err(mlua::Error::runtime("not a place"));
         }
         Ok(ground(&mm, Vector3::new(x as f32, y as f32, z as f32)))
+    })?;
+    let mm = m.clone();
+    vm.function("props", "water", move |_, (x, y, z): (f64, f64, f64)| {
+        if ![x, y, z].iter().all(|v| v.is_finite() && v.abs() < LIMIT) {
+            return Err(mlua::Error::runtime("not a place"));
+        }
+        Ok(water(&mm, Vector3::new(x as f32, y as f32, z as f32)))
     })?;
     let mm = m.clone();
     vm.function("props", "probe", move |_, hex: String| Ok(probe(&mm, &hex).unwrap_or_else(|e| format!("error: {e}"))))?;
