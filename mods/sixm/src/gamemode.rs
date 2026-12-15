@@ -207,6 +207,31 @@ pub fn set_noclip(m: &Mod, owner: &str, on: bool, flight: Option<Flight>) -> Res
     Ok(())
 }
 
+/// Whether any resource has the player in noclip.
+pub fn noclipping() -> bool {
+    !holds().noclip.is_empty()
+}
+
+/// A script's teleport while in noclip: the player is already frozen,
+/// unhurt and without collision, flying by setting their position, so the
+/// jump is one more such step, however far or high. (SixM's own teleport is
+/// for a player on foot: it refuses a frozen player, or one more than 2 m
+/// above the ground.) Not from a vehicle.
+pub fn jump_to(m: &Mod, to: Vector3) -> Result<(), String> {
+    if !finite(&[to.x, to.y, to.z]) {
+        return Err("not a place".into());
+    }
+    let ped = me(m)?;
+    if world::vehicle_of(m, ped).is_some() {
+        return Err("get out of the vehicle first".into());
+    }
+    let heading = m.call(n::GET_FINAL_RENDERED_CAM_ROT, &Args::new().int(2)).map_or(0.0, |r| r.vector().z.to_degrees());
+    world::set_coords_heading_no_offset(m, ped, to, heading).ok_or("the game didn't move the player")?;
+    holds().flown = None;
+    m.log(&format!("tp: noclip jump to {to}"));
+    Ok(())
+}
+
 /// `ped.fly(forward, right, up, fast)`: this tick's steer for a steered
 /// noclip (each -1..1, `fast` a speed multiplier 0.1..10). Kept for
 /// [`STEER_FOR`], so a resource steers every tick.

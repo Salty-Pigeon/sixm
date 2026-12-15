@@ -3348,13 +3348,13 @@ pub mod object {
     pub fn set_object_targettable_focus(m: &Mod, p0: Guid, p1: bool, p2: bool) -> Option<()> {
         m.call(crate::natives::object::_SET_OBJECT_TARGETTABLE_FOCUS, &Args::new().guid(p0).bool(p1).bool(p2)).map(|_| ())
     }
-    /// `Any CREATE_OBJECT(uint64_t model, Vector3 pos, bool p2, bool p3, bool p4, bool p5, int p6, Any p7, int p8)`
-    pub fn create_object(m: &Mod, model: u64, pos: Vector3, p2: bool, p3: bool, p4: bool, p5: bool, p6: i32, p7: u64, p8: i32) -> Option<u64> {
-        m.call(crate::natives::object::CREATE_OBJECT, &Args::new().u64(model).vector(pos).bool(p2).bool(p3).bool(p4).bool(p5).int(p6).u64(p7).int(p8)).map(|r| r.0[0])
+    /// `Any CREATE_OBJECT(uint64_t model, Vector3 pos, bool p2, bool p3, bool p4, bool p5, int p6, int p7, Any p8, int p9)`
+    pub fn create_object(m: &Mod, model: u64, pos: Vector3, p2: bool, p3: bool, p4: bool, p5: bool, p6: i32, p7: i32, p8: u64, p9: i32) -> Option<u64> {
+        m.call(crate::natives::object::CREATE_OBJECT, &Args::new().u64(model).vector(pos).bool(p2).bool(p3).bool(p4).bool(p5).int(p6).int(p7).u64(p8).int(p9)).map(|r| r.0[0])
     }
-    /// `Any CREATE_OBJECT_NO_OFFSET(uint64_t model, Vector3 pos, bool p2, bool p3, bool p4, int p5, Any p6, int p7)`
-    pub fn create_object_no_offset(m: &Mod, model: u64, pos: Vector3, p2: bool, p3: bool, p4: bool, p5: i32, p6: u64, p7: i32) -> Option<u64> {
-        m.call(crate::natives::object::CREATE_OBJECT_NO_OFFSET, &Args::new().u64(model).vector(pos).bool(p2).bool(p3).bool(p4).int(p5).u64(p6).int(p7)).map(|r| r.0[0])
+    /// `Any CREATE_OBJECT_NO_OFFSET(uint64_t model, Vector3 pos, bool p2, bool p3, bool p4, int p5, int p6, Any p7, int p8)`
+    pub fn create_object_no_offset(m: &Mod, model: u64, pos: Vector3, p2: bool, p3: bool, p4: bool, p5: i32, p6: i32, p7: u64, p8: i32) -> Option<u64> {
+        m.call(crate::natives::object::CREATE_OBJECT_NO_OFFSET, &Args::new().u64(model).vector(pos).bool(p2).bool(p3).bool(p4).int(p5).int(p6).u64(p7).int(p8)).map(|r| r.0[0])
     }
 }
 

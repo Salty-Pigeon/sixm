@@ -756,15 +756,19 @@
      "name": "p6"
     },
     {
-     "type": "Any",
+     "type": "int",
      "name": "p7"
     },
     {
-     "type": "int",
+     "type": "Any",
      "name": "p8"
+    },
+    {
+     "type": "int",
+     "name": "p9"
     }
    ],
-   "comment": "title+0x4C129C0 (guess by order in the OBJECT file: before CREATE_OBJECT_NO_OFFSET, after nothing named). NOT VERIFIED: sixm's props call it as (model, pos, false, true, false, false, 0, 0, 0x80000004), the last int taken to be the id box type as the last slot of CREATE_PED and CREATE_VEHICLE is, and find the object with GET_CLOSEST_OBJECT_OF_TYPE by place and model; `mod sixm prop <hex>` reports what happens."
+   "comment": "title+0x4C129C0 (guess by order in the OBJECT file: before CREATE_OBJECT_NO_OFFSET, after nothing named). Slots from the title's handler (catalog.tsv): q v i i ? i i i q i, 11 with the position's two. sixm's props call it as (model, pos, false, true, false, false, 0, 0, 0, 0x80000004), the last int the id box type as the last slot of CREATE_PED and CREATE_VEHICLE is (until 2026-12-15 a slot short, which faulted), and find the object with GET_CLOSEST_OBJECT_OF_TYPE by place and model. The flags' meanings are a guess; `mod sixm prop <hex>` reports what happens."
   },
   {
    "name": "CREATE_OBJECT_NO_OFFSET",
@@ -796,15 +800,19 @@
      "name": "p5"
     },
     {
-     "type": "Any",
+     "type": "int",
      "name": "p6"
     },
     {
-     "type": "int",
+     "type": "Any",
      "name": "p7"
+    },
+    {
+     "type": "int",
+     "name": "p8"
     }
    ],
-   "comment": "title+0x4C12A70 (guess by order). NOT VERIFIED: sixm's props try it as (model, pos, false, true, false, 0, 0, 0x80000004) when CREATE_OBJECT made nothing."
+   "comment": "title+0x4C12A70 (guess by order). Slots from the title's handler (catalog.tsv): q v i i ? i i q i, 10. sixm's props try it as (model, pos, false, true, false, 0, 0, 0, 0x80000004) when CREATE_OBJECT made nothing (until 2026-12-15 a slot short)."
   }
  ],
  "ENTITY": [

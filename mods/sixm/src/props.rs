@@ -334,18 +334,39 @@ fn detect(m: &Mod, model: u64) -> Kind {
     if vehicle { Kind::Vehicle } else { Kind::Object }
 }
 
-/// `CREATE_OBJECT(model, pos, network, mission, dynamic, p5, p6, p7, box)`
+/// `CREATE_OBJECT(model, pos, network, mission, dynamic, p5, p6, p7, p8, box)`
 /// or `CREATE_OBJECT_NO_OFFSET(model, pos, network, mission, dynamic, p5,
-/// p6, box)`. NOT VERIFIED: the layout is from IDA, and the last int is
-/// taken to be the box type the new entity's id is written into, as the last
-/// slot of `CREATE_PED` and `CREATE_VEHICLE` is ([`world::ID_BOX`]). Not
+/// p6, p7, box)`. The slots are the title's own (natives/catalog.tsv: `q v i
+/// i ? i i i q i`, 11 slots, and `q v i i ? i i q i`, 10; a position is two
+/// slots, as for `CREATE_PED`), with the box type the new entity's id is
+/// written into last, as `CREATE_PED`'s and `CREATE_VEHICLE`'s
+/// ([`world::ID_BOX`]). Until 2026-12-15 both were a slot short, so the box
+/// type was read from past the arguments and the call faulted (larp then
+/// blocks the native). What the middle flags mean is still a guess: not
 /// networked, a mission entity (ours to delete), not dynamic.
 pub(crate) fn object_args(model: u64, at: Vector3, path: usize) -> Args {
     let args = Args::new().u64(model).vector(at).bool(false).bool(true).bool(false);
     if path == 0 {
-        args.bool(false).int(0).u64(0).u64(world::ID_BOX)
+        args.bool(false).int(0).int(0).u64(0).u64(world::ID_BOX)
     } else {
-        args.int(0).u64(0).u64(world::ID_BOX)
+        args.int(0).int(0).u64(0).u64(world::ID_BOX)
+    }
+}
+
+#[cfg(test)]
+mod object_args_tests {
+    use super::*;
+
+    #[test]
+    fn the_slots_are_the_titles_with_the_id_box_last() {
+        let at = Vector3::new(1.0, 2.0, 3.0);
+        let a = object_args(0xabc, at, 0);
+        let b = object_args(0xabc, at, 1);
+        assert_eq!(a.slots().len(), 11, "CREATE_OBJECT reads q v i i ? i i i q i");
+        assert_eq!(b.slots().len(), 10, "CREATE_OBJECT_NO_OFFSET reads q v i i ? i i q i");
+        assert_eq!(*a.slots().last().unwrap(), world::ID_BOX);
+        assert_eq!(*b.slots().last().unwrap(), world::ID_BOX);
+        assert_eq!(a.slots()[0], 0xabc);
     }
 }
 
@@ -1234,13 +1255,4 @@ mod tests {
         assert_eq!(on_line(&[f32::NAN; 8], 1, [0.0; 3], dir, 50.0), None);
     }
 
-    #[test]
-    fn object_args_end_with_the_id_box() {
-        let at = Vector3::new(1.0, 2.0, 3.0);
-        let a = object_args(5, at, 0);
-        let b = object_args(5, at, 1);
-        assert_eq!((a.slots().len(), b.slots().len()), (10, 9));
-        assert_eq!((a.slots()[9], b.slots()[8]), (world::ID_BOX, world::ID_BOX));
-        assert_eq!(a.slots()[0], 5);
-    }
 }

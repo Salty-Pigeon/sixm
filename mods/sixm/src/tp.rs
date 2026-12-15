@@ -567,10 +567,17 @@ pub fn tick(m: &Mod) {
         }
     }
     let place = PLACE.lock().unwrap_or_else(PoisonError::into_inner).take();
-    if let Some((to, probe)) = place
-        && let Err(e) = start(m, to, "a place", probe)
-    {
-        crate::ui::notify(&m, &e, 4000);
+    if let Some((to, probe)) = place {
+        // In noclip (Forge) a place given exactly is one more flight step:
+        // the on-foot teleport below refuses a frozen, flying player.
+        let done = if crate::gamemode::noclipping() && !probe && held().is_none() {
+            crate::gamemode::jump_to(m, to)
+        } else {
+            start(m, to, "a place", probe)
+        };
+        if let Err(e) = done {
+            crate::ui::notify(m, &e, 4000);
+        }
     }
     let exit = EXIT.lock().unwrap_or_else(PoisonError::into_inner).take();
     if let Some((me, car, to, since, probe)) = exit {

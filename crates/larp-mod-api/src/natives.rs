@@ -1953,18 +1953,20 @@ pub mod object {
     pub const _SET_OBJECT_KICKABLE: u64 = 0x2b67d96048fe825b;
     /// `void _SET_OBJECT_TARGETTABLE_FOCUS(Object p0, bool p1, bool p2)`
     pub const _SET_OBJECT_TARGETTABLE_FOCUS: u64 = 0xb8e55f715dd8ed17;
-    /// `Any CREATE_OBJECT(uint64_t model, Vector3 pos, bool p2, bool p3, bool p4, bool p5, int p6, Any p7, int p8)`
+    /// `Any CREATE_OBJECT(uint64_t model, Vector3 pos, bool p2, bool p3, bool p4, bool p5, int p6, int p7, Any p8, int p9)`
     ///
     /// title+0x4C129C0 (guess by order in the OBJECT file: before CREATE_OBJECT_NO_OFFSET, after nothing
-    /// named). NOT VERIFIED: sixm's props call it as (model, pos, false, true, false, false, 0, 0,
-    /// 0x80000004), the last int taken to be the id box type as the last slot of CREATE_PED and
-    /// CREATE_VEHICLE is, and find the object with GET_CLOSEST_OBJECT_OF_TYPE by place and model; `mod
-    /// sixm prop <hex>` reports what happens.
+    /// named). Slots from the title's handler (catalog.tsv): q v i i ? i i i q i, 11 with the position's
+    /// two. sixm's props call it as (model, pos, false, true, false, false, 0, 0, 0, 0x80000004), the last
+    /// int the id box type as the last slot of CREATE_PED and CREATE_VEHICLE is (until 2026-12-15 a slot
+    /// short, which faulted), and find the object with GET_CLOSEST_OBJECT_OF_TYPE by place and model. The
+    /// flags' meanings are a guess; `mod sixm prop <hex>` reports what happens.
     pub const CREATE_OBJECT: u64 = 0xb5d931480f975ee7;
-    /// `Any CREATE_OBJECT_NO_OFFSET(uint64_t model, Vector3 pos, bool p2, bool p3, bool p4, int p5, Any p6, int p7)`
+    /// `Any CREATE_OBJECT_NO_OFFSET(uint64_t model, Vector3 pos, bool p2, bool p3, bool p4, int p5, int p6, Any p7, int p8)`
     ///
-    /// title+0x4C12A70 (guess by order). NOT VERIFIED: sixm's props try it as (model, pos, false, true,
-    /// false, 0, 0, 0x80000004) when CREATE_OBJECT made nothing.
+    /// title+0x4C12A70 (guess by order). Slots from the title's handler (catalog.tsv): q v i i ? i i q i,
+    /// 10. sixm's props try it as (model, pos, false, true, false, 0, 0, 0, 0x80000004) when CREATE_OBJECT
+    /// made nothing (until 2026-12-15 a slot short).
     pub const CREATE_OBJECT_NO_OFFSET: u64 = 0x62d7f2a8ec299d67;
 }
 
