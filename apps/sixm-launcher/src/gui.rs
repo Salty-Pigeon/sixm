@@ -23,6 +23,7 @@ use super::{
 use crate::forge::server::{self, Event, Server, State};
 use crate::forge::store::{self, Backup, Store, Summary};
 use crate::hub::account::{self, Account, KeyLink, Op, Who};
+use crate::hub::community::{self, Community};
 use crate::hub::pools::{self, Pools};
 use crate::hub::channel::{age, now};
 use crate::hub::content::{self, Kind};
@@ -491,6 +492,9 @@ enum Dialog {
     /// Publish a map into gamemodes' pools: the ones ticked.
     /// `checks`: per mode, what the saved map still needs (empty: ready); None if it couldn't be read.
     Publish { id: String, name: String, modes: Vec<String>, unsaved: bool, checks: Option<Vec<Vec<String>>> },
+    /// Submit a map to the community list (or update or withdraw it there).
+    /// `checks` as for Publish; `live`: it is in the list already.
+    Submit { id: String, name: String, description: String, modes: Vec<String>, unsaved: bool, checks: Option<Vec<Vec<String>>>, live: bool },
 }
 
 /// A short note at the bottom, maybe with Undo.
@@ -644,6 +648,15 @@ enum Act {
     Unpublish(String),
     /// Back from the Pools view to the map library.
     ShowLibrary,
+    /// Submit (or update) a map in the community list.
+    Submit { id: String, description: String, modes: Vec<String> },
+    /// Take one's map off the community list.
+    Withdraw(String),
+    /// A vote on a community map: 1, -1, or 0 to take it back.
+    Vote(String, i64),
+    /// A community map opened in Forge: read from the hub and copied into
+    /// the library first when it isn't there.
+    OpenCommunity(String),
 }
 
 struct Forge {
@@ -657,6 +670,8 @@ struct Forge {
     show_trash: bool,
     /// The Pools view: each gamemode's published maps.
     show_pools: bool,
+    /// The Community view: maps players submitted, to try and vote on.
+    show_community: bool,
     selected: Option<String>,
     /// Open in Forge is waiting for the server to come up.
     pending: bool,
@@ -707,6 +722,8 @@ struct App {
     form: AccountForm,
     /// The maps published into the official servers' pools, when there is a hub.
     pools: Option<Pools>,
+    /// The community maps, when there is a hub.
+    community: Option<Community>,
     /// The Developer section's fields.
     dev_hub: String,
     dev_channel: String,
@@ -807,6 +824,7 @@ impl App {
                 sort: Sort::Recent,
                 show_trash: false,
                 show_pools: false,
+                show_community: false,
                 selected: None,
                 pending: false,
                 exe: None,
@@ -818,6 +836,7 @@ impl App {
             hub: None,
             account: None,
             pools: None,
+            community: None,
             account_open: false,
             auto_restarted: false,
             form: AccountForm::default(),
@@ -847,6 +866,56 @@ impl App {
             self.account_open = false;
         }
         self.pools = self.hub.as_ref().map(|h| Pools::new(h.url.clone()));
+        self.community = self.hub.as_ref().map(|h| Community::new(h.url.clone()));
+    }
+
+    /// The session's token, signed in.
+    fn token(&self) -> Option<String> {
+        self.account.as_ref().and_then(Account::token)
+    }
+
+    /// What the community list's requests said.
+    fn poll_community(&mut self, ctx: &egui::Context) {
+        let Some(c) = self.community.as_mut() else { return };
+        let outcomes = c.poll();
+        let working = c.busy.is_some();
+        for o in outcomes {
+            let name = self.community.as_ref().and_then(|c| c.get(&o.id)).map_or_else(|| self.name_of(&o.id), |e| e.name.clone());
+            match (o.op, o.result) {
+                (community::Op::Submit, Ok(_)) => {
+                    self.dialog = None;
+                    self.note(Tone::Good, format!("\"{name}\" is in the community list: players can open it in Forge and vote on it."));
+                    self.toast(format!("Submitted \"{name}\""), None);
+                }
+                (community::Op::Withdraw, Ok(_)) => {
+                    self.dialog = None;
+                    self.note(Tone::Good, format!("\"{name}\" is off the community list."));
+                }
+                (community::Op::Vote(_), Ok(_)) => {}
+                (community::Op::Open, Ok(map)) => {
+                    let Some(map) = map else { continue };
+                    match self.forge.store.import_map(&map) {
+                        Ok(name) => {
+                            self.note(Tone::Good, format!("Copied the community map \"{name}\" into your library. Try it in Forge, then vote on it in Community."));
+                            self.open_forge(Some(o.id), None);
+                        }
+                        Err(e) => self.fail(e),
+                    }
+                }
+                (op, Err(e)) => {
+                    let what = match op {
+                        community::Op::Submit => "Submitting",
+                        community::Op::Withdraw => "Withdrawing",
+                        community::Op::Vote(_) => "Voting on",
+                        community::Op::Open => "Reading",
+                    };
+                    self.note(Tone::Bad, format!("{what} \"{name}\": {}", e.message));
+                }
+            }
+        }
+        if working {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
     }
 
     /// Signed in as a map maker or above: may publish maps.
@@ -1371,6 +1440,45 @@ impl App {
             Act::ShowLibrary => {
                 self.forge.show_pools = false;
                 self.forge.show_trash = false;
+                self.forge.show_community = false;
+            }
+            Act::Submit { id, description, mut modes } => {
+                modes.sort_by_key(|m| pools::MODES.iter().position(|x| x.id == m).unwrap_or(usize::MAX));
+                match (self.token(), self.forge.store.load(&id)) {
+                    (None, _) => self.note(Tone::Bad, "Sign in to submit maps.".into()),
+                    (_, Err(e)) => self.note(Tone::Bad, format!("Reading the map: {e}")),
+                    (Some(token), Ok(map)) => {
+                        if let Some(c) = self.community.as_mut() {
+                            c.submit(token, id, map, description.trim().to_owned(), modes);
+                        }
+                    }
+                }
+            }
+            Act::Withdraw(id) => match self.token() {
+                None => self.note(Tone::Bad, "Sign in to withdraw maps.".into()),
+                Some(token) => {
+                    if let Some(c) = self.community.as_mut() {
+                        c.withdraw(token, id);
+                    }
+                }
+            },
+            Act::Vote(id, v) => match self.token() {
+                None => {
+                    self.note(Tone::Plain, "Sign in to vote on community maps.".into());
+                    self.account_open = true;
+                }
+                Some(token) => {
+                    if let Some(c) = self.community.as_mut() {
+                        c.vote(token, id, v);
+                    }
+                }
+            },
+            Act::OpenCommunity(id) => {
+                if self.forge.library.iter().any(|x| x.id == id) {
+                    self.open_forge(Some(id), None);
+                } else if let Some(c) = self.community.as_mut() {
+                    c.open(id);
+                }
             }
             Act::Unpublish(id) => match self.account.as_ref().and_then(Account::token) {
                 None => self.note(Tone::Bad, "Sign in to publish maps.".into()),
@@ -2259,20 +2367,23 @@ impl App {
                 });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                let trash = format!("Trash ({})", self.forge.trash.len());
-                if segment(ui, &trash, self.forge.show_trash && !self.forge.show_pools).clicked() {
-                    self.forge.show_trash = true;
-                    self.forge.show_pools = false;
+                let f = &mut self.forge;
+                let trash = format!("Trash ({})", f.trash.len());
+                if segment(ui, &trash, f.show_trash && !f.show_pools && !f.show_community).clicked() {
+                    (f.show_trash, f.show_pools, f.show_community) = (true, false, false);
                 }
                 if self.pools.is_some()
-                    && segment(ui, "Published", self.forge.show_pools).on_hover_text("The maps published to the official servers, by gamemode: edit them from here").clicked()
+                    && segment(ui, "Published", f.show_pools).on_hover_text("The maps published to the official servers, by gamemode: edit them from here").clicked()
                 {
-                    self.forge.show_pools = true;
-                    self.forge.show_trash = false;
+                    (f.show_trash, f.show_pools, f.show_community) = (false, true, false);
                 }
-                if segment(ui, "Maps", !self.forge.show_trash && !self.forge.show_pools).clicked() {
-                    self.forge.show_trash = false;
-                    self.forge.show_pools = false;
+                if self.community.is_some()
+                    && segment(ui, "Community", f.show_community).on_hover_text("Maps players submitted: try them in Forge and vote them up or down").clicked()
+                {
+                    (f.show_trash, f.show_pools, f.show_community) = (false, false, true);
+                }
+                if segment(ui, "Maps", !f.show_trash && !f.show_pools && !f.show_community).clicked() {
+                    (f.show_trash, f.show_pools, f.show_community) = (false, false, false);
                 }
             });
         });
@@ -2287,6 +2398,21 @@ impl App {
             }
             egui::ScrollArea::vertical().id_salt("pools").auto_shrink([false, false]).show(ui, |ui| self.pools_view(ui, acts));
             return search_left;
+        }
+        if self.forge.show_community {
+            let token = self.token();
+            if let Some(c) = self.community.as_mut() {
+                c.refresh(token, false);
+            }
+            egui::ScrollArea::vertical().id_salt("community").auto_shrink([false, false]).show(ui, |ui| self.community_view(ui, acts));
+            return search_left;
+        }
+        // The list says which of the library's maps are in the community list.
+        if self.token().is_some() {
+            let token = self.token();
+            if let Some(c) = self.community.as_mut() {
+                c.refresh(token, false);
+            }
         }
         let list = self.shown();
         let now = store::now_ms();
@@ -2384,6 +2510,131 @@ impl App {
         }
     }
 
+    /// The Community view: maps players submitted, best voted first, to
+    /// open in Forge and vote on.
+    fn community_view(&self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+        let Some(c) = self.community.as_ref() else { return };
+        let Some(list) = c.list.as_ref() else {
+            let text = c.error.clone().unwrap_or_else(|| "Asking the hub…".to_owned());
+            ui.label(RichText::new(text).color(MUTED));
+            return;
+        };
+        let signed_in = self.token().is_some();
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Maps players made, best voted first. Open one in Forge to try it, then vote it up or down here. The best ones get published to the official servers.",
+                )
+                .color(MUTED),
+            )
+            .wrap(),
+        );
+        if !signed_in {
+            ui.label(RichText::new("Sign in to vote, and to submit your own maps (under Maps: select one, then Submit to community…).").color(FAINT).small());
+        }
+        if let Some(e) = &c.error {
+            ui.label(RichText::new(e).color(WARN).small());
+        }
+        ui.add_space(S2);
+        let search = self.forge.search.trim().to_lowercase();
+        let maps: Vec<&community::Entry> = list
+            .maps
+            .iter()
+            .filter(|m| search.is_empty() || m.name.to_lowercase().contains(&search) || m.by.to_lowercase().contains(&search))
+            .collect();
+        if maps.is_empty() {
+            ui.add_space(S4);
+            ui.vertical_centered(|ui| {
+                if list.maps.is_empty() {
+                    ui.label(display("No community maps yet", T_HEADING).color(MUTED));
+                    ui.label(RichText::new("Be the first: under Maps, select one of yours and press Submit to community…").color(FAINT));
+                } else {
+                    ui.label(display("No maps match", T_HEADING).color(MUTED));
+                }
+            });
+            return;
+        }
+        let now = store::now_ms();
+        let busy = c.busy.as_ref();
+        for m in maps {
+            let mine = c.is_mine(m);
+            let published = c.published(&m.id);
+            ui.push_id(&m.id, |ui| {
+                Frame::new().fill(CARD).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::symmetric(S3 as i8, S2 as i8)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        // The votes, on the left: up, the score, down.
+                        ui.allocate_ui_with_layout(vec2(54.0, 84.0), Layout::top_down(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            let can = signed_in && !mine && busy.is_none();
+                            let why = if !signed_in {
+                                "Sign in to vote"
+                            } else if mine {
+                                "Your own map"
+                            } else {
+                                ""
+                            };
+                            let up = vote_arrow(ui, true, m.mine > 0, can).on_hover_text(if why.is_empty() { "Vote it up" } else { why });
+                            if up.clicked() {
+                                acts.push(Act::Vote(m.id.clone(), if m.mine > 0 { 0 } else { 1 }));
+                            }
+                            let score = m.score();
+                            let color = match score {
+                                1.. => GOOD,
+                                ..0 => BAD,
+                                0 => MUTED,
+                            };
+                            ui.label(display(&format!("{}{score}", if score > 0 { "+" } else { "" }), 20.0).color(color))
+                                .on_hover_text(format!("{} up, {} down", m.up, m.down));
+                            let down = vote_arrow(ui, false, m.mine < 0, can).on_hover_text(if why.is_empty() { "Vote it down" } else { why });
+                            if down.clicked() {
+                                acts.push(Act::Vote(m.id.clone(), if m.mine < 0 { 0 } else { -1 }));
+                            }
+                        });
+                        ui.add_space(S1);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            ui.horizontal(|ui| {
+                                ui.label(display_name(&m.name, 22.0).color(TEXT));
+                                if mine {
+                                    badge(ui, ACCENT, "Yours");
+                                }
+                                if !published.is_empty() {
+                                    let names: Vec<String> = published.iter().map(|m| m.to_uppercase()).collect();
+                                    badge(ui, GOOD, &format!("Published: {}", names.join(" ")));
+                                }
+                            });
+                            if !m.description.is_empty() {
+                                ui.add(egui::Label::new(RichText::new(&m.description).color(TEXT)).wrap());
+                            }
+                            let mut meta = vec![format!("by {}", m.by), format!("submitted {}", store::ago(now, m.submitted * 1000))];
+                            if m.updated > m.submitted {
+                                meta.push(format!("updated {}", store::ago(now, m.updated * 1000)));
+                            }
+                            if !m.modes.is_empty() {
+                                let names: Vec<&str> = m.modes.iter().map(|x| pools::mode_name(x)).collect();
+                                meta.push(format!("for {}", names.join(", ")));
+                            }
+                            ui.add(egui::Label::new(RichText::new(meta.join("   ·   ")).color(MUTED).small()).wrap());
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let opening = busy.is_some_and(|(id, op)| *id == m.id && *op == community::Op::Open);
+                            let have = self.forge.library.iter().any(|x| x.id == m.id);
+                            if ui
+                                .add_enabled(busy.is_none(), primary(if opening { "Reading…" } else { "Open in Forge" }, 15.0).min_size(vec2(150.0, 40.0)))
+                                .on_hover_text(if have { "Opens your copy in Forge" } else { "Copies it into your Forge library and opens it" })
+                                .clicked()
+                            {
+                                acts.push(Act::OpenCommunity(m.id.clone()));
+                            }
+                        });
+                    });
+                });
+            });
+            ui.add_space(S1);
+        }
+    }
+
     fn empty_state(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>, busy: bool) {
         ui.add_space(S5);
         ui.vertical_centered(|ui| {
@@ -2429,6 +2680,11 @@ impl App {
                                         ui.label(display_name(&m.name, 22.0).color(TEXT));
                                         if m.autosave && !trash {
                                             badge(ui, WARN, "Unsaved work");
+                                        }
+                                        if !trash
+                                            && let Some(e) = self.community.as_ref().and_then(|c| c.get(&m.id).filter(|e| c.is_mine(e)))
+                                        {
+                                            badge(ui, ACCENT, &format!("Community {}{}", if e.score() > 0 { "+" } else { "" }, e.score()));
                                         }
                                         if publisher && !trash {
                                             let live = self.pools.as_ref().map_or(&[][..], |p| p.modes(&m.id));
@@ -2494,6 +2750,28 @@ impl App {
                                             acts.push(Act::Dialog(Dialog::Publish { id: m.id.clone(), name: m.name.clone(), modes: live, unsaved: m.autosave, checks }));
                                         }
                                     }
+                                    if let Some(c) = self.community.as_ref().filter(|_| self.token().is_some()) {
+                                        let entry = c.get(&m.id);
+                                        let theirs = entry.is_some_and(|e| !c.is_mine(e));
+                                        let label = if entry.is_some() && !theirs { "Community…" } else { "Submit to community…" };
+                                        let hover = if theirs {
+                                            "Someone else submitted this map: Duplicate it to submit your own version"
+                                        } else {
+                                            "Share it in the launcher's Community list for players to try and vote on"
+                                        };
+                                        if ui.add_enabled(!theirs, ghost(label)).on_hover_text(hover).on_disabled_hover_text(hover).clicked() {
+                                            let checks = self.forge.store.load(&m.id).ok().map(|map| pools::MODES.iter().map(|x| pools::missing(&map, x.id)).collect());
+                                            acts.push(Act::Dialog(Dialog::Submit {
+                                                id: m.id.clone(),
+                                                name: m.name.clone(),
+                                                description: entry.map(|e| e.description.clone()).unwrap_or_default(),
+                                                modes: entry.map(|e| e.modes.clone()).unwrap_or_default(),
+                                                unsaved: m.autosave,
+                                                checks,
+                                                live: entry.is_some(),
+                                            }));
+                                        }
+                                    }
                                     if w(ui, danger("Delete")) {
                                         acts.push(Act::Delete(m.id.clone()));
                                     }
@@ -2521,6 +2799,7 @@ impl App {
         let library = &self.forge.library;
         let pools = self.pools.as_ref();
         let pools_busy = pools.is_some_and(|p| p.busy.is_some());
+        let community_busy = self.community.as_ref().is_some_and(|c| c.busy.is_some());
         let modal = egui::Modal::new(Id::unique("gameroo-dialog"))
             .frame(Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE_STRONG)).inner_margin(Margin::same(S4 as i8)))
             .backdrop_color(Color32::from_black_alpha(170))
@@ -2711,6 +2990,66 @@ impl App {
                             }
                             if live && ui.add_enabled(!pools_busy, danger("Unpublish")).on_hover_text("Take it out of every map pool").clicked() {
                                 acts.push(Act::Unpublish(id.clone()));
+                            }
+                            if ui.add(quiet("Cancel")).clicked() {
+                                acts.push(Act::CloseDialog);
+                            }
+                        });
+                    }
+                    Dialog::Submit { id, name, description, modes, unsaved, checks, live } => {
+                        ui.horizontal(|ui| {
+                            ui.label(display(if *live { "Community" } else { "Submit" }, 28.0).color(TEXT));
+                            ui.label(display_name(name, 28.0).color(MUTED));
+                        });
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Shares the map in the Community list: players open it in Forge and vote on it, and the best ones get published to the official servers. It goes up as you last saved it, under your account's name.",
+                                )
+                                .color(MUTED)
+                                .small(),
+                            )
+                            .wrap(),
+                        );
+                        if *unsaved {
+                            ui.label(RichText::new("This map has unsaved changes in Forge: save there first to include them.").color(WARN).small());
+                        }
+                        ui.add_space(S1 / 2.0);
+                        ui.label(caps("Description"));
+                        ui.add(
+                            TextEdit::multiline(description)
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(3)
+                                .char_limit(300)
+                                .margin(vec2(12.0, 10.0))
+                                .hint_text("What it is, and how it plays (optional)"),
+                        );
+                        ui.label(caps("Made for"));
+                        for (k, mode) in pools::MODES.iter().enumerate() {
+                            let need = checks.as_ref().and_then(|c| c.get(k)).cloned().unwrap_or_default();
+                            let mut on = modes.iter().any(|m| m == mode.id);
+                            ui.horizontal(|ui| {
+                                if ui.add_enabled(need.is_empty() || on, egui::Checkbox::new(&mut on, mode.name)).changed() {
+                                    if on {
+                                        modes.push(mode.id.to_owned());
+                                    } else {
+                                        modes.retain(|m| m != mode.id);
+                                    }
+                                }
+                                if checks.is_some() && !need.is_empty() {
+                                    ui.add(egui::Label::new(RichText::new(pools::needs_text(&need)).color(FAINT).small()).wrap());
+                                }
+                            });
+                        }
+                        ui.label(RichText::new("Optional: the gamemodes it suits. Those it isn't ready for can't be ticked.").color(FAINT).small());
+                        ui.add_space(S1);
+                        ui.horizontal(|ui| {
+                            let label = if community_busy { "Sending…" } else if *live { "Update" } else { "Submit" };
+                            if ui.add_enabled(!community_busy, primary(label, 15.0)).clicked() {
+                                acts.push(Act::Submit { id: id.clone(), description: description.clone(), modes: modes.clone() });
+                            }
+                            if *live && ui.add_enabled(!community_busy, danger("Withdraw")).on_hover_text("Take it off the community list, with its votes").clicked() {
+                                acts.push(Act::Withdraw(id.clone()));
                             }
                             if ui.add(quiet("Cancel")).clicked() {
                                 acts.push(Act::CloseDialog);
@@ -3325,6 +3664,35 @@ fn segment(ui: &mut egui::Ui, text: &str, on: bool) -> egui::Response {
     ui.add(b)
 }
 
+/// A vote arrow: a triangle up or down, filled when it is the player's vote.
+fn vote_arrow(ui: &mut egui::Ui, up: bool, on: bool, enabled: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 24.0), if enabled { Sense::click() } else { Sense::hover() });
+    let color = match (on, up, enabled && resp.hovered()) {
+        (true, true, _) => GOOD,
+        (true, false, _) => BAD,
+        (false, _, true) => TEXT,
+        (false, _, false) if enabled => MUTED,
+        _ => FAINT,
+    };
+    if enabled && resp.hovered() {
+        ui.painter().rect_filled(rect, 0.0, CARD_HOVER);
+    }
+    let c = rect.center();
+    let (w, h) = (9.0, 7.0);
+    let pts = if up {
+        vec![egui::pos2(c.x, c.y - h), egui::pos2(c.x + w, c.y + h), egui::pos2(c.x - w, c.y + h)]
+    } else {
+        vec![egui::pos2(c.x - w, c.y - h), egui::pos2(c.x + w, c.y - h), egui::pos2(c.x, c.y + h)]
+    };
+    let shape = if on { egui::Shape::convex_polygon(pts, color, Stroke::NONE) } else { egui::Shape::closed_line(pts, Stroke::new(1.5, color)) };
+    ui.painter().add(shape);
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
 /// How many are in, of how many: the number large, the most beside it.
 fn players(ui: &mut egui::Ui, n: usize, most: u32, size: f32) {
     use egui::text::{LayoutJob, TextFormat};
@@ -3468,6 +3836,7 @@ impl eframe::App for App {
         self.poll_hub(&ctx);
         self.poll_account(&ctx);
         self.poll_pools(&ctx);
+        self.poll_community(&ctx);
         if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
             self.size = Some([r.width(), r.height()]);
         }

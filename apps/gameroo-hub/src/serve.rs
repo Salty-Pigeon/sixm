@@ -102,6 +102,8 @@ pub struct Hub {
     /// Published Forge maps (`crate::maps`): with accounts, whose super
     /// admins publish them.
     pub(crate) maps: Option<crate::maps::Maps>,
+    /// Community maps (`crate::community`): players submit and vote, with accounts.
+    pub(crate) community: Option<crate::community::Community>,
 }
 
 fn now() -> u64 {
@@ -172,9 +174,11 @@ impl Hub {
         let admin_hash = unhex32(&config.admin_token_sha256).ok_or("admin_token_sha256: 64 hex digits")?;
         let accounts = if config.accounts { Some(Accounts::open(&config.data_dir, config.registration_open)?) } else { None };
         let maps = if config.accounts { Some(crate::maps::Maps::open(&config.data_dir)?) } else { None };
+        let community = if config.accounts { Some(crate::community::Community::open(&config.data_dir)?) } else { None };
         let hub = Hub {
             accounts,
             maps,
+            community,
             game: crate::game::Game::default(),
             proxies,
             admin_hash,
@@ -366,6 +370,12 @@ pub fn router(hub: Arc<Hub>) -> Router {
             "/v1/maps/{id}",
             get(crate::maps::get).put(crate::maps::put).delete(crate::maps::delete).layer(DefaultBodyLimit::max(crate::maps::MAX_BODY)),
         )
+        .route("/v1/community", get(crate::community::list))
+        .route(
+            "/v1/community/{id}",
+            get(crate::community::get).put(crate::community::put).delete(crate::community::delete).layer(DefaultBodyLimit::max(crate::maps::MAX_BODY)),
+        )
+        .route("/v1/community/{id}/vote", post(crate::community::vote).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
         .route("/admin", get(admin::page))
         .route("/admin.js", get(admin::script))
         .route("/v1/staff/users", get(admin::users))

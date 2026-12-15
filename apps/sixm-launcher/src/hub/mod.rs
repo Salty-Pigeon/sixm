@@ -9,6 +9,7 @@
 
 pub(crate) mod account;
 pub(crate) mod channel;
+pub(crate) mod community;
 pub(crate) mod content;
 pub(crate) mod fetch;
 pub(crate) mod format;

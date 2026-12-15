@@ -8,6 +8,7 @@ pub mod accounts;
 pub mod admin;
 pub mod auth;
 pub mod client;
+pub mod community;
 pub mod config;
 pub mod game;
 pub mod maps;

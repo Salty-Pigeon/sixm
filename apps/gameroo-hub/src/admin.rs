@@ -250,6 +250,12 @@ select{padding:5px 8px;background:#151517;border:1px solid #333;color:#e8e8e8;fo
 select:focus{outline:none;border-color:#f5c518}
 button.small{padding:3px 8px;font-size:12px;margin-left:6px}
 .legend{font-size:13px;margin:0 0 14px}
+h2{margin:36px 0 10px;font-size:24px;letter-spacing:1px;text-transform:uppercase;color:#f5c518}
+.modes label{display:inline-flex;gap:4px;align-items:center;margin-right:10px;text-transform:none;letter-spacing:0;font-size:14px;color:#e8e8e8;white-space:nowrap}
+.modes input{width:auto}
+.score{font-weight:700}
+.up{color:#7bd88f}.down{color:#ff6b6b}
+.desc{color:#a8a8a8;font-size:13px;margin-top:2px;white-space:pre-wrap}
 </style></head><body><main>
 <header><h1>GameRoo admin</h1><div id="who" class="muted"></div></header>
 <section id="signin" hidden>
@@ -263,6 +269,11 @@ button.small{padding:3px 8px;font-size:12px;margin-left:6px}
 <div id="lerr" class="bad"></div>
 <p class="legend muted">Roles: <b>Player</b>. <b>Map maker</b> publishes maps from Forge. <b>Admin</b> also an admin on every official server. <b>Super admin</b> also this page. Credits given here reach a player in a game when their server next saves.</p>
 <table><thead><tr><th>#</th><th>Name</th><th>Email</th><th>Role</th><th class="num">Level</th><th class="num">Credits</th><th class="num">Games</th><th class="num">Wins</th><th class="num">PCs</th><th>Joined</th><th>Last seen</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+<h2>Community maps</h2>
+<p class="legend muted">Maps players submitted from the launcher's Forge tab, best voted first. Players open them in Forge and vote there. Tick the gamemodes and press Publish to put one in those pools on the official servers (it shows on the launcher's Published list, where map makers can edit it).</p>
+<div id="cerr" class="bad"></div>
+<table><thead><tr><th>Map</th><th>By</th><th class="num">Score</th><th>Gamemodes</th><th>Submitted</th><th></th></tr></thead><tbody id="crows"></tbody></table>
+<p id="cnone" class="muted" hidden>No community maps yet.</p>
 </section>
 <script src="/admin.js"></script>
 </main></body></html>
@@ -273,6 +284,9 @@ const $ = (id) => document.getElementById(id);
 const KEY = "gameroo-admin-token";
 let users = [];
 let myId = null;
+const MODES = [["tdm", "Team Deathmatch"], ["gg", "Gun Game"], ["mvb", "Trucks vs Bikes"], ["hp", "Hot Potato"], ["icm", "Ice Cream Man"], ["ttt", "TTT"], ["br", "Battle Royale"]];
+let community = [];
+let published = {};
 const ROLES = [["player", "Player"], ["mapper", "Map maker"], ["admin", "Admin"], ["super_admin", "Super admin"]];
 
 function token() { return sessionStorage.getItem(KEY) || ""; }
@@ -387,6 +401,87 @@ function draw() {
   $("count").textContent = shown.length + " of " + users.length + " account(s)";
 }
 
+function drawCommunity() {
+  const rows = $("crows");
+  rows.replaceChildren();
+  $("cnone").hidden = community.length > 0;
+  for (const m of community) {
+    const tr = document.createElement("tr");
+    const name = cell(tr, m.name);
+    const pools = published[m.id];
+    if (pools) tag(name, "published", false);
+    const sub = document.createElement("div");
+    sub.className = "desc";
+    sub.textContent = (m.description ? m.description + "\n" : "") + m.id;
+    name.appendChild(sub);
+    cell(tr, m.by);
+    const sc = cell(tr, "", "num");
+    const total = document.createElement("span");
+    total.className = "score";
+    total.textContent = (m.up - m.down > 0 ? "+" : "") + (m.up - m.down);
+    const ud = document.createElement("div");
+    ud.className = "desc";
+    ud.innerHTML = '<span class="up"></span> / <span class="down"></span>';
+    ud.children[0].textContent = "▲ " + m.up;
+    ud.children[1].textContent = "▼ " + m.down;
+    sc.append(total, ud);
+    const mt = cell(tr, "");
+    mt.className = "modes";
+    const want = new Set(pools || m.modes || []);
+    const boxes = [];
+    for (const [id, label] of MODES) {
+      const l = document.createElement("label");
+      const c = document.createElement("input");
+      c.type = "checkbox"; c.value = id; c.checked = want.has(id);
+      l.title = (m.modes || []).includes(id) ? "Suggested by " + m.by : "";
+      l.append(c, document.createTextNode(label + ((m.modes || []).includes(id) ? " *" : "")));
+      mt.appendChild(l);
+      boxes.push(c);
+    }
+    cell(tr, when(m.submitted) + (m.updated > m.submitted ? " (updated " + when(m.updated) + ")" : ""));
+    const act = cell(tr, "");
+    const pub = document.createElement("button");
+    pub.type = "button";
+    pub.textContent = pools ? "Update" : "Publish";
+    pub.title = "Put the map in the ticked gamemodes' pools";
+    pub.addEventListener("click", async () => {
+      const modes = boxes.filter((b) => b.checked).map((b) => b.value);
+      if (!modes.length) { $("cerr").textContent = "Tick at least one gamemode for " + m.name + "."; return; }
+      if (!confirm("Publish " + m.name + " into " + modes.length + " gamemode pool(s)? The official servers play it from their next map pull.")) return;
+      pub.disabled = true;
+      $("cerr").textContent = "";
+      try {
+        const rec = await api("GET", "/v1/community/" + encodeURIComponent(m.id));
+        await api("PUT", "/v1/maps/" + encodeURIComponent(m.id), { modes, map: rec.map });
+        await loadCommunity();
+      } catch (e) { $("cerr").textContent = m.name + ": " + e.message; pub.disabled = false; }
+    });
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "ghost small";
+    rm.textContent = "Remove";
+    rm.title = "Take it off the community list (a published copy stays published)";
+    rm.addEventListener("click", async () => {
+      if (!confirm("Remove " + m.name + " by " + m.by + " from the community list? Its votes go too.")) return;
+      rm.disabled = true;
+      try { await api("DELETE", "/v1/community/" + encodeURIComponent(m.id)); await loadCommunity(); }
+      catch (e) { $("cerr").textContent = e.message; rm.disabled = false; }
+    });
+    act.append(pub, rm);
+    rows.appendChild(tr);
+  }
+}
+
+async function loadCommunity() {
+  $("cerr").textContent = "";
+  try {
+    const data = await api("GET", "/v1/community");
+    community = data.maps || [];
+    published = data.published || {};
+    drawCommunity();
+  } catch (e) { $("cerr").textContent = e.message; }
+}
+
 async function load() {
   $("lerr").textContent = "";
   try {
@@ -398,6 +493,7 @@ async function load() {
     users = data.users || [];
     show(true);
     draw();
+    loadCommunity();
   } catch (e) {
     if (e.status === 401 || e.status === 403) { await signOut(); $("err").textContent = e.status === 403 ? e.message : ""; }
     else { $("lerr").textContent = e.message; }
@@ -409,6 +505,7 @@ async function signOut() {
   sessionStorage.removeItem(KEY);
   users = [];
   $("rows").replaceChildren();
+  $("crows").replaceChildren();
   $("who").textContent = "";
   show(false);
 }

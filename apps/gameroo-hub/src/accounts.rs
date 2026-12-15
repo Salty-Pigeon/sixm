@@ -73,7 +73,49 @@ const MIGRATIONS: &[&str] = &[
     // 'admin' (also an admin on every official server). A super admin is
     // still `super_admin` (so `user promote` and older hubs agree).
     "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT '';",
+    // 5: community maps: players' submissions (the map itself is a file,
+    // `crate::community`) and everyone's up or down vote on each.
+    "CREATE TABLE community_maps (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        modes TEXT NOT NULL DEFAULT '[]',
+        submitted INTEGER NOT NULL,
+        updated INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        size INTEGER NOT NULL
+    );
+    CREATE INDEX community_maps_user ON community_maps(user_id);
+    CREATE TABLE community_votes (
+        map_id TEXT NOT NULL REFERENCES community_maps(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        vote INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (map_id, user_id)
+    );",
 ];
+
+/// A community map as listed: who submitted it, and its votes.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CommunityMap {
+    pub id: String,
+    pub name: String,
+    /// The submitter's account and display name.
+    pub by_id: i64,
+    pub by: String,
+    pub description: String,
+    /// The gamemodes the submitter suggests it for.
+    pub modes: Vec<String>,
+    pub submitted: u64,
+    pub updated: u64,
+    pub sha256: String,
+    pub size: u64,
+    pub up: u64,
+    pub down: u64,
+    /// The asking account's vote: 1, -1, or 0 (none, or not signed in).
+    pub mine: i64,
+}
 
 /// What an account may do, least to most. Each role can do what the ones
 /// before it can.
@@ -335,6 +377,99 @@ impl Db {
             .query_row(&format!("SELECT {USER_COLUMNS}, password_hash FROM users WHERE {column} = ?1"), [value], |r| Ok((user_row(r)?, r.get(8)?)))
             .optional()
             .map_err(Fail::db)
+    }
+
+    // ---- community maps ----
+
+    /// Every community map, newest first, with `viewer`'s vote on each.
+    pub fn community(&self, viewer: Option<i64>) -> Result<Vec<CommunityMap>, Fail> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT c.id, c.name, c.user_id, u.display_name, c.description, c.modes, c.submitted, c.updated, c.sha256, c.size,
+                        (SELECT COUNT(*) FROM community_votes v WHERE v.map_id = c.id AND v.vote > 0),
+                        (SELECT COUNT(*) FROM community_votes v WHERE v.map_id = c.id AND v.vote < 0),
+                        COALESCE((SELECT v.vote FROM community_votes v WHERE v.map_id = c.id AND v.user_id = ?1), 0)
+                 FROM community_maps c JOIN users u ON u.id = c.user_id
+                 ORDER BY c.submitted DESC",
+            )
+            .map_err(Fail::db)?;
+        let rows = st
+            .query_map([viewer.unwrap_or(-1)], |r| {
+                Ok(CommunityMap {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    by_id: r.get(2)?,
+                    by: r.get(3)?,
+                    description: r.get(4)?,
+                    modes: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
+                    submitted: r.get::<_, i64>(6)?.max(0) as u64,
+                    updated: r.get::<_, i64>(7)?.max(0) as u64,
+                    sha256: r.get(8)?,
+                    size: r.get::<_, i64>(9)?.max(0) as u64,
+                    up: r.get::<_, i64>(10)?.max(0) as u64,
+                    down: r.get::<_, i64>(11)?.max(0) as u64,
+                    mine: r.get(12)?,
+                })
+            })
+            .map_err(Fail::db)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Fail::db)
+    }
+
+    /// Who submitted community map `id`, if it is one.
+    pub fn community_owner(&self, id: &str) -> Result<Option<i64>, Fail> {
+        self.conn.query_row("SELECT user_id FROM community_maps WHERE id = ?1", [id], |r| r.get(0)).optional().map_err(Fail::db)
+    }
+
+    /// How many maps `user` has submitted.
+    pub fn community_count(&self, user: i64) -> Result<u64, Fail> {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM community_maps WHERE user_id = ?1", [user], |r| r.get::<_, i64>(0))
+            .map(|n| n.max(0) as u64)
+            .map_err(Fail::db)
+    }
+
+    /// Submits a map, or updates `user`'s own (its votes stay).
+    #[allow(clippy::too_many_arguments)]
+    pub fn community_put(&self, id: &str, user: i64, name: &str, description: &str, modes: &[String], sha256: &str, size: u64, at: u64) -> Result<(), Fail> {
+        let modes = serde_json::to_string(modes).unwrap_or_else(|_| "[]".into());
+        self.conn
+            .execute(
+                "INSERT INTO community_maps (id, user_id, name, description, modes, submitted, updated, sha256, size)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8)
+                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, modes = excluded.modes,
+                    updated = excluded.updated, sha256 = excluded.sha256, size = excluded.size
+                 WHERE community_maps.user_id = excluded.user_id",
+                params![id, user, name, description, modes, at as i64, sha256, size as i64],
+            )
+            .map_err(Fail::db)?;
+        Ok(())
+    }
+
+    /// How many community maps there are.
+    pub fn community_total(&self) -> Result<u64, Fail> {
+        self.conn.query_row("SELECT COUNT(*) FROM community_maps", [], |r| r.get::<_, i64>(0)).map(|n| n.max(0) as u64).map_err(Fail::db)
+    }
+
+    /// Takes a community map (and its votes) away. Whether there was one.
+    pub fn community_delete(&self, id: &str) -> Result<bool, Fail> {
+        Ok(self.conn.execute("DELETE FROM community_maps WHERE id = ?1", [id]).map_err(Fail::db)? > 0)
+    }
+
+    /// `user`'s vote on a community map: 1 up, -1 down, 0 takes it back.
+    pub fn community_vote(&self, id: &str, user: i64, vote: i64, at: u64) -> Result<(), Fail> {
+        if vote == 0 {
+            self.conn.execute("DELETE FROM community_votes WHERE map_id = ?1 AND user_id = ?2", params![id, user]).map_err(Fail::db)?;
+        } else {
+            self.conn
+                .execute(
+                    "INSERT INTO community_votes (map_id, user_id, vote, at) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(map_id, user_id) DO UPDATE SET vote = excluded.vote, at = excluded.at",
+                    params![id, user, vote.signum(), at as i64],
+                )
+                .map_err(Fail::db)?;
+        }
+        Ok(())
     }
 
     pub fn list(&self) -> Result<Vec<User>, Fail> {
@@ -797,5 +932,34 @@ mod tests {
         assert!(!d.unlink_key(b.id + 100, &key).unwrap(), "not another account's");
         assert!(d.unlink_key(b.id, &key).unwrap());
         assert_eq!(d.linked(&key).unwrap(), None);
+    }
+
+    #[test]
+    fn community_maps_take_votes() {
+        let d = db("community");
+        let a = d.create_user("Maker", "maker@example.com", "x", 1).unwrap();
+        let b = d.create_user("Voter", "voter@example.com", "x", 1).unwrap();
+        d.community_put("m-docks", a.id, "Docks", "Two teams", &["tdm".into()], "aa", 10, 5).unwrap();
+        assert_eq!(d.community_owner("m-docks").unwrap(), Some(a.id));
+        assert_eq!(d.community_count(a.id).unwrap(), 1);
+        assert_eq!(d.community_total().unwrap(), 1);
+        // Someone else can't take it over by submitting the same id.
+        d.community_put("m-docks", b.id, "Mine now", "", &[], "bb", 10, 6).unwrap();
+        let l = d.community(Some(b.id)).unwrap();
+        assert_eq!((l[0].name.as_str(), l[0].by.as_str(), l[0].modes.clone()), ("Docks", "Maker", vec!["tdm".to_string()]));
+        d.community_vote("m-docks", b.id, 1, 7).unwrap();
+        d.community_vote("m-docks", b.id, -5, 8).unwrap();
+        let l = d.community(Some(b.id)).unwrap();
+        assert_eq!((l[0].up, l[0].down, l[0].mine), (0, 1, -1));
+        assert_eq!(d.community(None).unwrap()[0].mine, 0);
+        d.community_vote("m-docks", b.id, 0, 9).unwrap();
+        assert_eq!(d.community(Some(b.id)).unwrap()[0].down, 0);
+        d.community_vote("m-docks", b.id, 1, 9).unwrap();
+        // Updating keeps the votes.
+        d.community_put("m-docks", a.id, "Docks 2", "", &[], "cc", 11, 10).unwrap();
+        let l = d.community(None).unwrap();
+        assert_eq!((l[0].name.as_str(), l[0].up, l[0].submitted, l[0].updated), ("Docks 2", 1, 5, 10));
+        assert!(d.community_delete("m-docks").unwrap());
+        assert!(d.community(None).unwrap().is_empty());
     }
 }

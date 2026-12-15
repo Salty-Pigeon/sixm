@@ -285,6 +285,22 @@ gameroo-hub maps-pull --hub https://<hub> --to /opt/gameroo/<server>/resources/g
 
 It downloads only maps whose SHA-256 changed, deletes `m-*.json` that were unpublished, and writes `index.json`. The resource reads the folder again every 15 s.
 
+### Community maps
+
+Forge maps players submit from the launcher's Forge tab (a map's Submit to community…) for everyone to try and vote on. The launcher's Community list shows them best voted first. Open in Forge copies one into the player's library; the arrows vote it up or down. A super admin publishes the good ones into gamemodes' pools from the hub's admin page (Community maps): it reads the map here and `PUT`s it to `/v1/maps/<id>`. Needs `accounts = true`.
+
+| | |
+|---|---|
+| `GET /v1/community` | `{maps: [{id, name, by_id, by, description, modes, submitted, updated, sha256, size, up, down, mine}, ...], me, published: {<id>: [modes]}}`, best first (score, then votes, then newest). Public; signed in, `mine` is your vote (1, -1, 0) and `me` your account id |
+| `GET /v1/community/<id>` | `{id, name, by, description, modes, updated, map}`. Public |
+| `PUT /v1/community/<id>` | `{map, description, modes}`: submits, or updates your own (its votes stay). Signed in. `modes` are suggestions and may be empty; `description` at most 300 characters |
+| `DELETE /v1/community/<id>` | Withdraws it, with its votes. Who submitted it, or a super admin |
+| `POST /v1/community/<id>/vote` | `{vote: 1 \| -1 \| 0}` (0 takes your vote back). Signed in; not on your own map |
+
+Limits: as for maps, and at most 10 maps an account (super admins: any) and 1000 in all. `403` someone else's map, or a vote on your own; `409` over a limit.
+
+Kept as `data_dir/community/<id>.json`; the list and votes are the `community_maps` and `community_votes` tables in `accounts.db` (schema step 5). Deleting an account deletes its maps' entries and its votes.
+
 ### Storage
 
 Everything is kept under `data_dir`:
@@ -293,6 +309,7 @@ Everything is kept under `data_dir`:
 - `files/<sha256>`
 - `accounts.db` (with `-wal` and `-shm` beside it): the accounts, in SQLite
 - `maps/`: the published maps (Maps, above)
+- `community/`: the community maps (Community maps, above)
 
 Every published manifest, the live one included, is also written to `history/`, and history is written first. At start the hub loads the highest `seq` that verifies, from either the live files or `history/`. So a publish that is cut short between the two files is still picked up.
 

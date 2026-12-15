@@ -458,3 +458,58 @@ fn super_admins_publish_maps_into_pools_and_servers_pull_them() {
     assert!(!to.join("m-docks-0001.json").exists());
     assert!(to.join("index.json").exists());
 }
+
+#[test]
+fn players_submit_community_maps_and_vote_on_them() {
+    let hub = start("community");
+    let (maker, maker_id) = hub.register("Maker", "maker@example.com", PW);
+    let (voter, _) = hub.register("Voter", "voter@example.com", PW);
+    let (boss, boss_id) = hub.register("Boss Roo", "boss2@example.com", PW);
+    let map = |id: &str, name: &str| json!({ "format": "gameroo-forge-map", "version": 1, "id": id, "name": name, "objects": [], "markers": [] });
+    let at = |p: &str| format!("{}/v1/community/{p}", hub.url);
+    let body = json!({ "map": map("m-yard", "Yard"), "description": "Close quarters", "modes": ["tdm"] });
+    assert_eq!(call("PUT", &at("m-yard"), &new_ip(), None, Some(&body)).0, 401, "signed out");
+    let (s, _, v) = call("PUT", &at("m-yard"), &new_ip(), Some(&maker), Some(&body));
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(call("PUT", &at("m-other"), &new_ip(), Some(&maker), Some(&body)).0, 400, "the id must match the map's");
+    assert_eq!(call("PUT", &at("m-yard"), &new_ip(), Some(&voter), Some(&body)).0, 403, "someone else's");
+    // Anyone reads the list and the map.
+    let (s, v) = hub.get("/v1/community", None);
+    assert_eq!(s, 200);
+    assert_eq!(v["maps"][0]["name"], json!("Yard"));
+    assert_eq!(v["maps"][0]["by"], json!("Maker"));
+    assert_eq!(v["maps"][0]["by_id"], json!(maker_id));
+    let (s, v) = hub.get("/v1/community/m-yard", None);
+    assert_eq!(s, 200);
+    assert_eq!(v["map"]["name"], json!("Yard"));
+    assert_eq!(v["description"], json!("Close quarters"));
+    // Votes: not your own, and they show as yours.
+    let vote = |token: &str, n: i64| call("POST", &at("m-yard/vote"), &new_ip(), Some(token), Some(&json!({ "vote": n }))).0;
+    assert_eq!(vote(&maker, 1), 403);
+    assert_eq!(vote(&voter, 2), 400);
+    assert_eq!(vote(&voter, -1), 200);
+    assert_eq!(vote(&boss, 1), 200);
+    assert_eq!(vote(&voter, 1), 200);
+    let (_, v) = hub.get("/v1/community", Some(&voter));
+    assert_eq!((v["maps"][0]["up"].clone(), v["maps"][0]["down"].clone(), v["maps"][0]["mine"].clone()), (json!(2), json!(0), json!(1)));
+    assert_eq!(v["published"], json!({}));
+    // A better-voted map sorts first.
+    let (s, _, _) = call("PUT", &at("m-dock"), &new_ip(), Some(&voter), Some(&json!({ "map": map("m-dock", "Dock") })));
+    assert_eq!(s, 200);
+    let (_, v) = hub.get("/v1/community", None);
+    assert_eq!(v["maps"][0]["name"], json!("Yard"));
+    assert_eq!(v["maps"][1]["name"], json!("Dock"));
+    // Published into pools from it, the list says so.
+    hub.db().set_super_admin(boss_id, true, accounts::now()).unwrap();
+    let (_, v) = hub.get("/v1/community/m-yard", None);
+    let (s, _, _) = call("PUT", &format!("{}/v1/maps/m-yard", hub.url), &new_ip(), Some(&boss), Some(&json!({ "modes": ["tdm"], "map": v["map"] })));
+    assert_eq!(s, 200);
+    let (_, v) = hub.get("/v1/community", None);
+    assert_eq!(v["published"]["m-yard"], json!(["tdm"]));
+    // Withdrawn: by the maker, or a super admin; not someone else.
+    assert_eq!(call("DELETE", &at("m-yard"), &new_ip(), Some(&voter), None).0, 403);
+    assert_eq!(call("DELETE", &at("m-yard"), &new_ip(), Some(&maker), None).0, 200);
+    assert_eq!(call("DELETE", &at("m-dock"), &new_ip(), Some(&boss), None).0, 200);
+    assert_eq!(hub.get("/v1/community", None).1["maps"], json!([]));
+    assert_eq!(hub.get("/v1/community/m-yard", None).0, 404);
+}
