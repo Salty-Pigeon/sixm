@@ -667,6 +667,8 @@ struct Forge {
     running: Option<(Option<PathBuf>, Option<PathBuf>)>,
     /// Start the server again once it has stopped.
     restart: bool,
+    /// The restart was ours, for a Forge update: once it's up, say so.
+    updated: bool,
 }
 
 struct App {
@@ -809,6 +811,7 @@ impl App {
                 resource: None,
                 running: None,
                 restart: false,
+                updated: false,
             },
             hub: None,
             account: None,
@@ -939,11 +942,13 @@ impl App {
         if ended {
             // New content may be live now.
             self.find_forge();
-            if self.forge_outdated() {
-                self.banner = Some((
-                    Tone::Warn,
-                    "A new Forge was downloaded, but the Forge server is still running the old one. Restart it under FORGE to use the new one.".into(),
-                ));
+            // A new Forge while its server runs the old one: restarted at
+            // once (stopping autosaves the open map).
+            if self.forge_outdated() && self.forge.server.state() != &State::Stopping {
+                self.note(Tone::Good, "A new Forge was downloaded: restarting the Forge server with it.".into());
+                self.forge.restart = true;
+                self.forge.updated = true;
+                self.forge.server.stop();
             }
         }
         ctx.request_repaint_after(if busy { Duration::from_millis(150) } else { Duration::from_secs(2) });
@@ -1216,10 +1221,19 @@ impl App {
                 self.note(Tone::Good, format!("Forge server running on 127.0.0.1:{port}."));
                 if std::mem::take(&mut self.forge.pending) {
                     self.join_forge(port);
+                } else if std::mem::take(&mut self.forge.updated) {
+                    let msg = if game_running().unwrap_or(false) {
+                        format!("Forge was updated and its server restarted. If you were in it, press F8 in game and join 127.0.0.1:{port}: your map was autosaved.")
+                    } else {
+                        "Forge was updated and its server restarted.".to_owned()
+                    };
+                    self.note(Tone::Good, msg.clone());
+                    self.banner = Some((Tone::Good, msg));
                 }
             }
             Some(Event::Failed(why)) => {
                 self.forge.pending = false;
+                self.forge.updated = false;
                 let tail = server::tail(&self.forge.server.log_file(), 12);
                 self.fail(why);
                 self.note(Tone::Plain, tail);
