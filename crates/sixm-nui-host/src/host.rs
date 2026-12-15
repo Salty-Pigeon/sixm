@@ -200,7 +200,7 @@ struct Page {
     visible: bool,
     shown: bool,
     top_console: bool,
-    sz: (i32, i32),
+    sz: ((i32, i32), (i32, i32)), // the pane on the screen, the browser in the game's own pixels
 }
 fn harden(
     view: &WebView,
@@ -371,35 +371,38 @@ fn make_page(
         visible: v["hidden"] != true,
         shown: false,
         top_console: name == CONSOLE_PANE,
-        sz: (-1, -1),
+        sz: ((-1, -1), (-1, -1)),
     })
 }
 fn resize(p: &mut Page, game: HWND, visible: bool) {
-    // GameRoo fork: in the window's own pixels, which Windows stretches for
-    // a DPI-unaware game (mixed hosting doesn't stop that: the pane was
-    // drawn 1.5 times too big at 150%, cut off at the right and bottom).
+    // GameRoo fork: a DPI-unaware game is drawn at 96 DPI and stretched by
+    // Windows. Mixed hosting keeps the pane itself unstretched (so it is
+    // sized on the screen), but the browser in it is still stretched (so it
+    // is sized in the game window's own pixels, and stretched to fill the
+    // pane). Both at screen size drew the page 1.5 times too big at 150%.
     let Some((screen, own)) = crate::scale::client_sizes(game) else {
         return;
     };
     let stretch = crate::scale::stretch_of(screen, own);
-    let dims = (own.0.max(1), pane_height(own.1, p.top_console));
-    if p.sz != dims {
+    let pane = (screen.0.max(1), pane_height(screen.1, p.top_console));
+    let view = (own.0.max(1), pane_height(own.1, p.top_console));
+    if p.sz != (pane, view) {
         unsafe {
             SetWindowPos(
                 p.container.0.0,
                 null_mut(),
                 0,
                 0,
-                dims.0,
-                dims.1,
+                pane.0,
+                pane.1,
                 SWP_NOACTIVATE | SWP_NOZORDER,
             )
         };
         let _ = p.view.set_bounds(Rect {
             position: PhysicalPosition::new(0, 0).into(),
-            size: PhysicalSize::new(dims.0 as u32, dims.1 as u32).into(),
+            size: PhysicalSize::new(view.0 as u32, view.1 as u32).into(),
         });
-        p.sz = dims;
+        p.sz = (pane, view);
     }
     if visible && let Some(scale) = &mut p.scale {
         // Even the quarter-height console uses the full game's text scale.
