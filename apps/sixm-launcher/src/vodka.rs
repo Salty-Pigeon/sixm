@@ -188,11 +188,21 @@ pub(crate) fn launch(
         say!("VODKA's launcher is already open: press Start there.");
         return Ok(Launched::Done);
     }
-    Command::new(&launcher)
-        .current_dir(vodka.parent().ok_or("Missing VODKA folder")?)
+    // Straight away: VODKA's launcher plays with the player's own settings,
+    // as its "Play VODKA" desktop shortcut does, without waiting for Start.
+    let skip = p.vodka_show_launcher != Some(true);
+    let mut run = Command::new(&launcher);
+    if skip {
+        run.arg("--play");
+    }
+    run.current_dir(vodka.parent().ok_or("Missing VODKA folder")?)
         .spawn()
         .map_err(|e| format!("Could not open VODKA's launcher: {e}"))?;
-    say!("Opened VODKA's launcher: press Start there to start the game.");
+    if skip {
+        say!("Starting the game through VODKA.");
+    } else {
+        say!("Opened VODKA's launcher: press Start there to start the game.");
+    }
     Ok(Launched::Done)
 }
 

@@ -15,7 +15,7 @@ mod vodka;
 
 /// The launcher's own release: a plain counter, raised for every launcher
 /// that goes out on the hub. A channel offering a higher one replaces it.
-pub const LAUNCHER_RELEASE: u32 = 6;
+pub const LAUNCHER_RELEASE: u32 = 7;
 
 /// Where `say!` also goes: the window's log, while a task runs from it.
 static SINK: std::sync::Mutex<Option<std::sync::mpsc::Sender<String>>> = std::sync::Mutex::new(None);
@@ -70,6 +70,10 @@ struct Profile {
     /// The first Play with VODKA has said how it goes (VODKA's launcher pops
     /// up: press Start there).
     vodka_told: Option<bool>,
+    /// The player unticked "Start the game straight away": Play then opens
+    /// VODKA's launcher to press Start in. Otherwise VODKA's launcher is told
+    /// to play (`--play`, as its "Play VODKA" shortcut does) and isn't stopped at.
+    vodka_show_launcher: Option<bool>,
     /// Servers joined from the window, newest first.
     recent_servers: Option<Vec<String>>,
     /// The window's size when it was last closed (points).
@@ -1382,7 +1386,7 @@ mod tests {
         let old: Profile = serde_json::from_str(r#"{"larp":null,"server":"1.2.3.4:7777","join_server":true,"vodka_mods":false}"#).unwrap();
         assert_eq!(old.server.as_deref(), Some("1.2.3.4:7777"));
         // The old `vodka_mods` (saved false whether chosen or not) no longer turns it off.
-        assert!(old.vodka_mods_off.is_none() && old.vodka_told.is_none());
+        assert!(old.vodka_mods_off.is_none() && old.vodka_told.is_none() && old.vodka_show_launcher.is_none());
         assert!(old.window.is_none() && old.tab.is_none() && old.recent_servers.is_none() && old.forge_server.is_none());
         let p = Profile {
             window: Some([800.0, 600.0]),

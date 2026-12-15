@@ -661,6 +661,8 @@ struct App {
     server: String,
     join: bool,
     vodka_mods: bool,
+    /// Play starts the game through VODKA without stopping at its launcher.
+    vodka_skip: bool,
     tab: Tab,
     log: Vec<(Tone, String)>,
     log_open: bool,
@@ -757,6 +759,7 @@ impl App {
             server: profile.server.clone().unwrap_or_default(),
             join: profile.join_server != Some(false),
             vodka_mods: profile.vodka_mods_off != Some(true),
+            vodka_skip: profile.vodka_show_launcher != Some(true),
             tab: Tab::from(profile.tab.as_deref()),
             build: installed_build(&profile, &local),
             runner,
@@ -926,6 +929,7 @@ impl App {
             server,
             join_server: Some(self.join),
             vodka_mods_off: (!self.vodka_mods).then_some(true),
+            vodka_show_launcher: (!self.vodka_skip).then_some(true),
             tab: Some(self.tab.name().to_owned()),
             window: self.size.or(self.profile.window),
             direct_connect: Some(self.direct_connect).filter(|&on| on),
@@ -1182,10 +1186,10 @@ impl App {
     }
 
     fn apply(&mut self, act: Act, ctx: &egui::Context) {
-        // The first Play with VODKA says how it goes first: VODKA's own
-        // launcher pops up, and the game only starts once Start is pressed there.
+        // The first Play that stops at VODKA's own launcher says how it goes
+        // first: the game only starts once Start is pressed there.
         let play = matches!(act, Act::Task("Play", _) | Act::PlayServer(_));
-        if play && self.task.is_none() && self.profile.vodka_told != Some(true) && self.is_vodka() {
+        if play && self.task.is_none() && !self.vodka_skip && self.profile.vodka_told != Some(true) && self.is_vodka() {
             let server = match &act {
                 Act::PlayServer(card) => Some(card.name.clone()),
                 _ => Some(self.server.trim().to_owned()).filter(|s| self.join && !s.is_empty()),
@@ -1732,8 +1736,26 @@ impl App {
                                 RichText::new(
                                     "On unless you untick it: VODKA loads GameRoo's SixM from this folder. Done once; \
                                      VODKA's settings are backed up first, and your graphics, saves and shader cache \
-                                     stay as they are. Play opens VODKA's launcher: press Start there.",
+                                     stay as they are.",
                                 )
+                                .small()
+                                .color(MUTED),
+                            )
+                            .wrap(),
+                        );
+                    });
+                    ui.add_space(S1 / 2.0);
+                    ui.checkbox(&mut self.vodka_skip, "Start the game straight away (skip VODKA's launcher)");
+                    ui.horizontal(|ui| {
+                        ui.add_space(28.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(if self.vodka_skip {
+                                    "Play starts the game through VODKA with your VODKA settings, without stopping at \
+                                     its launcher. Untick it to change VODKA's settings before the game starts."
+                                } else {
+                                    "Play opens VODKA's launcher: press Start there to start the game."
+                                })
                                 .small()
                                 .color(MUTED),
                             )
