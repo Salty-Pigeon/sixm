@@ -13,6 +13,7 @@ pub(crate) mod content;
 pub(crate) mod fetch;
 pub(crate) mod format;
 pub(crate) mod live;
+pub(crate) mod pools;
 pub(crate) mod selfupdate;
 pub(crate) mod worker;
 

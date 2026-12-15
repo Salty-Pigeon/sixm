@@ -262,6 +262,29 @@ What a server does with it (`apps/sixm-server/src/accounts.rs`):
 - A `409` means another server wrote first: the server drops its copy, takes the hub's, logs it and tells the scripts (`account_reloaded`).
 - A failed save is kept and tried again with the same backoff; `400`, `404` and `413` are dropped and logged.
 
+### Maps
+
+Forge maps published into the official servers' gamemode map pools. A super admin (`gameroo-hub user promote <who>`) publishes from the launcher's Forge tab; each game server pulls them on a timer into its gameroo resource, which plays them. Needs `accounts = true`.
+
+| | |
+|---|---|
+| `GET /v1/maps` | `{maps: [{id, name, modes, by, updated, sha256, size}, ...]}`. Public |
+| `GET /v1/maps/<id>` | `{id, name, modes, by, updated, map}`, the record `sha256` and `size` describe. Public |
+| `PUT /v1/maps/<id>` | `{modes: ["tdm", ...], map}` → `{map: <entry>}`. A super admin's session. `map` is the Forge map (`format: "gameroo-forge-map"`, its `id` the one in the path, `objects` and `markers` lists). Publishing again replaces the map and its pools |
+| `DELETE /v1/maps/<id>` | Takes it out of every pool. A super admin's session |
+
+Limits: a map id is `m-` and lower-case letters, digits and `-`; at most 4 MiB a map, 500 maps, 16 modes a map; a mode id is lower-case letters, digits and `_`. `401` signed out, `403` not a super admin, `400` a bad map or modes.
+
+Kept under `data_dir/maps/`: `<id>.json` (the record as served) and `index.json` (the list).
+
+On a game server, as the server's user, about every minute (a systemd timer):
+
+```
+gameroo-hub maps-pull --hub https://<hub> --to /opt/gameroo/<server>/resources/gameroo/data/published
+```
+
+It downloads only maps whose SHA-256 changed, deletes `m-*.json` that were unpublished, and writes `index.json`. The resource reads the folder again every 15 s.
+
 ### Storage
 
 Everything is kept under `data_dir`:
@@ -269,6 +292,7 @@ Everything is kept under `data_dir`:
 - `channels/<name>/history/<seq>.json` and `<seq>.sig`
 - `files/<sha256>`
 - `accounts.db` (with `-wal` and `-shm` beside it): the accounts, in SQLite
+- `maps/`: the published maps (Maps, above)
 
 Every published manifest, the live one included, is also written to `history/`, and history is written first. At start the hub loads the highest `seq` that verifies, from either the live files or `history/`. So a publish that is cut short between the two files is still picked up.
 
@@ -276,8 +300,6 @@ Every published manifest, the live one included, is also written to `history/`, 
 - It is in WAL mode, and a `migrations` table records which schema steps have been applied.
 - Its tables are `users` (`id`, `display_name`, `display_key`, `email`, `password_hash`, `created`, `updated`, `disabled`), `sessions` (`token_sha256`, `user_id`, `created`, `last_used`, `expires`, `label`), `player_keys` (`key`, `user_id`, `linked`) and `profiles` (`user_id`, `data`, `version`, `updated`, `updated_by`: the game progress, as JSON, and the server key that last wrote it). `profiles` came in schema step 2, applied by itself at the first start of a hub that has it. Deleting an account deletes its profile.
 - SQLite is built into the binary (`rusqlite`'s `bundled`), so the hub needs no system library on Linux.
-
-Shared maps will go in the same database when they arrive.
 
 ### Config: `hub.toml`
 
@@ -317,6 +339,7 @@ registration_open = true         # false: no new accounts (sign-in still works)
   5. Signs the manifest locally and publishes it.
 
   The key never leaves the PC.
+- `gameroo-hub maps-pull --hub URL --to DIR` brings a game server's published maps up to date (Maps, above).
 - `gameroo-hub user --config hub.toml <action>` looks after accounts. It works on `data_dir/accounts.db` directly, even while the hub runs. `<who>` is a display name, in any case, or an email:
   - `list`
   - `show <who>`: the account, its sessions, its SixM keys and a summary of its game progress
@@ -403,6 +426,8 @@ Linking the SixM key:
 - The key is the mod's `%LOCALAPPDATA%\larp\mods-data\sixm\identity.key`, read only with `larp_net::Identity::load`. If there is no key there, nothing is linked and nothing is said.
 
 All requests run on background threads. Play never waits for the account.
+
+Publishing maps: signed in as a super admin, a map's card in the Forge tab shows the pools it is published in and a **Publish…** button (**Map pools…** once published). Its dialog ticks the gamemodes; **Publish** sends the map's last saved version, and **Unpublish** takes it out of every pool.
 
 ## Release flow
 

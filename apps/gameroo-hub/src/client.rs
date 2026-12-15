@@ -96,6 +96,57 @@ pub fn fetch(hub: &str, channel: &str, release_key: &str) -> Result<Option<(Chan
     Ok(Some((m, bytes)))
 }
 
+/// `gameroo-hub maps-pull`: makes `dir` hold the hub's published maps, one
+/// `<id>.json` each (as `GET /v1/maps/{id}` serves it) and `index.json`
+/// (the list), fetching only what changed and removing what was
+/// unpublished. Game servers run it on a timer into their gameroo
+/// resource's `data/published/`. Returns a line saying what changed.
+pub fn pull_maps(hub: &str, dir: &Path) -> Result<String, String> {
+    use crate::maps::{Entry, MAX_MAP, valid_id};
+    let agent = agent();
+    let get = |url: &str, limit: u64| -> Result<Vec<u8>, String> {
+        let mut r = agent.get(url).header("Cache-Control", "no-cache").call().map_err(|e| format!("{url}: {e}"))?;
+        match r.status().as_u16() {
+            200 => r.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| format!("{url}: {e}")),
+            s => Err(format!("{url}: HTTP {s}")),
+        }
+    };
+    #[derive(serde::Deserialize)]
+    struct List {
+        maps: Vec<Entry>,
+    }
+    let list: List = serde_json::from_slice(&get(&format!("{}/v1/maps", base(hub)), 8 << 20)?).map_err(|e| format!("the map list: {e}"))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let (mut fetched, mut removed) = (0, 0);
+    let mut keep = std::collections::HashSet::new();
+    for e in list.maps.iter().filter(|e| valid_id(&e.id)) {
+        let file = dir.join(format!("{}.json", e.id));
+        keep.insert(format!("{}.json", e.id));
+        if std::fs::read(&file).is_ok_and(|b| gameroo_channel::sha256_hex(&b) == e.sha256) {
+            continue;
+        }
+        let bytes = get(&format!("{}/v1/maps/{}", base(hub), e.id), MAX_MAP as u64 + 8192)?;
+        if gameroo_channel::sha256_hex(&bytes) != e.sha256 {
+            // Republished meanwhile: the next pull gets it.
+            continue;
+        }
+        crate::serve::write_atomic(&file, &bytes).map_err(|err| format!("{}: {err}", file.display()))?;
+        fetched += 1;
+    }
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("m-") && name.ends_with(".json") && !keep.contains(&name) && std::fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    let index = serde_json::to_vec_pretty(&list.maps).map_err(|e| e.to_string())?;
+    let index_file = dir.join("index.json");
+    if std::fs::read(&index_file).ok().as_deref() != Some(&index[..]) {
+        crate::serve::write_atomic(&index_file, &index).map_err(|e| format!("{}: {e}", index_file.display()))?;
+    }
+    Ok(format!("{} published maps: {fetched} fetched, {removed} removed", list.maps.len()))
+}
+
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }

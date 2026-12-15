@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
-use gameroo_hub::client::{Changes, Publish, load_key, new_token, parse_server, publish, show};
+use gameroo_hub::client::{Changes, Publish, load_key, new_token, parse_server, publish, pull_maps, show};
 use gameroo_hub::{Config, accounts, serve};
 
 #[derive(Parser)]
@@ -82,6 +82,15 @@ enum Command {
         config: PathBuf,
         #[command(subcommand)]
         action: UserAction,
+    },
+    /// Fetch the hub's published Forge maps into a folder (a game server's
+    /// gameroo `data/published`), only what changed; unpublished ones go.
+    MapsPull {
+        #[arg(long)]
+        hub: String,
+        /// The folder to keep them in.
+        #[arg(long)]
+        to: PathBuf,
     },
     /// Print the live manifest after verifying it.
     Show {
@@ -164,6 +173,7 @@ fn main() {
             publish(&p, &mut std::io::stdout()).map(|_| ())
         })(),
         Command::User { config, action } => user(&config, action),
+        Command::MapsPull { hub, to } => pull_maps(&hub, &to).map(|said| println!("{said}")),
         Command::Show { hub, channel, release_key, key } => (|| {
             let release_key = match (release_key, key) {
                 (Some(k), _) => k.trim().to_ascii_lowercase(),

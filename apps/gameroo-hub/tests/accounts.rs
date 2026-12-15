@@ -75,6 +75,8 @@ fn call(method: &str, url: &str, ip: &str, token: Option<&str>, body: Option<&Va
     };
     let res = match method {
         "POST" => with(agent.post(url)).send(body.map(Value::to_string).unwrap_or_default().as_bytes()),
+        "PUT" => with(agent.put(url)).send(body.map(Value::to_string).unwrap_or_default().as_bytes()),
+        "DELETE" => without(agent.delete(url)).call(),
         _ => without(agent.get(url)).call(),
     };
     let mut res = res.unwrap();
@@ -410,4 +412,49 @@ fn super_admins_see_every_account() {
     db.link_key(boss_id, &"b".repeat(64), 1).unwrap();
     assert!(db.linked(&"b".repeat(64)).unwrap().unwrap().admin);
     let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
+#[test]
+fn super_admins_publish_maps_into_pools_and_servers_pull_them() {
+    let hub = start("maps");
+    let (boss, boss_id) = hub.register("Boss Roo", "boss@example.com", PW);
+    let (joey, _) = hub.register("Joey", "joey@example.com", PW);
+    let map = |name: &str| json!({ "format": "gameroo-forge-map", "version": 1, "id": "m-docks-0001", "name": name, "objects": [], "markers": [] });
+    let put = |token: Option<&str>, body: Value| {
+        let (s, _, v) = call("PUT", &format!("{}/v1/maps/m-docks-0001", hub.url), &new_ip(), token, Some(&body));
+        (s, v)
+    };
+    let body = json!({ "modes": ["tdm", "gg"], "map": map("Docks") });
+    assert_eq!(put(None, body.clone()).0, 401, "signed out");
+    assert_eq!(put(Some(&joey), body.clone()).0, 403, "a player");
+    hub.db().set_super_admin(boss_id, true, accounts::now()).unwrap();
+    let (s, v) = put(Some(&boss), body);
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["map"]["modes"], json!(["tdm", "gg"]));
+    assert_eq!(v["map"]["by"], json!("Boss Roo"));
+    assert_eq!(put(Some(&boss), json!({ "modes": [], "map": map("Docks") })).0, 400, "no pool");
+    // Anyone may read the list and a map.
+    let (s, v) = hub.get("/v1/maps", None);
+    assert_eq!(s, 200);
+    assert_eq!(v["maps"][0]["name"], json!("Docks"));
+    let (s, v) = hub.get("/v1/maps/m-docks-0001", None);
+    assert_eq!(s, 200);
+    assert_eq!(v["map"]["format"], json!("gameroo-forge-map"));
+    // A game server pulls them; again, nothing changes; republished, it changes.
+    let to = hub.dir.join("published");
+    let said = gameroo_hub::client::pull_maps(&hub.url, &to).unwrap();
+    assert!(said.contains("1 fetched"), "{said}");
+    assert!(gameroo_hub::client::pull_maps(&hub.url, &to).unwrap().contains("0 fetched"));
+    let pulled: Value = serde_json::from_slice(&std::fs::read(to.join("m-docks-0001.json")).unwrap()).unwrap();
+    assert_eq!(pulled["modes"], json!(["tdm", "gg"]));
+    assert_eq!(put(Some(&boss), json!({ "modes": ["ttt"], "map": map("Docks II") })).0, 200);
+    assert!(gameroo_hub::client::pull_maps(&hub.url, &to).unwrap().contains("1 fetched"));
+    let pulled: Value = serde_json::from_slice(&std::fs::read(to.join("m-docks-0001.json")).unwrap()).unwrap();
+    assert_eq!(pulled["name"], json!("Docks II"));
+    // Unpublished: gone from the hub, and from the server at its next pull.
+    assert_eq!(call("DELETE", &format!("{}/v1/maps/m-docks-0001", hub.url), &new_ip(), Some(&joey), None).0, 403);
+    assert_eq!(call("DELETE", &format!("{}/v1/maps/m-docks-0001", hub.url), &new_ip(), Some(&boss), None).0, 200);
+    assert!(gameroo_hub::client::pull_maps(&hub.url, &to).unwrap().contains("1 removed"));
+    assert!(!to.join("m-docks-0001.json").exists());
+    assert!(to.join("index.json").exists());
 }

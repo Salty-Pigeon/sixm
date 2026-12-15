@@ -19,8 +19,9 @@ use larp_net::Identity;
 use super::fetch::url;
 use crate::{BRAND, SETTINGS_FOLDER};
 
-/// The longest answer read from the account routes.
-const ANSWER_LIMIT: u64 = 64 * 1024;
+/// The longest answer read from the account routes (the published-map
+/// list is the biggest).
+const ANSWER_LIMIT: u64 = 1024 * 1024;
 
 /// A SixM key linked to the account.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -40,6 +41,9 @@ pub(crate) struct Me {
     pub created: u64,
     #[serde(default)]
     pub linked_keys: Vec<LinkedKey>,
+    /// May publish maps into the official servers' pools.
+    #[serde(default)]
+    pub super_admin: bool,
 }
 
 /// What went wrong: the hub's status (0: no answer), the field it was
@@ -66,12 +70,12 @@ fn agent() -> ureq::Agent {
 }
 
 /// One request to the account routes: its JSON answer, or why not.
-fn ask(hub: &str, method: &str, path: &str, token: Option<&str>, body: Option<Value>) -> Result<Value, ApiError> {
+pub(crate) fn ask(hub: &str, method: &str, path: &str, token: Option<&str>, body: Option<Value>) -> Result<Value, ApiError> {
     let a = agent();
     let to = url(hub, path);
     let auth = token.map(|t| format!("Bearer {t}"));
-    let res = if method == "POST" {
-        let mut req = a.post(&to).header("Content-Type", "application/json");
+    let res = if method == "POST" || method == "PUT" {
+        let mut req = if method == "PUT" { a.put(&to) } else { a.post(&to) }.header("Content-Type", "application/json");
         if let Some(h) = &auth {
             req = req.header("Authorization", h);
         }
@@ -110,7 +114,7 @@ fn ask(hub: &str, method: &str, path: &str, token: Option<&str>, body: Option<Va
     Err(ApiError { status, field: v.get("field").and_then(Value::as_str).map(str::to_owned), message })
 }
 
-fn read<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, ApiError> {
+pub(crate) fn read<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, ApiError> {
     serde_json::from_value(v).map_err(|e| ApiError { status: 0, field: None, message: format!("The hub's answer: {e}") })
 }
 
@@ -370,6 +374,16 @@ impl Account {
         };
         a.check();
         a
+    }
+
+    /// The session's token, for the hub's other signed-in routes.
+    pub fn token(&self) -> Option<String> {
+        self.token.clone()
+    }
+
+    /// Signed in as a super admin (confirmed by the hub).
+    pub fn super_admin(&self) -> bool {
+        matches!(&self.who, Who::SignedIn(me) if me.super_admin)
     }
 
     pub fn name(&self) -> Option<&str> {

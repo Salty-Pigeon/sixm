@@ -23,6 +23,7 @@ use super::{
 use crate::forge::server::{self, Event, Server, State};
 use crate::forge::store::{self, Backup, Store, Summary};
 use crate::hub::account::{self, Account, KeyLink, Op, Who};
+use crate::hub::pools::{self, Pools};
 use crate::hub::channel::{age, now};
 use crate::hub::content::{self, Kind};
 use crate::hub::live::{self, Card, Ping, Status};
@@ -487,6 +488,8 @@ enum Dialog {
     ServerLog { text: String },
     /// The first Play with VODKA: how it goes, then the Play asked for.
     VodkaFirstPlay { server: Option<String>, then: Box<Act> },
+    /// Publish a map into gamemodes' pools: the ones ticked.
+    Publish { id: String, name: String, modes: Vec<String>, unsaved: bool },
 }
 
 /// A short note at the bottom, maybe with Undo.
@@ -631,6 +634,10 @@ enum Act {
     Account,
     /// The first-Play note on VODKA was read: go on with the Play.
     VodkaGo,
+    /// Publish a map into these gamemodes' pools (super admins).
+    Publish { id: String, modes: Vec<String> },
+    /// Take a map out of every pool.
+    Unpublish(String),
 }
 
 struct Forge {
@@ -686,6 +693,8 @@ struct App {
     /// The account panel is open.
     account_open: bool,
     form: AccountForm,
+    /// The maps published into the official servers' pools, when there is a hub.
+    pools: Option<Pools>,
     /// The Developer section's fields.
     dev_hub: String,
     dev_channel: String,
@@ -794,6 +803,7 @@ impl App {
             },
             hub: None,
             account: None,
+            pools: None,
             account_open: false,
             form: AccountForm::default(),
             dev_hub: profile.hub.clone().unwrap_or_default(),
@@ -820,6 +830,40 @@ impl App {
         self.account = self.hub.as_ref().map(|h| Account::new(h.url.clone(), account::token_file(&self.local), account::identity_file(&keys)));
         if self.account.is_none() {
             self.account_open = false;
+        }
+        self.pools = self.hub.as_ref().map(|h| Pools::new(h.url.clone()));
+    }
+
+    /// Signed in as a super admin: may publish maps.
+    fn publisher(&self) -> bool {
+        self.account.as_ref().is_some_and(Account::super_admin) && self.pools.is_some()
+    }
+
+    /// What publishing said.
+    fn poll_pools(&mut self, ctx: &egui::Context) {
+        let Some(p) = self.pools.as_mut() else { return };
+        let outcomes = p.poll();
+        let working = p.busy.is_some();
+        for o in outcomes {
+            let name = self.name_of(&o.id);
+            match o.result {
+                Ok(Some(m)) => {
+                    let modes: Vec<&str> = m.modes.iter().map(|m| pools::mode_name(m)).collect();
+                    self.dialog = None;
+                    self.note(Tone::Good, format!("Published \"{name}\" into {}. The servers pick it up within a minute.", modes.join(", ")));
+                }
+                Ok(None) => {
+                    self.dialog = None;
+                    self.note(Tone::Good, format!("\"{name}\" is out of every map pool. The servers drop it within a minute."));
+                }
+                Err(e) => {
+                    let what = if e.status == 403 { "Only a super admin can publish maps.".to_owned() } else { e.message };
+                    self.note(Tone::Bad, format!("Publishing \"{name}\": {what}"));
+                }
+            }
+        }
+        if working {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
 
@@ -1266,6 +1310,27 @@ impl App {
             return;
         }
         match act {
+            Act::Publish { id, mut modes } => {
+                modes.sort_by_key(|m| pools::MODES.iter().position(|(id, _)| id == m).unwrap_or(usize::MAX));
+                let token = self.account.as_ref().and_then(Account::token);
+                match (token, self.forge.store.load(&id)) {
+                    (None, _) => self.note(Tone::Bad, "Sign in to publish maps.".into()),
+                    (_, Err(e)) => self.note(Tone::Bad, format!("Reading the map: {e}")),
+                    (Some(token), Ok(map)) => {
+                        if let Some(p) = self.pools.as_mut() {
+                            p.publish(token, id, modes, map);
+                        }
+                    }
+                }
+            }
+            Act::Unpublish(id) => match self.account.as_ref().and_then(Account::token) {
+                None => self.note(Tone::Bad, "Sign in to publish maps.".into()),
+                Some(token) => {
+                    if let Some(p) = self.pools.as_mut() {
+                        p.unpublish(token, id);
+                    }
+                }
+            },
             Act::VodkaGo => {
                 if let Some(Dialog::VodkaFirstPlay { then, .. }) = self.dialog.take() {
                     self.profile.vodka_told = Some(true);
@@ -2085,6 +2150,11 @@ impl App {
             self.refresh();
         }
         ui.ctx().request_repaint_after(Duration::from_secs(4));
+        if self.publisher()
+            && let Some(p) = self.pools.as_mut()
+        {
+            p.refresh();
+        }
         let mut search_left = false;
         title(ui, "Map library", "Your Forge maps. Open one in Forge to build in the world itself.", |ui| {
             if ui.add_enabled(!busy, primary("New map", 15.0).min_size(vec2(132.0, 38.0))).clicked() {
@@ -2179,6 +2249,7 @@ impl App {
     fn map_row(&self, ui: &mut egui::Ui, m: &Summary, now: u64, acts: &mut Vec<Act>, busy: bool, locked: bool) {
         let selected = self.forge.selected.as_deref() == Some(m.id.as_str());
         let trash = self.forge.show_trash;
+        let publisher = self.publisher();
         let resp = ui
             .push_id(&m.id, |ui| {
                 ui.scope_builder(UiBuilder::new().sense(Sense::click()), |ui| {
@@ -2197,6 +2268,13 @@ impl App {
                                         ui.label(display_name(&m.name, 22.0).color(TEXT));
                                         if m.autosave && !trash {
                                             badge(ui, WARN, "Unsaved work");
+                                        }
+                                        if publisher && !trash {
+                                            let live = self.pools.as_ref().map_or(&[][..], |p| p.modes(&m.id));
+                                            if !live.is_empty() {
+                                                let names: Vec<String> = live.iter().map(|m| m.to_uppercase()).collect();
+                                                badge(ui, GOOD, &format!("Published: {}", names.join(" ")));
+                                            }
                                         }
                                     });
                                     let mut meta = vec![
@@ -2247,6 +2325,13 @@ impl App {
                                     if ui.add(ghost("Export…")).clicked() {
                                         acts.push(Act::Export(m.id.clone()));
                                     }
+                                    if publisher {
+                                        let live = self.pools.as_ref().map_or(Vec::new(), |p| p.modes(&m.id).to_vec());
+                                        let label = if live.is_empty() { "Publish…" } else { "Map pools…" };
+                                        if ui.add(ghost(label)).on_hover_text("Put this map in the official servers' gamemode map pools").clicked() {
+                                            acts.push(Act::Dialog(Dialog::Publish { id: m.id.clone(), name: m.name.clone(), modes: live, unsaved: m.autosave }));
+                                        }
+                                    }
                                     if w(ui, danger("Delete")) {
                                         acts.push(Act::Delete(m.id.clone()));
                                     }
@@ -2272,6 +2357,8 @@ impl App {
         let Some(d) = self.dialog.as_mut() else { return };
         let locked = self.forge.server.owns_files();
         let library = &self.forge.library;
+        let pools = self.pools.as_ref();
+        let pools_busy = pools.is_some_and(|p| p.busy.is_some());
         let modal = egui::Modal::new(Id::unique("gameroo-dialog"))
             .frame(Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE_STRONG)).inner_margin(Margin::same(S4 as i8)))
             .backdrop_color(Color32::from_black_alpha(170))
@@ -2384,6 +2471,52 @@ impl App {
                         if cancel(ui) {
                             acts.push(Act::CloseDialog);
                         }
+                    }
+                    Dialog::Publish { id, name, modes, unsaved } => {
+                        ui.horizontal(|ui| {
+                            ui.label(display("Publish", 28.0).color(TEXT));
+                            ui.label(display_name(name, 28.0).color(MUTED));
+                        });
+                        ui.label(
+                            RichText::new("Tick the gamemodes whose map pools this map joins. The official servers pick it up within a minute, and the vote offers it for those modes once it has what each mode needs.")
+                                .color(MUTED)
+                                .small(),
+                        );
+                        if *unsaved {
+                            ui.label(RichText::new("Forge has unsaved work on this map: the last saved version is what gets published.").color(WARN).small());
+                        }
+                        ui.add_space(S1 / 2.0);
+                        for (mid, mname) in pools::MODES {
+                            let mut on = modes.iter().any(|m| m == mid);
+                            if ui.checkbox(&mut on, *mname).changed() {
+                                if on {
+                                    modes.push((*mid).to_owned());
+                                } else {
+                                    modes.retain(|m| m != mid);
+                                }
+                            }
+                        }
+                        let live = pools.is_some_and(|p| !p.modes(id).is_empty());
+                        if live {
+                            ui.label(RichText::new("Publishing again replaces the published map and its pools.").color(FAINT).small());
+                        }
+                        ui.add_space(S1);
+                        ui.horizontal(|ui| {
+                            let label = if pools_busy { "Publishing…" } else if live { "Publish again" } else { "Publish" };
+                            if ui
+                                .add_enabled(!modes.is_empty() && !pools_busy, primary(label, 15.0))
+                                .on_disabled_hover_text("Tick at least one gamemode")
+                                .clicked()
+                            {
+                                acts.push(Act::Publish { id: id.clone(), modes: modes.clone() });
+                            }
+                            if live && ui.add_enabled(!pools_busy, danger("Unpublish")).on_hover_text("Take it out of every map pool").clicked() {
+                                acts.push(Act::Unpublish(id.clone()));
+                            }
+                            if ui.add(quiet("Cancel")).clicked() {
+                                acts.push(Act::CloseDialog);
+                            }
+                        });
                     }
                     Dialog::VodkaFirstPlay { server, .. } => {
                         ui.label(display("Playing with VODKA", 28.0).color(TEXT));
@@ -3135,6 +3268,7 @@ impl eframe::App for App {
         self.poll_server(&ctx);
         self.poll_hub(&ctx);
         self.poll_account(&ctx);
+        self.poll_pools(&ctx);
         if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
             self.size = Some([r.width(), r.height()]);
         }

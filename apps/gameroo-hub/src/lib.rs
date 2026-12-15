@@ -10,6 +10,7 @@ pub mod auth;
 pub mod client;
 pub mod config;
 pub mod game;
+pub mod maps;
 pub mod page;
 pub mod serve;
 
