@@ -477,6 +477,17 @@ pub const WEAPONS: &[&str] = &[
     "13a8dc79", "362c337e", "29e48687", "0208ac5f", "027df103",
     "ed6e6008", "6b992eee", "d39bacd9", "517ab3f0", "25eae03c",
     "c24e18bf", "82ace2d4", "eba4bbde", "9b1c613c", "ccca787d",
+    // The rest of gameroo's GR.WEAPONS (weapon spawns): the game's weapon specs
+    // (WEAPONSPEC_*_DEFAULT), not every one tried in game yet.
+    "63701876", "9fcad864", "5875b5dc", "a0f6d6a7", "29eb8ae0",
+    "a96d4140", "63900e61", "40c2bfb8", "796a1f2a", "b0942fb7",
+    "241c85a2", "9b877501", "817f229b", "78f78bad", "3b209582",
+    "42a2194a", "5ea6e528", "f238661c", "a4c51aae", "8a47693c",
+    "62315124", "2e40179c", "6ee185ac", "3a7f4de1", "5dd5e66d",
+    "298d4e30", "1cdd313e", "d20c3144", "b371b958", "e685e32f",
+    "5694b416", "77080f3e", "acbf3e81", "2f824957", "3db03763",
+    "f6f083a9", "d1882243", "f2fb85f4", "1fef3cbd", "7115d13a",
+    "9a605b86", "e9578d10", "25dcbacc",
 ];
 
 /// A weapon asked for and not yet in hand is asked for again only after this.
@@ -491,6 +502,16 @@ static GIVEN: Mutex<Option<(Guid, u64, Instant)>> = Mutex::new(None);
 pub fn weapon(m: &Mod) -> Option<String> {
     let ped = game::player_ped(m)?;
     Some(format!("{:08x}", world::weapon(m, ped) & 0xffff_ffff))
+}
+
+/// `ped.weapon_model()`: the model of the weapon object in the player's hand,
+/// as 16 hex digits (what `props.create` takes), nil when there is none
+/// (unarmed, or the title made no object for it).
+pub fn weapon_model(m: &Mod) -> Option<String> {
+    let ped = game::player_ped(m)?;
+    let object = world::weapon_object(m, ped)?;
+    let model = world::model_of(m, object).filter(|&v| v != 0)?;
+    Some(format!("{model:016x}"))
 }
 
 /// `ped.equip(key)`: puts a weapon from [`WEAPONS`] in the player's hand,

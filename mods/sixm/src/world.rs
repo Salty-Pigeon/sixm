@@ -859,6 +859,17 @@ fn a_falling_or_dead_ped_is_never_seated() {
     assert!(!seatable(false, false, true));
 }
 
+/// The object of the weapon in `ped`'s hand, if the title made one:
+/// `GET_CURRENT_PED_WEAPON_ENTITY_INDEX(ped, 0)` (slots `q q i`, an entity
+/// back), else `_GET_WEAPON_OBJECT_FROM_PED(ped)`.
+pub fn weapon_object(m: &Mod, ped: Guid) -> Option<Guid> {
+    let g = m.call(n::GET_CURRENT_PED_WEAPON_ENTITY_INDEX, &Args::new().guid(ped).int(0)).map(|r| r.guid());
+    if let Some(g) = g.filter(|g| g.is_some()) {
+        return Some(g);
+    }
+    m.call(n::_GET_WEAPON_OBJECT_FROM_PED, &Args::new().guid(ped)).map(|r| r.guid()).filter(|g| g.is_some())
+}
+
 /// The weapon in `ped`'s hand: `GET_CURRENT_PED_WEAPON(ped, &hash, 0, true)`
 /// (a 32-bit hash; unarmed is 5595784f), else the held one.
 pub fn weapon(m: &Mod, ped: Guid) -> u64 {

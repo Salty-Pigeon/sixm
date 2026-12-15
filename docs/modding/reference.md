@@ -113,6 +113,7 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}`. 
 | `ped.leave_vehicle` | none | GameRoo fork. Boolean: was in a vehicle and is now beside it. Error during a teleport. | `ped.leave_vehicle()` |
 | `ped.enter_vehicle` | `id, seat?` | GameRoo fork. Boolean: sits in server object `id` (from `spawn_car`), driver by default, passengers from 0. False until the car is here and the player can be seated: call again. | `ped.enter_vehicle(car)` |
 | `ped.weapon` | none | GameRoo fork. The weapon in hand as 8 hex digits (unarmed `5595784f`), nil without a ped. | `ped.weapon()` |
+| `ped.weapon_model` | none | GameRoo fork. The model of the weapon object in hand as 16 hex digits (for `props.create`), nil when there is none. | `ped.weapon_model()` |
 | `ped.equip` | `key` | GameRoo fork. Boolean: puts a weapon from the `weapons` resource's verified list in hand, giving it first if needed. False until it is in hand, and while dead, in a vehicle or teleporting: call again. Unknown key: error. | `ped.equip("362c337e")` |
 | `world.camera` | none | GameRoo fork. `x, y, z, heading, pitch` of the rendered camera (radians, as GET_FINAL_RENDERED_CAM_ROT gives them; heading 0 is north and turns west, forward is `(-sin h, cos h)`), nil without one. | `local x, y, z, h = world.camera()` |
 | `world.project` | `flat` | GameRoo fork. World places `{x, y, z, x, y, z, ...}` (at most 256) as screen places `{x, y, ...}`, 0 to 1 from the top left; `-1, -1` for one behind the camera or off screen. | `world.project({0, 0, 30})` |

@@ -1758,6 +1758,8 @@ impl Runtime {
         let mm = m.clone();
         vm.function("ped", "weapon", move |_, ()| Ok(crate::gamemode::weapon(&mm)))?;
         let mm = m.clone();
+        vm.function("ped", "weapon_model", move |_, ()| Ok(crate::gamemode::weapon_model(&mm)))?;
+        let mm = m.clone();
         vm.function("ped", "equip", move |_, key: String| {
             crate::gamemode::equip(&mm, &key).map_err(mlua::Error::runtime)
         })?;
