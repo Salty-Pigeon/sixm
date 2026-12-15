@@ -20,7 +20,7 @@ use webview2_com::{
 };
 use windows::core::{Interface, PCWSTR, PWSTR, w};
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM},
+    Foundation::{HWND, LPARAM, RECT},
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         HiDpi::{
@@ -374,6 +374,33 @@ fn make_page(
         sz: ((-1, -1), (-1, -1)),
     })
 }
+/// GameRoo fork: in a stretched game, wry's window and WebView2's host
+/// window under it take the browser's size as screen pixels, so they cut
+/// the stretched browser off at two thirds (seen in the window list at
+/// 150%: pane and browser 2560x1440, those two 1707x960). They are made to
+/// cover the pane; checked each time, as WebView2 may size its own again.
+fn cover(container: HWND, pane: (i32, i32)) {
+    unsafe {
+        let wry = FindWindowExW(container, null_mut(), w!("WRY_WEBVIEW").as_ptr(), null_mut());
+        if wry.is_null() {
+            return;
+        }
+        let host = FindWindowExW(wry, null_mut(), w!("Chrome_WidgetWin_0").as_ptr(), null_mut());
+        for window in [wry, host] {
+            if window.is_null() {
+                continue;
+            }
+            let mut r = RECT::default();
+            // A pixel either way is rounding, not a cut.
+            if GetClientRect(window, &mut r) != 0
+                && ((r.right - pane.0).abs() > 2 || (r.bottom - pane.1).abs() > 2)
+            {
+                SetWindowPos(window, null_mut(), 0, 0, pane.0, pane.1, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE);
+            }
+        }
+    }
+}
+
 fn resize(p: &mut Page, game: HWND, visible: bool) {
     // GameRoo fork: a DPI-unaware game is drawn at 96 DPI and stretched by
     // Windows. Mixed hosting keeps the pane itself unstretched (so it is
@@ -402,18 +429,10 @@ fn resize(p: &mut Page, game: HWND, visible: bool) {
             position: PhysicalPosition::new(0, 0).into(),
             size: PhysicalSize::new(view.0 as u32, view.1 as u32).into(),
         });
-        // wry sizes its own window (between the pane and the browser) with
-        // the same numbers, but on the screen, so it clipped the stretched
-        // browser to the top-left two thirds: it covers the pane instead.
-        if pane != view {
-            unsafe {
-                let wry = FindWindowExW(p.container.0.0, null_mut(), w!("WRY_WEBVIEW").as_ptr(), null_mut());
-                if !wry.is_null() {
-                    SetWindowPos(wry, null_mut(), 0, 0, pane.0, pane.1, SWP_NOACTIVATE | SWP_NOZORDER);
-                }
-            }
-        }
         p.sz = (pane, view);
+    }
+    if pane != view {
+        cover(p.container.0.0, pane);
     }
     if visible && let Some(scale) = &mut p.scale {
         // Even the quarter-height console uses the full game's text scale.
