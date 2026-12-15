@@ -220,6 +220,20 @@ The service account needs to be able to write `data_dir` and nothing else.
    - For a test server that should be listed but not be official, put its key in `extra_server_keys` instead.
    - `--remove-server <key>` takes a server off. Its listing goes at once.
 
+3. Optional: let the front page show each player's ping to the server.
+   - A browser can't send the launcher's QUIC probe, so the page times small HTTPS requests to `https://<join host>/ping` instead. That is the same machine, so it takes the same route.
+   - The join address must be a DNS name (not an IP) pointing straight at the machine, not through a proxy such as Cloudflare's.
+   - On that machine, add a Caddy site for the name:
+
+     ```
+     play.example.com {
+     	respond /ping 204
+     	respond 404
+     }
+     ```
+
+   - Until something answers there, the page shows no ping for that server.
+
 ## Publishing
 
 `gameroo-hub publish` runs on the release PC. `tools/gameroo_publish.ps1` runs it with the right files.

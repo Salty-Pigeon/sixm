@@ -171,8 +171,11 @@ fn publishes_and_serves_a_verifiable_channel() {
     let page = String::from_utf8(page).unwrap();
     assert_eq!(status, 200);
     assert!(headers.get("content-security-policy").unwrap().to_str().unwrap().contains("script-src 'self'"), "no inline script");
-    assert!(page.contains("<script src=\"/account.js\">") && page.contains("id=\"signin\""), "accounts are on");
-    let (status, headers, js) = get(&format!("{}/account.js", hub.url), None);
+    let csp = headers.get("content-security-policy").unwrap().to_str().unwrap();
+    assert!(csp.contains("connect-src 'self' https://play.example.com;"), "the servers' pings are allowed: {csp}");
+    assert!(page.contains("data-ping=\"https://play.example.com/ping\""));
+    assert!(page.contains("<script src=\"/page.js\">") && page.contains("id=\"signin\""), "accounts are on");
+    let (status, headers, js) = get(&format!("{}/page.js", hub.url), None);
     assert_eq!(status, 200);
     assert!(headers.get("content-type").unwrap().to_str().unwrap().starts_with("text/javascript"));
     assert!(String::from_utf8(js).unwrap().contains("/v1/auth/login"));

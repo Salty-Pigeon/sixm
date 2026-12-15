@@ -1,8 +1,13 @@
 //! The front page: the name, the download, what's new, the official servers
-//! with their live status, and (when accounts are on) signing in or creating
-//! an account. Plain HTML, the GameRoo look; everything shown is escaped. The
-//! account panel's script is `/account.js`, so the page's policy allows no
-//! inline script.
+//! with their live status and the player's ping to each, and (when accounts
+//! are on) signing in or creating an account. Plain HTML, the GameRoo look;
+//! everything shown is escaped. The page's script is `/page.js`, so its
+//! policy allows no inline script.
+//!
+//! Ping: a browser can't send the launcher's QUIC probe, so the page times a
+//! small HTTPS request to `https://<server host>/ping` instead (the same
+//! machine, so the same route). Each game server's machine answers it (Caddy:
+//! `respond /ping 204`); where nothing answers, no ping is shown.
 
 use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
@@ -40,14 +45,42 @@ pub fn date(unix: u64) -> String {
     format!("{day} {} {year}", MONTHS[(month - 1) as usize])
 }
 
+/// The HTTPS origin a server's ping is timed against: its join address's
+/// host, when that is a DNS name (an IP has no certificate to offer).
+pub fn ping_origin(join: &str) -> Option<String> {
+    let host = join.rsplit_once(':').map_or(join, |(h, _)| h).to_ascii_lowercase();
+    let named = host.len() <= 253
+        && host.contains('.')
+        && host.bytes().any(|b| b.is_ascii_lowercase())
+        && host.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+        && !host.starts_with(['.', '-'])
+        && !host.ends_with(['.', '-']);
+    named.then(|| format!("https://{host}"))
+}
+
+/// Every ping origin of a manifest's servers, for the page's policy.
+pub fn ping_origins(m: &Channel) -> Vec<String> {
+    let mut all: Vec<String> = m.servers.iter().filter_map(|s| ping_origin(&s.join)).collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
 const STYLE: &str = "
 *{box-sizing:border-box;border-radius:0}
+[hidden]{display:none!important}
 body{margin:0;background:#0b0b0c;color:#e8e8e8;font-family:Bahnschrift,'DIN Alternate','Arial Narrow',sans-serif;font-stretch:condensed}
-main{max-width:920px;margin:0 auto;padding:48px 20px}
-h1{margin:0 0 4px;font-size:56px;letter-spacing:1px;text-transform:uppercase;color:#f5c518}
-h2{margin:40px 0 12px;font-size:20px;text-transform:uppercase;letter-spacing:2px;color:#f5c518;border-bottom:2px solid #f5c518;padding-bottom:6px}
+main{max-width:960px;margin:0 auto;padding:40px 20px 48px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:8px}
+h1{margin:0;font-size:56px;line-height:1;letter-spacing:1px;text-transform:uppercase;color:#f5c518}
+.chip{display:inline-flex;align-items:center;gap:10px;padding:8px 14px;border:1px solid #f5c518;color:#f5c518;text-decoration:none;font-size:15px;text-transform:uppercase;letter-spacing:1px}
+.chip:hover{background:#f5c518;color:#0b0b0c}
+.chip.in{border-color:#3a3a3e;color:#e8e8e8;text-transform:none;letter-spacing:0;font-size:16px}
+.chip.in:hover{border-color:#f5c518;background:none;color:#e8e8e8}
+.chip i{font-style:normal;width:22px;height:22px;background:#f5c518;color:#0b0b0c;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:13px}
+h2{margin:44px 0 14px;font-size:20px;text-transform:uppercase;letter-spacing:2px;color:#f5c518;border-bottom:2px solid #f5c518;padding-bottom:6px}
 p{color:#a8a8a8}
-.lead{font-size:18px;margin:0 0 8px}
+.lead{font-size:18px;margin:12px 0 8px}
 a.button{display:inline-block;margin-top:8px;padding:14px 28px;background:#f5c518;color:#0b0b0c;font-weight:700;font-size:20px;text-decoration:none;text-transform:uppercase;letter-spacing:1px}
 a.button:hover{background:#ffd84d}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:28px 0 8px}
@@ -69,41 +102,64 @@ a.button:hover{background:#ffd84d}
 .status small{display:block;color:#6c6c6c;font-size:12px;margin-top:4px;font-family:Consolas,monospace}
 .on .status{color:#f5c518}
 .off .status{color:#6c6c6c}
-.panel{background:#151517;padding:20px;max-width:440px}
-.tabs{display:flex;gap:20px;border-bottom:1px solid #333;margin-bottom:16px}
-.tabs button{background:none;border:0;padding:8px 0;color:#a8a8a8;font:inherit;font-size:16px;text-transform:uppercase;letter-spacing:1px;cursor:pointer;border-bottom:3px solid transparent}
-.tabs button.on{color:#e8e8e8;border-bottom-color:#f5c518}
-form{display:grid;gap:10px}
-label{font-size:13px;text-transform:uppercase;letter-spacing:1px;color:#a8a8a8}
-input{width:100%;padding:10px 12px;margin-top:4px;background:#0b0b0c;border:1px solid #333;color:#e8e8e8;font:inherit;font-size:16px}
-input:focus{outline:none;border-color:#f5c518}
-button.go{padding:12px 18px;background:#f5c518;color:#0b0b0c;border:0;font:inherit;font-weight:700;font-size:16px;text-transform:uppercase;letter-spacing:1px;cursor:pointer}
+.ping{display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-size:14px;color:#a8a8a8;font-variant-numeric:tabular-nums}
+.ping::before{content:'';width:8px;height:8px;background:#555}
+.ping.good::before{background:#7bd88f}.ping.ok::before{background:#f5c518}.ping.slow::before{background:#ff6b6b}
+.acct{display:grid;grid-template-columns:1fr minmax(0,420px);gap:40px;align-items:start}
+@media (max-width:760px){.acct{grid-template-columns:1fr;gap:20px}h1{font-size:44px}.server{flex-direction:column;gap:8px}.status{text-align:left}}
+.perks{list-style:none;margin:0;padding:0;display:grid;gap:18px}
+.perks li{padding-left:18px;border-left:3px solid #f5c518}
+.perks b{display:block;font-size:18px;color:#e8e8e8;margin-bottom:2px}
+.perks span{color:#a8a8a8;font-size:15px;line-height:1.4}
+.pitch .lead{margin:0 0 22px;color:#e8e8e8;font-size:22px}
+.card{background:#151517;border:1px solid #232326;padding:24px}
+.seg{display:grid;grid-template-columns:1fr 1fr;background:#0b0b0c;border:1px solid #2a2a2d;padding:3px;margin-bottom:22px}
+.seg button{background:none;border:0;padding:10px 0;color:#8a8a8a;font:inherit;font-size:15px;text-transform:uppercase;letter-spacing:1px;cursor:pointer}
+.seg button:hover{color:#e8e8e8}
+.seg button.on{background:#f5c518;color:#0b0b0c;font-weight:700}
+.card h3{margin:0 0 18px;font-size:22px;text-transform:uppercase;letter-spacing:1px}
+form{display:grid;gap:16px}
+.field{display:grid;gap:6px}
+.lrow{display:flex;justify-content:space-between;align-items:baseline}
+label{font-size:12px;text-transform:uppercase;letter-spacing:1.5px;color:#a8a8a8}
+.peek{background:none;border:0;padding:0;color:#8a8a8a;font:inherit;font-size:12px;text-transform:uppercase;letter-spacing:1px;cursor:pointer}
+.peek:hover{color:#f5c518}
+input{width:100%;height:46px;padding:0 14px;background:#0b0b0c;border:1px solid #333;color:#e8e8e8;font:inherit;font-size:17px}
+input::placeholder{color:#555}
+input:hover{border-color:#444}
+input:focus{outline:none;border-color:#f5c518;box-shadow:0 0 0 1px #f5c518}
+.hint{font-size:13px;color:#6c6c6c;margin:0;line-height:1.35}
+button.go{height:50px;margin-top:4px;background:#f5c518;color:#0b0b0c;border:0;font:inherit;font-weight:700;font-size:17px;text-transform:uppercase;letter-spacing:1.5px;cursor:pointer}
 button.go:hover{background:#ffd84d}
-button.ghost{padding:9px 16px;background:transparent;color:#e8e8e8;border:1px solid #444;font:inherit;font-size:14px;text-transform:uppercase;letter-spacing:1px;cursor:pointer}
+button.ghost{height:42px;padding:0 18px;background:transparent;color:#e8e8e8;border:1px solid #444;font:inherit;font-size:14px;text-transform:uppercase;letter-spacing:1px;cursor:pointer}
 button.ghost:hover{border-color:#f5c518}
+button.ghost.danger:hover{border-color:#ff6b6b;color:#ff6b6b}
 button:disabled{opacity:.5;cursor:default}
-.hint{font-size:13px;color:#6c6c6c;margin:0}
-.bad{color:#ff6b6b;font-size:14px}
-.good{color:#7bd88f;font-size:14px}
-.me{display:flex;gap:14px;align-items:center;margin-bottom:14px}
-.avatar{width:52px;height:52px;background:#f5c518;color:#0b0b0c;display:flex;align-items:center;justify-content:center;font-size:28px;font-weight:700}
-.me b{display:block;font-size:24px}
-.me span{color:#a8a8a8;font-size:14px}
-dl{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;margin:0 0 16px;font-size:15px}
-dt{color:#a8a8a8;text-transform:uppercase;font-size:12px;letter-spacing:1px;padding-top:2px}
-dd{margin:0}
-.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
-footer{margin-top:48px;color:#555;font-size:13px}
-footer a{color:#777}
+.err{background:#2a1416;border-left:3px solid #ff6b6b;padding:10px 12px;color:#f0d0d0;font-size:14px}
+.ok{background:#14261a;border-left:3px solid #7bd88f;padding:10px 12px;color:#d0f0d8;font-size:14px;margin-bottom:16px}
+.foot{margin-top:18px;padding-top:16px;border-top:1px solid #262629;text-align:center}
+.me{display:flex;gap:16px;align-items:center;margin-bottom:20px}
+.avatar{flex:none;width:60px;height:60px;background:#f5c518;color:#0b0b0c;display:flex;align-items:center;justify-content:center;font-size:32px;font-weight:700}
+.me b{display:block;font-size:26px;line-height:1.1;word-break:break-word}
+.me span{color:#a8a8a8;font-size:14px;word-break:break-all}
+.minis{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px}
+.minis div{background:#0b0b0c;border:1px solid #232326;padding:10px 12px}
+.minis span{display:block;font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#8a8a8a}
+.minis b{font-size:18px}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.row>*{flex:1;height:48px;margin:0}
+#pw{margin-top:20px;padding-top:20px;border-top:1px solid #262629}
+footer{margin-top:56px;color:#555;font-size:13px}
 ";
 
 /// The page for the `stable` manifest (if there is one) and the live listings.
 /// `accounts`: `None` when accounts are off, else whether new ones may be made.
 pub fn front(name: &str, stable: Option<&Channel>, live: &[LiveEntry], accounts: Option<bool>) -> String {
     let name = escape(name);
+    let chip = if accounts.is_some() { "<a class=\"chip\" id=\"chip\" href=\"#account\">Sign in</a>" } else { "" };
     let mut html = format!(
         "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-<title>{name}</title><style>{STYLE}</style></head><body><main>\n<h1>{name}</h1>\n"
+<title>{name}</title><style>{STYLE}</style></head><body><main>\n<div class=\"top\"><h1>{name}</h1>{chip}</div>\n"
     );
     match stable {
         Some(m) => {
@@ -164,8 +220,10 @@ pub fn front(name: &str, stable: Option<&Channel>, live: &[LiveEntry], accounts:
                     }
                     None => ("server off", "Offline".to_owned(), String::new()),
                 };
+                // Filled in by the script once timed; hidden if it can't be.
+                let ping = ping_origin(&s.join).map(|o| format!("<div><span class=\"ping\" data-ping=\"{}/ping\" hidden></span></div>", escape(&o))).unwrap_or_default();
                 html.push_str(&format!(
-                    "<div class=\"{class}\"><div><div class=\"name\">{}{region}</div>{about}</div><div class=\"status\">{status}<small>{}</small></div></div>\n",
+                    "<div class=\"{class}\"><div><div class=\"name\">{}{region}</div>{about}</div><div class=\"status\">{status}<small>{}</small>{ping}</div></div>\n",
                     escape(&s.name),
                     escape(&s.join)
                 ));
@@ -175,68 +233,88 @@ pub fn front(name: &str, stable: Option<&Channel>, live: &[LiveEntry], accounts:
     }
 
     if let Some(open) = accounts {
-        html.push_str("<h2>Your account</h2>\n");
-        html.push_str(&account_panel(open));
+        html.push_str("<h2 id=\"account\">Your GameRoo account</h2>\n");
+        html.push_str(&account_section(open));
     }
-    html.push_str("<footer>GameRoo hub · Accounts are optional: you can play without one.</footer>\n</main>");
-    if accounts.is_some() {
-        html.push_str("<script src=\"/account.js\"></script>");
-    }
-    html.push_str("</body></html>\n");
+    html.push_str("<footer>GameRoo hub</footer>\n</main><script src=\"/page.js\"></script></body></html>\n");
     html
 }
 
-/// The account panel: Sign in | Create account, or the account once signed in.
-/// Filled in by `/account.js`; without script it says so.
-fn account_panel(open: bool) -> String {
-    let create_tab = if open { "<button type=\"button\" id=\"tab-create\">Create account</button>" } else { "" };
-    let create_form = if open {
-        "<form id=\"create\" hidden>\
-<div><label for=\"c-name\">Display name</label><input id=\"c-name\" autocomplete=\"nickname\" minlength=\"3\" maxlength=\"20\" required>\
-<p class=\"hint\">3 to 20 letters, digits, spaces, _ - .</p></div>\
-<div><label for=\"c-email\">Email</label><input id=\"c-email\" type=\"email\" autocomplete=\"email\" required>\
-<p class=\"hint\">Only for your account: never shown to other players.</p></div>\
-<div><label for=\"c-pass\">Password</label><input id=\"c-pass\" type=\"password\" autocomplete=\"new-password\" minlength=\"10\" required></div>\
-<div><label for=\"c-confirm\">Confirm password</label><input id=\"c-confirm\" type=\"password\" autocomplete=\"new-password\" required></div>\
-<button class=\"go\" type=\"submit\">Create account</button><div class=\"bad\" id=\"c-err\"></div></form>"
-    } else {
-        ""
-    };
-    let closed = if open { "" } else { "<p class=\"hint\">New accounts can't be made right now.</p>" };
+/// A labelled input. `peek`: a Show/Hide switch for a password.
+fn field(id: &str, label: &str, kind: &str, auto: &str, extra: &str, hint: &str, peek: bool) -> String {
+    let peek = if peek { format!("<button type=\"button\" class=\"peek\" data-for=\"{id}\">Show</button>") } else { String::new() };
+    let hint = if hint.is_empty() { String::new() } else { format!("<p class=\"hint\">{hint}</p>") };
     format!(
-        "<div class=\"panel\" id=\"account\">\
-<noscript><p>Turn on JavaScript to sign in here, or use the launcher.</p></noscript>\
-<div id=\"out\" hidden><div class=\"tabs\"><button type=\"button\" id=\"tab-signin\" class=\"on\">Sign in</button>{create_tab}</div>\
-<form id=\"signin\">\
-<div><label for=\"s-login\">Email or display name</label><input id=\"s-login\" autocomplete=\"username\" required></div>\
-<div><label for=\"s-pass\">Password</label><input id=\"s-pass\" type=\"password\" autocomplete=\"current-password\" required></div>\
-<button class=\"go\" type=\"submit\">Sign in</button><div class=\"bad\" id=\"s-err\"></div>\
-<p class=\"hint\">Forgot your password? A GameRoo admin can reset it for you.</p>{closed}</form>\
-{create_form}</div>\
-<div id=\"in\" hidden>\
-<div class=\"me\"><div class=\"avatar\" id=\"m-initial\"></div><div><b id=\"m-name\"></b><span id=\"m-email\"></span></div></div>\
-<div class=\"good\" id=\"m-done\"></div>\
-<dl><dt>Member since</dt><dd id=\"m-since\"></dd><dt>Linked PCs</dt><dd id=\"m-keys\"></dd></dl>\
-<p class=\"hint\">Your PC links itself when you sign in with the launcher, so servers can show your name.</p>\
-<div class=\"row\"><button class=\"ghost\" type=\"button\" id=\"m-pw\">Change password</button><button class=\"ghost\" type=\"button\" id=\"m-out\">Sign out</button></div>\
-<form id=\"pw\" hidden style=\"margin-top:16px\">\
-<div><label for=\"p-cur\">Current password</label><input id=\"p-cur\" type=\"password\" autocomplete=\"current-password\" required></div>\
-<div><label for=\"p-new\">New password</label><input id=\"p-new\" type=\"password\" autocomplete=\"new-password\" minlength=\"10\" required></div>\
-<div><label for=\"p-confirm\">Confirm new password</label><input id=\"p-confirm\" type=\"password\" autocomplete=\"new-password\" required></div>\
-<p class=\"hint\">Your other devices are signed out.</p>\
-<div class=\"row\"><button class=\"go\" type=\"submit\">Save password</button><button class=\"ghost\" type=\"button\" id=\"p-cancel\">Cancel</button></div>\
-<div class=\"bad\" id=\"p-err\"></div></form>\
-</div></div>\n"
+        "<div class=\"field\"><div class=\"lrow\"><label for=\"{id}\">{label}</label>{peek}</div>\
+<input id=\"{id}\" type=\"{kind}\" autocomplete=\"{auto}\" {extra} required>{hint}</div>"
     )
 }
 
-/// The front page's headers: no inline script, not framed.
-pub fn secured(mut r: Response) -> Response {
-    let h = r.headers_mut();
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+/// The account section: why have one, beside Sign in | Create account, or the
+/// account once signed in. Filled in by `/page.js`; without script it says so.
+fn account_section(open: bool) -> String {
+    let seg = if open {
+        "<div class=\"seg\" role=\"tablist\"><button type=\"button\" id=\"tab-signin\" class=\"on\">Sign in</button><button type=\"button\" id=\"tab-create\">Create account</button></div>"
+    } else {
+        "<h3>Sign in</h3>"
+    };
+    let signin = format!(
+        "<form id=\"signin\">{}{}<div class=\"err\" id=\"s-err\" hidden></div><button class=\"go\" type=\"submit\">Sign in</button></form>",
+        field("s-login", "Email or display name", "text", "username", "", "", false),
+        field("s-pass", "Password", "password", "current-password", "", "", true),
     );
+    let create = if open {
+        format!(
+            "<form id=\"create\" hidden>{}{}{}{}<div class=\"err\" id=\"c-err\" hidden></div><button class=\"go\" type=\"submit\">Create account</button></form>",
+            field("c-name", "Display name", "text", "nickname", "minlength=\"3\" maxlength=\"20\"", "What other players see. 3 to 20 letters, digits, spaces, _ - .", false),
+            field("c-email", "Email", "email", "email", "", "Only for signing in. Never shown to other players.", false),
+            field("c-pass", "Password", "password", "new-password", "minlength=\"10\"", "At least 10 characters.", true),
+            field("c-confirm", "Confirm password", "password", "new-password", "", "", false),
+        )
+    } else {
+        String::new()
+    };
+    let foot = if open {
+        "Forgot your password? A GameRoo admin can reset it for you."
+    } else {
+        "New accounts can't be made right now. Forgot your password? A GameRoo admin can reset it for you."
+    };
+    let pw = format!(
+        "<form id=\"pw\" hidden>{}{}{}<p class=\"hint\">Your other devices will be signed out.</p><div class=\"err\" id=\"p-err\" hidden></div>\
+<div class=\"row\"><button class=\"ghost\" type=\"button\" id=\"p-cancel\">Cancel</button><button class=\"go\" type=\"submit\">Save password</button></div></form>",
+        field("p-cur", "Current password", "password", "current-password", "", "", true),
+        field("p-new", "New password", "password", "new-password", "minlength=\"10\"", "At least 10 characters.", false),
+        field("p-confirm", "Confirm new password", "password", "new-password", "", "", false),
+    );
+    format!(
+        "<div class=\"acct\">\
+<div class=\"pitch\"><p class=\"lead\">One account for every GameRoo server.</p><ul class=\"perks\">\
+<li><b>Your name in game</b><span>Servers show your display name instead of an anonymous key.</span></li>\
+<li><b>Progress that follows you</b><span>Your level, credits and items are kept on the hub, so they're there on any PC.</span></li>\
+<li><b>Optional</b><span>You can play without one. Sign in here or in the launcher.</span></li></ul></div>\
+<div class=\"card\"><noscript><p>Turn on JavaScript to sign in here, or use the launcher.</p></noscript>\
+<div id=\"out\" hidden>{seg}{signin}{create}<p class=\"hint foot\">{foot}</p></div>\
+<div id=\"in\" hidden>\
+<div class=\"me\"><div class=\"avatar\" id=\"m-initial\"></div><div><b id=\"m-name\"></b><span id=\"m-email\"></span></div></div>\
+<div class=\"ok\" id=\"m-done\" hidden></div>\
+<div class=\"minis\"><div><span>Member since</span><b id=\"m-since\"></b></div><div><span>Linked PCs</span><b id=\"m-keys\"></b></div></div>\
+<p class=\"hint\" style=\"margin-bottom:16px\">Sign in with the launcher on a PC to link it, so servers can show your name.</p>\
+<div class=\"row\" id=\"m-acts\"><button class=\"ghost\" type=\"button\" id=\"m-pw\">Change password</button><button class=\"ghost danger\" type=\"button\" id=\"m-out\">Sign out</button></div>\
+{pw}</div></div></div>\n"
+    )
+}
+
+/// The page's headers: no inline script, not framed. `ping`: the origins the
+/// script may time requests to.
+pub fn secured(mut r: Response, ping: &[String]) -> Response {
+    let connect: String = ping.iter().map(|o| format!(" {o}")).collect();
+    let policy = format!(
+        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'{connect}; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    );
+    let h = r.headers_mut();
+    if let Ok(v) = HeaderValue::from_str(&policy) {
+        h.insert(header::CONTENT_SECURITY_POLICY, v);
+    }
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
@@ -244,17 +322,39 @@ pub fn secured(mut r: Response) -> Response {
     r
 }
 
-/// `GET /account.js`: the account panel's script.
-pub async fn account_script() -> Response {
-    let mut r = secured(ACCOUNT_JS.into_response());
+/// `GET /page.js`: the page's script.
+pub async fn script() -> Response {
+    let mut r = secured(PAGE_JS.into_response(), &[]);
     r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/javascript; charset=utf-8"));
     r
 }
 
-const ACCOUNT_JS: &str = r#""use strict";
+const PAGE_JS: &str = r#""use strict";
 const $ = (id) => document.getElementById(id);
-const KEY = "gameroo-token";
 
+// Ping: the quickest of a few small requests to each server's machine. The
+// first one also opens the connection, so it isn't counted.
+async function timeOnce(url) {
+  const start = performance.now();
+  await fetch(url + "?t=" + Math.random(), { mode: "no-cors", cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer" });
+  return performance.now() - start;
+}
+async function ping(el) {
+  try {
+    await timeOnce(el.dataset.ping);
+    let best = Infinity;
+    for (let i = 0; i < 4; i++) best = Math.min(best, await timeOnce(el.dataset.ping));
+    const ms = Math.max(1, Math.round(best));
+    el.textContent = "Ping " + ms + " ms";
+    el.className = "ping " + (ms < 80 ? "good" : ms < 160 ? "ok" : "slow");
+    el.title = "Your ping to this server, from this browser";
+    el.hidden = false;
+  } catch (_) { el.hidden = true; }
+}
+document.querySelectorAll("[data-ping]").forEach(ping);
+
+// The account section.
+const KEY = "gameroo-token";
 function token() { return sessionStorage.getItem(KEY) || ""; }
 
 async function api(method, path, body) {
@@ -268,27 +368,43 @@ async function api(method, path, body) {
   return data;
 }
 
+function say(id, text) { const e = $(id); if (e) { e.textContent = text || ""; e.hidden = !text; } }
+
 function when(t) {
   if (!t) return "-";
   return new Date(t * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 }
 
+function chip(me) {
+  const c = $("chip");
+  if (!c) return;
+  c.replaceChildren();
+  if (me) {
+    const i = document.createElement("i");
+    i.textContent = (me.display_name || "?").charAt(0).toUpperCase();
+    c.append(i, me.display_name);
+    c.className = "chip in";
+  } else {
+    c.textContent = "Sign in";
+    c.className = "chip";
+  }
+}
+
 function mode(create) {
   $("signin").hidden = create;
   if ($("create")) $("create").hidden = !create;
-  $("tab-signin").className = create ? "" : "on";
+  if ($("tab-signin")) $("tab-signin").className = create ? "" : "on";
   if ($("tab-create")) $("tab-create").className = create ? "on" : "";
-  $("s-err").textContent = "";
-  if ($("c-err")) $("c-err").textContent = "";
+  say("s-err"); say("c-err");
   (create ? $("c-name") : $("s-login")).focus();
 }
 
 function passwordForm(open) {
   $("pw").hidden = !open;
-  $("m-pw").hidden = open;
-  $("p-err").textContent = "";
+  $("m-acts").hidden = open;
+  say("p-err");
   for (const id of ["p-cur", "p-new", "p-confirm"]) $(id).value = "";
-  if (open) { $("m-done").textContent = ""; $("p-cur").focus(); }
+  if (open) { say("m-done"); $("p-cur").focus(); }
 }
 
 function showMe(me) {
@@ -301,11 +417,13 @@ function showMe(me) {
   const n = (me.linked_keys || []).length;
   $("m-keys").textContent = n === 0 ? "None yet" : String(n);
   passwordForm(false);
+  chip(me);
 }
 
 function showOut() {
   $("in").hidden = true;
   $("out").hidden = false;
+  chip(null);
 }
 
 async function load() {
@@ -313,7 +431,7 @@ async function load() {
   catch (e) { sessionStorage.removeItem(KEY); showOut(); }
 }
 
-async function signedIn(r) {
+function signedIn(r) {
   sessionStorage.setItem(KEY, r.token);
   for (const id of ["s-pass", "c-pass", "c-confirm"]) if ($(id)) $(id).value = "";
   showMe(r.user);
@@ -321,52 +439,60 @@ async function signedIn(r) {
 
 async function busy(form, err, work) {
   const b = form.querySelector("button[type=submit]");
-  $(err).textContent = "";
+  say(err);
   b.disabled = true;
-  try { await work(); } catch (e) { $(err).textContent = e.message; } finally { b.disabled = false; }
+  try { await work(); } catch (e) { say(err, e.message); } finally { b.disabled = false; }
 }
 
-$("tab-signin").addEventListener("click", () => mode(false));
-if ($("tab-create")) $("tab-create").addEventListener("click", () => mode(true));
+if ($("account")) {
+  document.querySelectorAll(".peek").forEach((b) => b.addEventListener("click", () => {
+    const i = $(b.dataset.for);
+    const show = i.type === "password";
+    i.type = show ? "text" : "password";
+    b.textContent = show ? "Hide" : "Show";
+  }));
+  if ($("tab-signin")) $("tab-signin").addEventListener("click", () => mode(false));
+  if ($("tab-create")) $("tab-create").addEventListener("click", () => mode(true));
 
-$("signin").addEventListener("submit", (ev) => {
-  ev.preventDefault();
-  busy($("signin"), "s-err", async () => {
-    await signedIn(await api("POST", "/v1/auth/login", { login: $("s-login").value.trim(), password: $("s-pass").value, label: "Hub website" }));
+  $("signin").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    busy($("signin"), "s-err", async () => {
+      signedIn(await api("POST", "/v1/auth/login", { login: $("s-login").value.trim(), password: $("s-pass").value, label: "Hub website" }));
+    });
   });
-});
 
-if ($("create")) $("create").addEventListener("submit", (ev) => {
-  ev.preventDefault();
-  busy($("create"), "c-err", async () => {
-    if ($("c-pass").value !== $("c-confirm").value) throw new Error("The passwords don't match.");
-    await signedIn(await api("POST", "/v1/auth/register", {
-      display_name: $("c-name").value.trim(), email: $("c-email").value.trim(), password: $("c-pass").value, label: "Hub website",
-    }));
+  if ($("create")) $("create").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    busy($("create"), "c-err", async () => {
+      if ($("c-pass").value !== $("c-confirm").value) throw new Error("The passwords don't match.");
+      signedIn(await api("POST", "/v1/auth/register", {
+        display_name: $("c-name").value.trim(), email: $("c-email").value.trim(), password: $("c-pass").value, label: "Hub website",
+      }));
+    });
   });
-});
 
-$("m-pw").addEventListener("click", () => passwordForm(true));
-$("p-cancel").addEventListener("click", () => passwordForm(false));
-$("pw").addEventListener("submit", (ev) => {
-  ev.preventDefault();
-  busy($("pw"), "p-err", async () => {
-    if ($("p-new").value !== $("p-confirm").value) throw new Error("The passwords don't match.");
-    const r = await api("POST", "/v1/me/password", { current: $("p-cur").value, new: $("p-new").value });
-    passwordForm(false);
-    const n = r.sessions_ended || 0;
-    $("m-done").textContent = "Password changed." + (n ? " " + n + " other session(s) signed out." : "");
+  $("m-pw").addEventListener("click", () => passwordForm(true));
+  $("p-cancel").addEventListener("click", () => passwordForm(false));
+  $("pw").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    busy($("pw"), "p-err", async () => {
+      if ($("p-new").value !== $("p-confirm").value) throw new Error("The passwords don't match.");
+      const r = await api("POST", "/v1/me/password", { current: $("p-cur").value, new: $("p-new").value });
+      passwordForm(false);
+      const n = r.sessions_ended || 0;
+      say("m-done", "Password changed." + (n ? " " + n + " other session(s) signed out." : ""));
+    });
   });
-});
 
-$("m-out").addEventListener("click", async () => {
-  try { await api("POST", "/v1/auth/logout"); } catch (_) {}
-  sessionStorage.removeItem(KEY);
-  $("m-done").textContent = "";
-  showOut();
-});
+  $("m-out").addEventListener("click", async () => {
+    try { await api("POST", "/v1/auth/logout"); } catch (_) {}
+    sessionStorage.removeItem(KEY);
+    say("m-done");
+    showOut();
+  });
 
-if (token()) load(); else showOut();
+  if (token()) load(); else showOut();
+}
 "#;
 
 #[cfg(test)]
@@ -379,19 +505,41 @@ mod tests {
         m.servers.push(gameroo_channel::Server { key: "a".repeat(64), name: "<script>&\"x'".into(), region: Some("<EU>".into()), join: "a.example.com:1".into(), fingerprint: "b".repeat(64) });
         m.notes = "<i>new</i>".into();
         let html = front("Roo <b>", Some(&m), &[], Some(true));
-        assert!(!html.contains("<script>&") && !html.contains("Roo <b>") && !html.contains("<EU>") && !html.contains("<i>"));
+        assert!(!html.contains("<script>&") && !html.contains("Roo <b>") && !html.contains("<EU>") && !html.contains("<i>new"));
         assert!(html.contains("Roo &lt;b&gt;") && html.contains("&lt;script&gt;&amp;&quot;x&#39;") && html.contains("Offline") && html.contains("0/1"));
+        assert!(html.contains("data-ping=\"https://a.example.com/ping\""));
     }
 
     #[test]
-    fn the_account_panel_follows_the_config() {
+    fn the_account_section_follows_the_config() {
         let m = Channel::new("stable", 1, 1);
         let off = front("Roo", Some(&m), &[], None);
-        assert!(!off.contains("account.js") && !off.contains("id=\"signin\""));
+        assert!(!off.contains("id=\"signin\"") && !off.contains("id=\"chip\""));
         let closed = front("Roo", Some(&m), &[], Some(false));
-        assert!(closed.contains("id=\"signin\"") && !closed.contains("id=\"create\""));
+        assert!(closed.contains("id=\"signin\"") && !closed.contains("id=\"create\"") && !closed.contains("tab-create"));
         let open = front("Roo", Some(&m), &[], Some(true));
-        assert!(open.contains("id=\"create\"") && open.contains("/account.js"));
+        assert!(open.contains("id=\"create\" hidden") && open.contains("/page.js") && open.contains("id=\"chip\""));
+    }
+
+    #[test]
+    fn pings_only_go_to_named_hosts() {
+        assert_eq!(ping_origin("us1.gameroo.com.au:30120").as_deref(), Some("https://us1.gameroo.com.au"));
+        assert_eq!(ping_origin("Play.Example.COM:1").as_deref(), Some("https://play.example.com"));
+        for bad in ["1.2.3.4:30120", "[::1]:30120", "localhost:1", "a\"b.com:1", "x y.com:1", "-a.com:1", ".a.com:1"] {
+            assert_eq!(ping_origin(bad), None, "{bad}");
+        }
+        let mut m = Channel::new("stable", 1, 1);
+        for join in ["b.example.com:1", "a.example.com:2", "b.example.com:3", "9.9.9.9:1"] {
+            m.servers.push(gameroo_channel::Server { join: join.into(), ..Default::default() });
+        }
+        assert_eq!(ping_origins(&m), ["https://a.example.com", "https://b.example.com"]);
+    }
+
+    #[test]
+    fn the_policy_names_the_ping_origins() {
+        let r = secured("x".into_response(), &["https://a.example.com".into()]);
+        let csp = r.headers().get(header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap();
+        assert!(csp.contains("connect-src 'self' https://a.example.com;") && csp.contains("script-src 'self';"));
     }
 
     #[test]
