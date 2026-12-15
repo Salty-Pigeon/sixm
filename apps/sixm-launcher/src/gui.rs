@@ -702,6 +702,8 @@ struct App {
     account: Option<Account>,
     /// The account panel is open.
     account_open: bool,
+    /// A downloaded launcher was restarted into by itself (tried once).
+    auto_restarted: bool,
     form: AccountForm,
     /// The maps published into the official servers' pools, when there is a hub.
     pools: Option<Pools>,
@@ -817,6 +819,7 @@ impl App {
             account: None,
             pools: None,
             account_open: false,
+            auto_restarted: false,
             form: AccountForm::default(),
             dev_hub: profile.hub.clone().unwrap_or_default(),
             dev_channel: profile.channel.clone().unwrap_or_default(),
@@ -951,7 +954,26 @@ impl App {
                 self.forge.server.stop();
             }
         }
+        self.auto_restart(ctx, busy);
         ctx.request_repaint_after(if busy { Duration::from_millis(150) } else { Duration::from_secs(2) });
+    }
+
+    /// A downloaded launcher is restarted into by itself, once nothing would
+    /// be cut short: no task, dialog, account form or download, and the
+    /// Forge server stopped (so nobody is kicked out of Forge). Otherwise
+    /// it waits, and the banner's Restart button does it sooner.
+    fn auto_restart(&mut self, ctx: &egui::Context, busy: bool) {
+        if self.auto_restarted || busy {
+            return;
+        }
+        let ready = matches!(self.hub.as_ref().map(|h| &h.launcher), Some(LauncherUpdate::Ready(_)));
+        let forge_idle = matches!(self.forge.server.state(), State::Stopped | State::Crashed(_)) && !self.forge.restart;
+        if !ready || !forge_idle || self.task.is_some() || self.dialog.is_some() || self.account_open {
+            return;
+        }
+        self.auto_restarted = true;
+        self.note(Tone::Good, "A new launcher was downloaded: restarting into it.".into());
+        self.restart(ctx);
     }
 
     /// The official servers as cards, if the channel names any yet.
@@ -1637,7 +1659,7 @@ impl App {
         let Some(h) = &self.hub else { return };
         let (text, ready) = match &h.launcher {
             LauncherUpdate::Current => return,
-            LauncherUpdate::Ready(r) => (format!("Launcher release {r} is ready. Restart to start using it."), true),
+            LauncherUpdate::Ready(r) => (format!("Launcher release {r} is ready. It restarts into it by itself once the Forge server is stopped, or restart now."), true),
             LauncherUpdate::ReadOnly(r) => (
                 format!("Launcher release {r} is out, but this folder can't be written to, so it can't update itself. Get the new ZIP from the download page."),
                 false,
