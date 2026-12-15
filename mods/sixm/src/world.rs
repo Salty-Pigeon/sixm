@@ -948,18 +948,15 @@ pub(crate) fn equip_with(m: &Mod, ped: Guid, weapon: u64, request: bool, ammo: O
     has
 }
 
-/// Gives `ped` a weapon with no ammo (a puppet's shots are not from its own
+/// Gives `ped` a weapon, with no ammo unless asked (a puppet's shots are not from its own
 /// magazine). The title takes a 48-byte descriptor in six slots: the weapon at
 /// slot 2's low half, the rest zero; then a pointer and an int, both zero.
 /// Checked live: 119 of the 168 weapons arrive this way; asking for ammo
 /// refuses those that take none.
-pub fn give_weapon(m: &Mod, ped: Guid, weapon: u32) {
-    give_weapon_with(m, ped, weapon, None);
-}
-
-/// [`give_weapon`] with `ammo` rounds: the descriptor's ammo mode 1 (its
-/// field 6) with the count in field 7. A weapon that takes no ammo isn't
-/// given this way: give it again without.
+///
+/// With `ammo` rounds: the descriptor's ammo mode 1 (its field 6) with the
+/// count in field 7. A weapon that takes no ammo isn't given that way: give
+/// it again without.
 pub fn give_weapon_with(m: &Mod, ped: Guid, weapon: u32, ammo: Option<u32>) {
     let args = Args::new().guid(ped).u64(0).u64(0).u64(weapon.into()).u64(ammo_field(ammo)).u64(0).u64(0).u64(0).int(0);
     m.call(n::_GIVE_WEAPON_TO_PED_BY_DESCRIPTOR, &args);

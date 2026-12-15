@@ -608,6 +608,32 @@ pub fn equip(m: &Mod, key: &str, ammo: Option<u32>) -> Result<bool, String> {
     Ok(ok)
 }
 
+/// `ped.give_ammo(key, ammo)`: `ammo` more rounds for a weapon from
+/// [`WEAPONS`] the player has (the weapon given again, with ammo: the game
+/// adds it, up to what the weapon holds). "added"; "missing" when they
+/// don't have it (then [`equip`] gives it, with ammo); "wait" while dead, in
+/// a vehicle or teleporting. Call it once per pickup, not on a timer.
+pub fn give_ammo(m: &Mod, key: &str, ammo: u32) -> Result<&'static str, String> {
+    let key = key.trim_start_matches("0x").to_ascii_lowercase();
+    if !WEAPONS.contains(&key.as_str()) {
+        return Err(format!("not a known weapon: {key}"));
+    }
+    let item = u64::from_str_radix(&key, 16).map_err(|e| e.to_string())?;
+    let ped = me(m)?;
+    if crate::tp::pending() || crate::story::active(m) || crate::combat::dead() || world::is_dead(m, ped)
+        || !world::health(m, ped).is_some_and(|hp| hp > 0)
+        || game::in_any_vehicle(m, ped) != Some(false)
+    {
+        return Ok("wait");
+    }
+    if ammo == 0 || !world::has_weapon(m, ped, item) {
+        return Ok("missing");
+    }
+    world::give_weapon_with(m, ped, item as u32, Some(ammo));
+    m.log(&format!("give_ammo {key}: {ammo} rounds"));
+    Ok("added")
+}
+
 /// `ped.enter_vehicle(id)`: puts the player in the driver's seat (or `seat`,
 /// passengers from 0) of the server object `id` (from `spawn_car` on the
 /// server) at once. True once they sit in it; false while the car has not

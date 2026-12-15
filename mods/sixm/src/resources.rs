@@ -1782,6 +1782,11 @@ impl Runtime {
             crate::gamemode::equip(&mm, &key, ammo).map_err(mlua::Error::runtime)
         })?;
         let mm = m.clone();
+        vm.function("ped", "give_ammo", move |_, (key, ammo): (String, f64)| {
+            let ammo = if ammo.is_finite() && ammo >= 1.0 { ammo.min(9999.0) as u32 } else { 0 };
+            crate::gamemode::give_ammo(&mm, &key, ammo).map_err(mlua::Error::runtime)
+        })?;
+        let mm = m.clone();
         vm.function("ped", "unequip", move |_, key: String| {
             crate::gamemode::unequip(&mm, &key).map_err(mlua::Error::runtime)
         })?;
