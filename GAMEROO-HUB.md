@@ -427,7 +427,7 @@ Linking the SixM key:
 
 All requests run on background threads. Play never waits for the account.
 
-Publishing maps: signed in as a super admin, a map's card in the Forge tab shows the pools it is published in and a **Publish…** button (**Map pools…** once published). Its dialog ticks the gamemodes and checks the saved map against each (`hub/pools.rs` `MODES`, kept in step with gameroo's modes): a mode it isn't ready for shows what it needs and can't be ticked. It warns loudly when Forge has unsaved changes. **Publish** sends the map's last saved version, and **Unpublish** takes it out of every pool. The Forge tab's **Pools** view (for everyone, with a hub) lists each gamemode's published maps and whether each is ready, reading each map once per version.
+Publishing maps: signed in as a super admin, a map's card in the Forge tab shows the pools it is published in and a **Publish…** button (**Map pools…** once published). Its dialog ticks the gamemodes and checks the saved map against each (`hub/pools.rs` `MODES`, kept in step with gameroo's modes): a mode it isn't ready for shows what it needs and can't be ticked. It warns loudly when Forge has unsaved changes. **Publish** sends the map's last saved version, and **Unpublish** takes it out of every pool. The Forge tab's **Pools** view (for everyone, with a hub) lists each gamemode's published maps and whether each is ready, reading each map once per version. A super admin gets **Copy to my library** on a published map that isn't in their library (another admin's, or their own from another PC): it goes into Forge's `inbox/` with its id kept, so after editing, publishing it again updates the same pool entry.
 
 ## Release flow
 

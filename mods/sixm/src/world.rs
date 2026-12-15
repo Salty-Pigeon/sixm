@@ -887,6 +887,22 @@ pub fn set_weapon(m: &Mod, ped: Guid, weapon: u64) -> bool {
     equip(m, ped, weapon, true)
 }
 
+/// Whether `ped` has `weapon` (a 32-bit weapon hash).
+pub fn has_weapon(m: &Mod, ped: Guid, weapon: u64) -> bool {
+    m.call(n::HAS_PED_GOT_WEAPON, &Args::new().guid(ped).int(weapon as i32).int(0).bool(false)).is_some_and(|r| r.bool())
+}
+
+/// Takes `weapon` from `ped`: `_REMOVE_WEAPON_FROM_PED_BY_GUID(ped, weapon, 0)`
+/// (slots `v q i`; the weapon as the second slot is a guess). True when the
+/// ped no longer has it, checked after.
+pub fn remove_weapon(m: &Mod, ped: Guid, weapon: u64) -> bool {
+    if !has_weapon(m, ped, weapon) {
+        return true;
+    }
+    m.call(n::_REMOVE_WEAPON_FROM_PED_BY_GUID, &Args::new().guid(ped).u64(weapon).int(0));
+    !has_weapon(m, ped, weapon)
+}
+
 /// When polling the same request, never give it a second time.
 pub(crate) fn equip(m: &Mod, ped: Guid, weapon: u64, request: bool) -> bool {
     let has = m.call(n::HAS_PED_GOT_WEAPON, &Args::new().guid(ped).int(weapon as i32).int(0).bool(false)).is_some_and(|r| r.bool());

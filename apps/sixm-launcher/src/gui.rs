@@ -615,6 +615,8 @@ enum Act {
     Purge(String),
     Restore { id: String, ms: u64 },
     Import,
+    /// A published map into the library (super admins), to edit.
+    CopyPublished(String),
     Export(String),
     OpenFolder(PathBuf),
     ShowLog,
@@ -1449,6 +1451,19 @@ impl App {
                         }
                         Err(e) => self.fail(format!("{}: {e}", f.display())),
                     }
+                }
+            }
+            Act::CopyPublished(id) => {
+                let Some(map) = self.pools.as_ref().and_then(|p| p.maps.get(&id)).cloned() else {
+                    self.fail("That map hasn't been read from the hub yet: try again in a moment.".to_owned());
+                    return;
+                };
+                match self.forge.store.import_map(&map) {
+                    Ok(name) => {
+                        self.note(Tone::Good, format!("Copied \"{name}\" to your library: Forge adds it when its server next starts (Restart Forge to edit it now). Publish it again to update it."));
+                        self.toast(format!("Copied \"{name}\""), None);
+                    }
+                    Err(e) => self.fail(e),
                 }
             }
             Act::Export(id) => {
@@ -2302,11 +2317,19 @@ impl App {
                             ui.label(RichText::new(format!("by {}", m.by)).color(FAINT).small());
                         });
                         let mine = self.forge.library.iter().any(|x| x.id == m.id);
-                        if mine && self.publisher() {
+                        if self.publisher() {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.add(ghost("Open in library")).clicked() {
-                                    acts.push(Act::Select(m.id.clone()));
-                                    acts.push(Act::ShowLibrary);
+                                if mine {
+                                    if ui.add(ghost("Open in library")).clicked() {
+                                        acts.push(Act::Select(m.id.clone()));
+                                        acts.push(Act::ShowLibrary);
+                                    }
+                                } else if ui
+                                    .add_enabled(p.maps.contains_key(&m.id), ghost("Copy to my library"))
+                                    .on_hover_text("Adds this map to your Forge library to edit. Publish it again to update it here.")
+                                    .clicked()
+                                {
+                                    acts.push(Act::CopyPublished(m.id.clone()));
                                 }
                             });
                         }

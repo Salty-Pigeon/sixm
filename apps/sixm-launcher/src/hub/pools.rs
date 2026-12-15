@@ -148,6 +148,9 @@ pub(crate) struct Pools {
     /// Each published map's check, by id: the version checked (sha256),
     /// and per mode what it still needs (None: it couldn't be read).
     pub checks: BTreeMap<String, (String, Option<BTreeMap<String, Vec<String>>>)>,
+    /// The published maps themselves, as read for the checks: what "Copy to
+    /// my library" copies.
+    pub maps: BTreeMap<String, Value>,
     reading: bool,
     asked: Option<Instant>,
     tx: Sender<Msg>,
@@ -157,7 +160,7 @@ pub(crate) struct Pools {
 impl Pools {
     pub fn new(hub: String) -> Pools {
         let (tx, rx) = mpsc::channel();
-        Pools { hub, list: None, error: None, busy: None, checks: BTreeMap::new(), reading: false, asked: None, tx, rx }
+        Pools { hub, list: None, error: None, busy: None, checks: BTreeMap::new(), maps: BTreeMap::new(), reading: false, asked: None, tx, rx }
     }
 
     /// Reads the list again (at most every 30 seconds).
@@ -250,7 +253,10 @@ impl Pools {
                     self.read_changed();
                 }
                 Msg::Map(id, sha, got) => {
-                    let check = got.ok().map(|map| MODES.iter().map(|m| (m.id.to_owned(), missing(&map, m.id))).collect());
+                    let check = got.as_ref().ok().map(|map| MODES.iter().map(|m| (m.id.to_owned(), missing(map, m.id))).collect());
+                    if let Ok(map) = got {
+                        self.maps.insert(id.clone(), map);
+                    }
                     self.checks.insert(id, (sha, check));
                 }
                 Msg::List(Err(e)) => self.error = Some(e.message),
@@ -265,6 +271,7 @@ impl Pools {
                             None => {
                                 list.remove(&id);
                                 self.checks.remove(&id);
+                                self.maps.remove(&id);
                             }
                         }
                         self.read_changed();

@@ -480,11 +480,24 @@ impl Store {
     pub fn import(&self, file: &Path) -> Result<String, String> {
         let bytes = crate::read(file, FILE_LIMIT).map_err(|e| format!("{}: {e}", file.display()))?;
         let (_, name) = validate_map(&bytes)?;
-        let stem: String = file
-            .file_stem()
-            .map(|s| s.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).take(40).collect())
-            .filter(|s: &String| !s.is_empty())
-            .unwrap_or_else(|| "map".into());
+        let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        self.to_inbox(&stem, &bytes)?;
+        Ok(name)
+    }
+
+    /// Puts `map` (a published one, say) in `inbox/` as [`Store::import`]
+    /// does a file. Its id is kept, so publishing it again updates the same
+    /// pool entry (unless the library already has that id).
+    pub fn import_map(&self, map: &Value) -> Result<String, String> {
+        let bytes = serde_json::to_vec_pretty(map).map_err(|e| e.to_string())?;
+        let (_, name) = validate_map(&bytes)?;
+        self.to_inbox(&text(map, "id"), &bytes)?;
+        Ok(name)
+    }
+
+    fn to_inbox(&self, stem: &str, bytes: &[u8]) -> Result<(), String> {
+        let stem: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).take(40).collect();
+        let stem = if stem.is_empty() { "map".to_owned() } else { stem };
         let inbox = self.data.join("inbox");
         fs::create_dir_all(&inbox).map_err(|e| format!("{}: {e}", inbox.display()))?;
         let mut ms = now_ms();
@@ -493,8 +506,8 @@ impl Store {
             ms += 1;
             dest = inbox.join(format!("{stem}-{ms}.json"));
         }
-        crate::atomic(&dest, &bytes).map_err(|e| format!("{}: {e}", dest.display()))?;
-        Ok(name)
+        crate::atomic(&dest, bytes).map_err(|e| format!("{}: {e}", dest.display()))?;
+        Ok(())
     }
 
     /// The maps waiting in `inbox/`.
@@ -701,6 +714,19 @@ mod tests {
         fs::write(&bad, "[]").unwrap();
         assert!(s.import(&bad).is_err());
         assert_eq!(s.inbox_count(), 2);
+    }
+
+    #[test]
+    fn a_published_map_is_copied_to_the_inbox_with_its_id() {
+        let (_t, s) = store();
+        let m = map("m-pub-0001", "Docks", 3);
+        assert_eq!(s.import_map(&m).unwrap(), "Docks");
+        let files: Vec<PathBuf> = fs::read_dir(s.data.join("inbox")).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(files.len(), 1);
+        assert!(files[0].file_name().unwrap().to_string_lossy().starts_with("m-pub-0001-"));
+        let back: Value = serde_json::from_slice(&fs::read(&files[0]).unwrap()).unwrap();
+        assert_eq!(back["id"], "m-pub-0001", "the id is kept: publishing again updates the same entry");
+        assert!(s.import_map(&json!({"format": "other"})).is_err());
     }
 
     #[test]

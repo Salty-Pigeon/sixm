@@ -1763,6 +1763,10 @@ impl Runtime {
         vm.function("ped", "equip", move |_, key: String| {
             crate::gamemode::equip(&mm, &key).map_err(mlua::Error::runtime)
         })?;
+        let mm = m.clone();
+        vm.function("ped", "unequip", move |_, key: String| {
+            crate::gamemode::unequip(&mm, &key).map_err(mlua::Error::runtime)
+        })?;
         // Build tools: the camera, world places on the screen, and glows.
         let mm = m.clone();
         vm.function("world", "camera", move |lua, ()| {

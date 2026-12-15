@@ -514,6 +514,26 @@ pub fn weapon_model(m: &Mod) -> Option<String> {
     Some(format!("{model:016x}"))
 }
 
+/// `ped.unequip(key)`: takes a weapon from [`WEAPONS`] away from the player.
+/// True when they no longer have it (checked after), false when it stayed.
+pub fn unequip(m: &Mod, key: &str) -> Result<bool, String> {
+    let key = key.trim_start_matches("0x").to_ascii_lowercase();
+    if !WEAPONS.contains(&key.as_str()) {
+        return Err(format!("not a known weapon: {key}"));
+    }
+    let item = u64::from_str_radix(&key, 16).map_err(|e| e.to_string())?;
+    let ped = me(m)?;
+    let gone = world::remove_weapon(m, ped, item);
+    if gone {
+        // Asked for again later, it is given again at once.
+        let mut given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(*given, Some((p, i, _)) if p == ped && i == item) {
+            *given = None;
+        }
+    }
+    Ok(gone)
+}
+
 /// `ped.equip(key)`: puts a weapon from [`WEAPONS`] in the player's hand,
 /// asking for it first if they don't have it. True once it is in hand; call
 /// again (a timer is fine) until then. False while dead, in a vehicle or
