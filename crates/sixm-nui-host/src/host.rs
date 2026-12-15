@@ -402,6 +402,17 @@ fn resize(p: &mut Page, game: HWND, visible: bool) {
             position: PhysicalPosition::new(0, 0).into(),
             size: PhysicalSize::new(view.0 as u32, view.1 as u32).into(),
         });
+        // wry sizes its own window (between the pane and the browser) with
+        // the same numbers, but on the screen, so it clipped the stretched
+        // browser to the top-left two thirds: it covers the pane instead.
+        if pane != view {
+            unsafe {
+                let wry = FindWindowExW(p.container.0.0, null_mut(), w!("WRY_WEBVIEW").as_ptr(), null_mut());
+                if !wry.is_null() {
+                    SetWindowPos(wry, null_mut(), 0, 0, pane.0, pane.1, SWP_NOACTIVATE | SWP_NOZORDER);
+                }
+            }
+        }
         p.sz = (pane, view);
     }
     if visible && let Some(scale) = &mut p.scale {
