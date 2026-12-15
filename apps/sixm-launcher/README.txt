@@ -14,5 +14,9 @@ GameRoo's SixM installs beside any other SixM and never replaces it.
 Extra LARP mods: SETTINGS, Open mods folder. Something wrong? SETTINGS,
 Check setup, and the Activity log at the bottom of the window.
 
-Keep the content folder beside the launcher. GPL-3.0 (see LICENSE); the
-source and more help: https://github.com/Salty-Pigeon/sixm
+Keep the content folder beside the launcher.
+
+GameRoo is built on SixM by traidy2222 and its contributors
+(https://github.com/traidy2222/sixm), and is a modified version of it.
+GPL-3.0-or-later (see LICENSE); GameRoo's source and more help:
+https://github.com/Salty-Pigeon/sixm

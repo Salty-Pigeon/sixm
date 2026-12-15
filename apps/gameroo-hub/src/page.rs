@@ -153,6 +153,7 @@ button:disabled{opacity:.5;cursor:default}
 .row>*{flex:1;height:48px;margin:0}
 #pw{margin-top:20px;padding-top:20px;border-top:1px solid #262629}
 footer{margin-top:56px;color:#555;font-size:13px}
+footer a{color:#8a8a8a}
 ";
 
 /// The page for the `stable` manifest (if there is one) and the live listings.
@@ -249,7 +250,7 @@ pub fn front(name: &str, stable: Option<&Channel>, live: &[LiveEntry], accounts:
         html.push_str("<h2 id=\"account\">Your GameRoo account</h2>\n");
         html.push_str(&account_section(open));
     }
-    html.push_str("<footer>GameRoo hub</footer>\n</main><script src=\"/page.js\"></script></body></html>\n");
+    html.push_str("<footer>GameRoo hub. Built on <a href=\"https://github.com/traidy2222/sixm\" rel=\"noopener\">SixM</a> by traidy2222 and its contributors.</footer>\n</main><script src=\"/page.js\"></script></body></html>\n");
     html
 }
 
