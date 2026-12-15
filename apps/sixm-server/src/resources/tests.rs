@@ -127,7 +127,7 @@ fn voice_resource_controls_range_and_live_start_stop() {
     let opts = ServerOptions { bind:"127.0.0.1:0".parse().unwrap(), max_players:8, ..Default::default() };
     let server = rt.block_on(start(opts, |_| {})).unwrap();
     let host = Resources::start(&server, shipped(), Admins::default(), |l| eprintln!("{l}"));
-    assert!(host.console("resources").contains("voice 1.2: running, sent to players"));
+    assert!(host.console("resources").contains("voice 1.3: running, sent to players"));
     let join = |name, x| {
         let c = Client::connect(&server.addr.to_string(), name, Identity::generate().unwrap()).unwrap();
         let events = wait(&c, 350);
@@ -201,7 +201,7 @@ register_command("route", function(src, args)
         emit("voice:route", id, { talk = 2, hears = { 1, 2 } })
         emit("chat:route", id, { say = 2, hears = { 1, 2 }, tag = "dead" })
     else
-        emit("voice:route", id, { talk = 1, hears = { 1 } })
+        emit("voice:route", id, { talk = 1, hears = { 1, 5 }, team = 5 })
         emit("chat:route", id, { say = 1, hears = { 1 } })
     end
 end, { restricted = true })
@@ -212,7 +212,7 @@ end, { restricted = true })
     let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let l = log.clone();
     let host = Resources::start(&server, root.clone(), Admins::default(), move |line| l.lock().unwrap().push(line));
-    assert!(host.console("resources").contains("voice 1.2: running"), "{}", host.console("resources"));
+    assert!(host.console("resources").contains("voice 1.3: running"), "{}", host.console("resources"));
     let join = |name, x| {
         let c = Client::connect(&server.addr.to_string(), name, Identity::generate().unwrap()).unwrap();
         let _ = wait(&c, 350);
@@ -244,6 +244,8 @@ end, { restricted = true })
     assert_eq!((hears(&far), hears(&dead)), (1, 1), "the living reach the living and the dead");
     talk(&dead);
     assert_eq!((hears(&alive), hears(&far)), (0, 0), "the dead reach no one living");
+    alive.send_team_voice(9000, vec![0x61, 128]);
+    assert_eq!((hears(&far), hears(&dead)), (1, 0), "the team key reaches the team only");
     for c in [&alive, &dead, &far] {
         c.events();
     }

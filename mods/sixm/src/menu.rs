@@ -506,7 +506,7 @@ fn directory_model(m: &Mod, servers: &[Listed], reading: bool, error: bool) -> s
          "switches":{"story":story::must_switch(m, true),"free":story::must_switch(m, false)},
          "servers":found, "reading":reading, "error":error, "note":note,
          "setup":setup, "joining":joining, "confirm":confirm, "total":servers.len(),
-         "closeKey":keys::name(m, keys::Action::Menu), "talkKey":keys::talk_name(m)})
+         "closeKey":keys::name(m, keys::Action::Menu), "talkKey":keys::talk_name(m), "teamTalkKey":keys::team_talk_name(m)})
 }
 fn submit_name(m: &Mod, input: &str) {
     let input = input.trim();

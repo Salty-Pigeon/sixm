@@ -380,25 +380,46 @@ mod tests {
         heard(&other, &alive, "global reaches 500 m");
         heard(&dead, &alive, "and 5 m");
         // The living talk on 1 and hear 1; the dead talk on 2 and hear both.
-        let living = || Some(VoiceRoute { talk: Some(1), hears: vec![1] });
+        let living = || Some(VoiceRoute { talk: Some(1), hears: vec![1], ..Default::default() });
         assert!(handle.set_voice_route(id_of(&alive), living()));
         assert!(handle.set_voice_route(id_of(&other), living()));
-        assert!(handle.set_voice_route(id_of(&dead), Some(VoiceRoute { talk: Some(2), hears: vec![2, 1, 1] })));
-        assert!(!handle.set_voice_route(id_of(&dead), Some(VoiceRoute { talk: Some(2), hears: (0..17).collect() })), "too many channels");
+        assert!(handle.set_voice_route(id_of(&dead), Some(VoiceRoute { talk: Some(2), hears: vec![2, 1, 1], ..Default::default() })));
+        assert!(!handle.set_voice_route(id_of(&dead), Some(VoiceRoute { talk: Some(2), hears: (0..17).collect(), ..Default::default() })), "too many channels");
         say(&alive);
         heard(&other, &alive, "a channel reaches 500 m");
         heard(&dead, &alive, "the dead hear the living");
         handle.set_zone(id_of(&other), 7);
         say(&alive);
         quiet(&other, "a channel stays in its zone");
+        heard(&dead, &alive, "the dead, in its zone, do");
         handle.set_zone(id_of(&other), 0);
         say(&dead);
         quiet(&alive, "the living don't hear the dead");
         quiet(&other, "nor far away");
         // Listen-only: hears, says nothing.
-        assert!(handle.set_voice_route(id_of(&dead), Some(VoiceRoute { talk: None, hears: vec![1] })));
+        assert!(handle.set_voice_route(id_of(&dead), Some(VoiceRoute { talk: None, hears: vec![1], ..Default::default() })));
         say(&dead);
         quiet(&alive, "a listener talks to no one");
+        // Proximity among the living (30 m), the dead hearing them anywhere;
+        // the team key reaches the team at any distance, and no one else.
+        let near_team = || Some(VoiceRoute { talk: Some(1), hears: vec![5], near: vec![1], team: Some(5) });
+        assert!(handle.set_voice_route(id_of(&alive), near_team()));
+        assert!(handle.set_voice_route(id_of(&other), near_team()));
+        assert!(handle.set_voice_route(id_of(&dead), Some(VoiceRoute { talk: Some(2), hears: vec![2, 1], ..Default::default() })));
+        say(&other);
+        heard(&dead, &other, "the dead hear the living 495 m off");
+        quiet(&alive, "500 m is out of the living's range");
+        say(&alive);
+        heard(&dead, &alive, "the dead hear the near living too");
+        quiet(&other, "and the far living don't");
+        alive.send_team_voice(9000, vec![1, 2, 3]);
+        heard(&other, &alive, "the team key reaches the team 500 m off");
+        quiet(&dead, "and only the team");
+        dead.send_team_voice(9001, vec![1, 2, 3]);
+        quiet(&alive, "no team channel: the team key says nothing");
+        quiet(&other, "to anyone");
+        assert!(handle.set_voice_route(id_of(&other), Some(VoiceRoute { talk: Some(1), hears: vec![1], ..Default::default() })));
+        assert!(handle.set_voice_route(id_of(&alive), Some(VoiceRoute { talk: Some(1), hears: vec![1], ..Default::default() })));
         // Back to the default: global again.
         assert!(handle.set_voice_route(id_of(&dead), None));
         say(&dead);

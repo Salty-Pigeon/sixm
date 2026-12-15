@@ -362,7 +362,7 @@ enum Cmd {
     Pose(u32, Vec<u8>),
     ObjectPose(u32, u32, Vec<u8>),
     Radio(EntityRef, u32, VehicleRadio),
-    Voice(u32, Vec<u8>),
+    Voice(u32, Vec<u8>, u32),
     Msg(ClientMsg),
     Object(u32, PlayerState),
     Close,
@@ -534,7 +534,12 @@ impl Client {
 
     /// A frame of our voice, counted by `seq`.
     pub fn send_voice(&self, seq: u32, frame: Vec<u8>) {
-        let _ = self.cmd.send(Cmd::Voice(seq, frame));
+        let _ = self.cmd.send(Cmd::Voice(seq, frame, crate::proto::VOICE_ALL));
+    }
+
+    /// As [`Client::send_voice`], said to the team only (the team talk key).
+    pub fn send_team_voice(&self, seq: u32, frame: Vec<u8>) {
+        let _ = self.cmd.send(Cmd::Voice(seq, frame, crate::proto::VOICE_TEAM));
     }
 
     /// The voice frames that came since the last call.
@@ -873,8 +878,8 @@ async fn run(
                 Some(Cmd::State(s)) => {
                     out.send(Kind::State(Thing::Player(0), said(&s)), Datagram::State { from: 0, state: s }.encode().into());
                 }
-                Some(Cmd::Voice(seq, frame)) => {
-                    let _ = conn.send_datagram(crate::proto::encode_voice(0, seq, &frame).into());
+                Some(Cmd::Voice(seq, frame, key)) => {
+                    let _ = conn.send_datagram(crate::proto::encode_voice(key, seq, &frame).into());
                 }
                 Some(Cmd::Pose(seq, pose)) => {
                     out.send(Kind::Pose(Thing::Player(0)), crate::proto::encode_pose(0, seq, &pose).into());

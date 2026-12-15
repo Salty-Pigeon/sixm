@@ -24,11 +24,16 @@ can't send it):
 
     emit("voice:route", id, {talk = 1, hears = {1}})     -- talk on 1, hear 1
     emit("voice:route", id, {talk = 2, hears = {1, 2}})  -- e.g. the dead
+    emit("voice:route", id, {talk = 1, near = {1}})      -- 1 only nearby
+    emit("voice:route", id, {talk = 1, hears = {1, 5}, team = 5})
+                                    -- the team talk key (U) says to 5
     emit("voice:route", id, {hears = {1}})               -- listen only
     emit("voice:route", id, nil)                         -- the default again
 
-A channel reaches everyone in the talker's zone who hears it, at any
-distance; at most 16 channels heard each. When voice starts or restarts,
+A channel reaches everyone in the talker's zone who hears it: at any
+distance (`hears`), or within the talker's /voicerange (`near`); at most 16
+channels heard each. Players hold N to talk and U (Settings can change both)
+to talk on their team channel; without one, U says nothing. When voice starts or restarts,
 every route is dropped and `voice:ready` is emitted: send them again then.
 
 Players mute someone with the microphone next to their name in the player list

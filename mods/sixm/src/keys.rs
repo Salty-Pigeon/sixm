@@ -22,6 +22,7 @@ pub enum Action {
     CommandChat,
     Roster,
     Talk,
+    TeamTalk,
     Up,
     Down,
     Left,
@@ -35,7 +36,7 @@ pub enum Action {
 }
 use Action::*;
 
-const N: usize = 18;
+const N: usize = 19;
 const ACTIONS: [(Action, &str, &str, u32, u32); N] = [
     (
         Menu,
@@ -74,7 +75,8 @@ const ACTIONS: [(Action, &str, &str, u32, u32); N] = [
         0xC0,
         pad::RIGHT_SHOULDER | pad::DOWN,
     ),
-    (Talk, "talk", "Proximity chat (hold to talk)", b'N' as u32, 0),
+    (Talk, "talk", "Voice chat (hold to talk)", b'N' as u32, 0),
+    (TeamTalk, "team_talk", "Team voice chat (hold to talk)", b'U' as u32, 0),
     (Up, "up", "Move up", vk::UP, pad::UP),
     (Down, "down", "Move down", vk::DOWN, pad::DOWN),
     (Left, "left", "Move left", vk::LEFT, pad::LEFT),
@@ -275,7 +277,11 @@ pub fn takes(id: &str, k: u32) -> bool {
 }
 /// Whether the action `id` is held, so it can have a mouse button.
 fn holds(id: &str) -> bool {
-    index(id) == Some(Talk)
+    index(id).is_some_and(held)
+}
+/// The actions held down to talk, which can have the hold keys.
+fn held(a: Action) -> bool {
+    matches!(a, Talk | TeamTalk)
 }
 /// The mouse buttons held that the action `id` can have: larp reports none.
 pub fn mouse_held(id: &str) -> Option<u32> {
@@ -318,7 +324,7 @@ fn clash(a: Action, b: Action) -> bool {
 fn validate(p: &Profile) -> Result<(), String> {
     for (i, (action, _, label, _, _)) in ACTIONS.iter().enumerate() {
         let b = p[i];
-        if !(key_ok(b.key) || *action == Talk && hold_key(b.key)) || !pad_ok(b.pad) {
+        if !(key_ok(b.key) || held(*action) && hold_key(b.key)) || !pad_ok(b.pad) {
             return Err(format!("{label}: unsupported key or controller binding."));
         }
         if matches!(action, Menu | Console)
@@ -471,7 +477,14 @@ pub fn pressed(m: &Mod, a: Action) -> bool {
 /// Whether the talk key or button is held. `was`: it was last time, so letting
 /// go of nothing but pressing LB or RB too does not cut a sentence off.
 pub fn talk_held(m: &Mod, was: bool) -> bool {
-    let b = all(m)[Talk as usize];
+    down(m, Talk, was)
+}
+/// The same, for the team talk key.
+pub fn team_talk_held(m: &Mod, was: bool) -> bool {
+    down(m, TeamTalk, was)
+}
+fn down(m: &Mod, a: Action, was: bool) -> bool {
+    let b = all(m)[a as usize];
     let key = b.key != 0 && if b.key < 0x08 { mouse_down(b.key) } else { m.key_down(b.key) };
     key || b.pad != 0
         && crate::pad_source::sample(m).is_some_and(|p| pad_matches(p.buttons, b.pad) || was && p.buttons & b.pad == b.pad)
@@ -489,7 +502,14 @@ pub(crate) fn mouse_down(_: u32) -> bool {
 }
 /// What to hold to talk, as shown to the player; none if nothing is bound.
 pub fn talk_name(m: &Mod) -> Option<String> {
-    let b = all(m)[Talk as usize];
+    hold_name(m, Talk)
+}
+/// The same, for the team talk key.
+pub fn team_talk_name(m: &Mod) -> Option<String> {
+    hold_name(m, TeamTalk)
+}
+fn hold_name(m: &Mod, a: Action) -> Option<String> {
+    let b = all(m)[a as usize];
     match (b.key, b.pad) {
         (0, 0) => None,
         (0, pad) => Some(pad_label(pad)),
@@ -599,7 +619,7 @@ pub fn model(m: &Mod) -> Value {
             }
         }
     }
-    json!({"type":"sixm-rebinds","rows":rows,"keys":keys,"holdKeys":{"talk":talk},"pads":pads,"voice":crate::voice::settings_model()})
+    json!({"type":"sixm-rebinds","rows":rows,"keys":keys,"holdKeys":{"talk":talk.clone(),"team_talk":talk},"pads":pads,"voice":crate::voice::settings_model()})
 }
 /// The saved file: one from before the talk key could be changed (build 169)
 /// has no row for it. Everything else in it stays as the player set it; the talk
@@ -633,13 +653,18 @@ fn moved(saved_layout: u64, mut p: Profile) -> Profile {
 }
 
 fn parse_saved(mut body: Value) -> Result<Profile, String> {
-    if let Some(rows) = body["rows"].as_array_mut()
-        && rows.len() == N - 1
-        && !rows.iter().any(|r| r["id"] == "talk")
-    {
-        let default = ACTIONS[Talk as usize].3;
-        let taken = rows.iter().any(|r| r["key"] == default && r["id"].as_str().and_then(index).is_some_and(|a| !modal(a)));
-        rows.push(json!({"id":"talk","key":if taken { 0 } else { default },"pad":0}));
+    if let Some(rows) = body["rows"].as_array_mut() {
+        // Actions added since (talk in 169, team talk in 18815): their
+        // defaults, or unbound where the player gave that key to another.
+        for (a, id, _, key, pad) in ACTIONS {
+            if rows.iter().any(|r| r["id"] == id) {
+                continue;
+            }
+            let other = |r: &Value| r["id"].as_str().and_then(index).is_some_and(|b| clash(a, b));
+            let key_taken = rows.iter().any(|r| r["key"] == key && other(r));
+            let pad_taken = pad != 0 && rows.iter().any(|r| r["pad"] == pad && other(r));
+            rows.push(json!({"id":id,"key":if key_taken { 0 } else { key },"pad":if pad_taken { 0 } else { pad }}));
+        }
     }
     let layout = body["layout"].as_u64().unwrap_or(1);
     parse_rows(&body).map(|p| moved(layout, p))
@@ -911,10 +936,10 @@ mod tests {
         let mut old = defaults();
         old[Menu as usize].key = vk::F7;
         old[Console as usize].key = vk::F8;
-        old[Chat as usize].key = b'U' as u32;
+        old[Chat as usize].key = b'J' as u32;
         let p = parse_saved(saved(&old, None)).unwrap();
         assert_eq!((p[Menu as usize].key, p[Console as usize].key), (vk::F8, vk::F9));
-        assert_eq!(p[Chat as usize].key, b'U' as u32, "the player's other keys stay");
+        assert_eq!(p[Chat as usize].key, b'J' as u32, "the player's other keys stay");
         // A key the player chose stays.
         let mut chosen = old;
         chosen[Menu as usize].key = vk::HOME;
@@ -939,7 +964,7 @@ mod tests {
     #[test]
     fn saves_valid_choices_and_preserves_typing_actions() {
         let mut p = defaults();
-        p[Chat as usize].key = b'U' as u32;
+        p[Chat as usize].key = b'J' as u32;
         let rows = ACTIONS
             .iter()
             .enumerate()
@@ -948,7 +973,7 @@ mod tests {
         let disk = json!({"rows":rows});
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("bindings.json"), disk.to_string()).unwrap();
-        assert_eq!(load_profile(dir.path())[Chat as usize].key, b'U' as u32);
+        assert_eq!(load_profile(dir.path())[Chat as usize].key, b'J' as u32);
         p[Accept as usize].key = b'E' as u32;
         assert!(validate(&p).is_err());
         let mut malformed = disk;
@@ -965,11 +990,29 @@ mod tests {
                 .collect::<Vec<_>>();
             parse_saved(json!({"rows":rows})).unwrap()
         };
-        let p = old(&[(Chat, b'U' as u32)]);
-        assert_eq!((p[Chat as usize].key, p[Talk as usize].key), (b'U' as u32, b'N' as u32));
+        let p = old(&[(Chat, b'J' as u32)]);
+        assert_eq!((p[Chat as usize].key, p[Talk as usize].key), (b'J' as u32, b'N' as u32));
         // N was given to something else: theirs stays, talking waits for a key.
         let p = old(&[(Ride, b'N' as u32)]);
         assert_eq!((p[Ride as usize].key, p[Talk as usize].key), (b'N' as u32, 0));
+    }
+    #[test]
+    fn bindings_from_before_team_talk_get_it() {
+        let old = |edit: &[(Action, u32)]| {
+            let rows = ACTIONS
+                .iter()
+                .filter(|r| r.0 != TeamTalk)
+                .map(|(a, id, _, key, pad)| json!({"id":id,"key":edit.iter().find(|e| e.0 == *a).map_or(*key, |e| e.1),"pad":pad}))
+                .collect::<Vec<_>>();
+            parse_saved(json!({"rows":rows,"layout":LAYOUT})).unwrap()
+        };
+        assert_eq!(old(&[])[TeamTalk as usize].key, b'U' as u32);
+        let p = old(&[(Chat, b'U' as u32)]);
+        assert_eq!((p[Chat as usize].key, p[TeamTalk as usize].key), (b'U' as u32, 0), "U was theirs");
+        // A hold key works for it too.
+        let mut p = defaults();
+        p[TeamTalk as usize].key = 0x05;
+        assert!(validate(&p).is_ok());
     }
     #[test]
     fn only_talking_takes_the_hold_keys() {

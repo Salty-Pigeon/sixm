@@ -740,12 +740,13 @@ impl Host {
             vm.function("voice", "set_mode", move |_, (id, mode): (u32, u8)| {
                 Ok(h.set_voice_mode(id, mode))
             })?;
-            // voice.set_route(id, talk, hears): talk on channel `talk` (nil:
-            // to no one) and hear `hears`; no `hears` puts them back on the
-            // server's default.
+            // voice.set_route(id, talk, hears, near, team): talk on channel
+            // `talk` (nil: to no one), hear `hears` at any distance and
+            // `near` near the talker, team key on `team`; no `hears` puts
+            // them back on the server's default.
             let h = self.handle.clone();
-            vm.function("voice", "set_route", move |_, (id, talk, hears): (u32, Option<u32>, Option<Vec<u32>>)| {
-                Ok(h.set_voice_route(id, hears.map(|hears| VoiceRoute { talk, hears })))
+            vm.function("voice", "set_route", move |_, (id, talk, hears, near, team): (u32, Option<u32>, Option<Vec<u32>>, Option<Vec<u32>>, Option<u32>)| {
+                Ok(h.set_voice_route(id, hears.map(|hears| VoiceRoute { talk, hears, near: near.unwrap_or_default(), team })))
             })?;
             let h = self.handle.clone();
             vm.function("voice", "on_channels", move |_, id: u32| Ok(h.voice_on_channels(id)))?;

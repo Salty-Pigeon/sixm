@@ -100,6 +100,7 @@ function render() {
   renderSelection();
   txt('modeNow',modeName(m.mode));
   document.querySelectorAll('[data-talk-key]').forEach(el=>{el.textContent=m.talkKey||'Unbound';});
+  document.querySelectorAll('[data-team-talk-key]').forEach(el=>{el.textContent=m.teamTalkKey||'Unbound';});
   txt('status',m.note || (m.error?'Couldn’t refresh the directory. Showing the last list.':m.reading?'Refreshing directory…':ui.visible.length+' of '+(m.total ?? m.servers.length)+' servers'));
   const welcome=!!m.setup;
   shell.setBase(welcome?'welcome':'directory');

@@ -703,8 +703,13 @@ fn voice_tick(m: &Mod, client: Option<&Client>, mut counts: Option<&mut TickCoun
     };
     let now = Instant::now();
     static TALKING: AtomicBool = AtomicBool::new(false);
-    let key = crate::keys::talk_held(m, TALKING.load(Ordering::Relaxed));
-    TALKING.store(key, Ordering::Relaxed);
+    static TEAM: AtomicBool = AtomicBool::new(false);
+    // The team key: to the team channel only (the server says who that is).
+    let team = crate::keys::team_talk_held(m, TEAM.load(Ordering::Relaxed));
+    TEAM.store(team, Ordering::Relaxed);
+    let talk = crate::keys::talk_held(m, TALKING.load(Ordering::Relaxed));
+    TALKING.store(talk, Ordering::Relaxed);
+    let key = talk || team;
     let front = key && crate::controller::foreground();
     let want = front && !crate::console::is_open()
         && !crate::resources::holding_input() && !crate::menu::is_open() && !crate::nui::captures_game_input();
@@ -734,7 +739,8 @@ fn voice_tick(m: &Mod, client: Option<&Client>, mut counts: Option<&mut TickCoun
                 d.tx += 1;
                 d.signal += u32::from(frame[1..WIRE].iter().any(|x| x.abs_diff(128) > 10));
             }
-            c.send_voice(SEQ.fetch_add(1, Ordering::Relaxed), frame);
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            if team { c.send_team_voice(seq, frame) } else { c.send_voice(seq, frame) }
             *SENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
         }
     }

@@ -1091,6 +1091,11 @@ pub fn encode_voice(from: u32, seq: u32, frame: &[u8]) -> Vec<u8> {
     b
 }
 
+/// A client's voice datagram carries, where the server's has the sender,
+/// which key it was said with: [`VOICE_ALL`] or [`VOICE_TEAM`].
+pub const VOICE_ALL: u32 = 0;
+pub const VOICE_TEAM: u32 = 1;
+
 /// `(from, seq, frame)` of a voice datagram.
 pub fn decode_voice(b: &[u8]) -> Option<(u32, u32, &[u8])> {
     if *b.first()? != VOICE || b.len() > 9 + MAX_VOICE {

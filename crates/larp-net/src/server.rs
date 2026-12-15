@@ -311,8 +311,8 @@ impl VoicePolicy {
     /// How player with route `route` talks and listens under this policy.
     fn routing(self, route: &Option<VoiceRoute>) -> Routing<'_> {
         match route {
-            Some(r) => Routing::Channels(r.talk, &r.hears),
-            None if self.global => Routing::Channels(Some(GLOBAL_CHANNEL), &[GLOBAL_CHANNEL]),
+            Some(r) => Routing::Channels(r.talk, &r.hears, &r.near, r.team),
+            None if self.global => Routing::Channels(Some(GLOBAL_CHANNEL), &[GLOBAL_CHANNEL], &[], None),
             None => Routing::Near,
         }
     }
@@ -324,27 +324,33 @@ pub const GLOBAL_CHANNEL: u32 = 0;
 pub const MOST_HEARD_CHANNELS: usize = 16;
 
 /// A player's voice channels, set by the voice resource: the one they talk
-/// on (`None`: they talk to no one) and those they hear. A channel reaches
-/// everyone in the talker's zone who hears it, at any distance: who is on it
-/// is the server's choice. A player without a route keeps the server's
-/// default (global, or proximity).
+/// on (`None`: they talk to no one), those they hear at any distance, and
+/// those they hear only near the talker (within the talker's /voicerange),
+/// and the channel their team talk key says to (`None`: it says nothing).
+/// A channel reaches everyone in the talker's zone who hears it: who is on
+/// it is the server's choice. A player without a route keeps the server's
+/// default (global, or proximity), without a team channel.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VoiceRoute {
     pub talk: Option<u32>,
     pub hears: Vec<u32>,
+    pub near: Vec<u32>,
+    pub team: Option<u32>,
 }
 
 /// How a player's voice goes: by distance, or on channels.
 enum Routing<'a> {
     Near,
-    Channels(Option<u32>, &'a [u32]),
+    /// Talks on; hears at any distance; hears near the talker; team talk on.
+    Channels(Option<u32>, &'a [u32], &'a [u32], Option<u32>),
 }
 
 /// Where one voice goes: those near enough, or those who hear a channel.
 #[derive(Clone, Copy)]
 enum Talk {
     Near(f32),
-    Channel(u32),
+    /// The channel, and how far it carries to those who hear it near.
+    Channel(u32, Option<f32>),
 }
 /// The most voice frames a player may send in a second (20 ms each is 50).
 const VOICE_PER_SECOND: u32 = 60;
@@ -662,8 +668,9 @@ impl Hub {
     /// zone within its range who are by proximity too. On a channel: all in
     /// its zone who hear that channel, at any distance. Each hears at most
     /// [`VOICE_TALKERS`], the nearest. None for one who sends too fast, talks
-    /// on no channel, or (by proximity) has not said where they are.
-    fn listeners(&mut self, id: u32, now: Instant) -> Vec<(quinn::Connection, bool)> {
+    /// on no channel, or (by proximity) has not said where they are. `team`:
+    /// said with the team talk key, so on their team channel or to no one.
+    fn listeners(&mut self, id: u32, team: bool, now: Instant) -> Vec<(quinn::Connection, bool)> {
         let Some(policy) = self.voice_policy else { return Vec::new() };
         let Some(talker) = self.peers.get_mut(&id) else { return Vec::new() };
         let (since, count) = match talker.voice_sent {
@@ -673,12 +680,14 @@ impl Hub {
         talker.voice_sent = Some((since, count));
         let (at, zone) = (talker.pos, talker.zone);
         let talk = match policy.routing(&talker.voice_route) {
+            Routing::Channels(_, _, _, Some(channel)) if team => Talk::Channel(channel, policy.range(talker.voice_mode)),
+            _ if team => return Vec::new(),
             Routing::Near => match (at, policy.range(talker.voice_mode)) {
                 (Some(_), Some(range)) => Talk::Near(range),
                 _ => return Vec::new(),
             },
-            Routing::Channels(Some(channel), _) => Talk::Channel(channel),
-            Routing::Channels(None, _) => return Vec::new(),
+            Routing::Channels(Some(channel), _, _, _) => Talk::Channel(channel, policy.range(talker.voice_mode)),
+            Routing::Channels(None, _, _, _) => return Vec::new(),
         };
         if count > VOICE_PER_SECOND {
             return Vec::new();
@@ -701,7 +710,11 @@ impl Hub {
                     Some(far) if far <= range => far,
                     _ => continue,
                 },
-                (Talk::Channel(channel), Routing::Channels(_, hears)) if hears.contains(&channel) => near.unwrap_or(f32::MAX),
+                (Talk::Channel(channel, _), Routing::Channels(_, hears, _, _)) if hears.contains(&channel) => near.unwrap_or(f32::MAX),
+                (Talk::Channel(channel, Some(range)), Routing::Channels(_, _, close, _)) if close.contains(&channel) => match near {
+                    Some(far) if far <= range => far,
+                    _ => continue,
+                },
                 _ => continue,
             };
             let heard = &mut p.voice_heard;
@@ -1085,9 +1098,13 @@ impl Handle {
         let route = route.map(|mut r| {
             r.hears.sort_unstable();
             r.hears.dedup();
+            // Heard everywhere is heard near too.
+            r.near.retain(|c| !r.hears.contains(c));
+            r.near.sort_unstable();
+            r.near.dedup();
             r
         });
-        if route.as_ref().is_some_and(|r| r.hears.len() > MOST_HEARD_CHANNELS) {
+        if route.as_ref().is_some_and(|r| r.hears.len() + r.near.len() > MOST_HEARD_CHANNELS) {
             return false;
         }
         let mut h = hub(&self.hub);
@@ -2171,8 +2188,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             },
             datagram = conn.read_datagram() => { if datagram.is_ok() { heard = Instant::now(); } match datagram {
                 Ok(bytes) if crate::proto::decode_voice(&bytes).is_some() => {
-                    if let Some((_, seq, frame)) = crate::proto::decode_voice(&bytes) {
-                        let others = hub(&shared).listeners(id, Instant::now());
+                    if let Some((key, seq, frame)) = crate::proto::decode_voice(&bytes) {
+                        let others = hub(&shared).listeners(id, key == crate::proto::VOICE_TEAM, Instant::now());
                         if others.is_empty() { continue; }
                         let out = bytes::Bytes::from(crate::proto::encode_voice(id, seq, frame));
                         let legacy = crate::proto::voice_extension(frame).map(|(prefix, _)|

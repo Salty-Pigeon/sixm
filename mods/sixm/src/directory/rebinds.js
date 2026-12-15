@@ -6,9 +6,11 @@ let model=null,draft=[],pending=false,epoch=0,voiceSaved=null,section='voice';
 let listening=null,ctrl=0;
 // The talk key as shown in hints.
 function showTalk(){
-  const row=draft.find(r=>r.id==='talk');if(!row)return;
-  const name=row.key||!row.pad?named(keysFor(row),row.key):named(model.pads,row.pad);
-  document.querySelectorAll('[data-talk-key]').forEach(el=>{el.textContent=name;});
+  for(const [id,attr] of [['talk','data-talk-key'],['team_talk','data-team-talk-key']]){
+    const row=draft.find(r=>r.id===id);if(!row)continue;
+    const name=row.key||!row.pad?named(keysFor(row),row.key):named(model.pads,row.pad);
+    document.querySelectorAll('['+attr+']').forEach(el=>{el.textContent=name;});
+  }
 }
 const named=(list,id)=>list.find(x=>x[0]===id)?.[1]||'Unbound';
 const keysFor=row=>model.holdKeys?.[row.id]||model.keys;
@@ -111,10 +113,10 @@ function close(){void request('close');}
 $('bindCancel').onclick=close;$('settingsClose').onclick=close;
 $('voiceTab').onclick=()=>selectSection('voice');$('controlsTab').onclick=()=>selectSection('controls');
 for(const id of voiceFields)$(id).onchange=()=>{text('Unsaved voice settings');buttons();};
-$('talkChange').onclick=()=>{
+for(const [button,id] of [['talkChange','talk'],['teamTalkChange','team_talk']])$(button).onclick=()=>{
   selectSection('controls');
-  const row=draft.find(r=>r.id==='talk');if(!row)return;
-  listen(row);$('key-talk').scrollIntoView({block:'center'});
+  const row=draft.find(r=>r.id===id);if(!row)return;
+  listen(row);$('key-'+id)?.scrollIntoView({block:'center'});
 };
 $('voiceSave').onclick=async()=>{
   if(!voiceDirty())return;
@@ -166,7 +168,7 @@ window.SixMPad?.bind(root,{
       return true;
     }
     if(section==='voice'){
-      const fields=[$('talkChange'),...voiceFields.map($),$('voiceReset'),$('voiceSave')].filter(el=>!el.disabled);
+      const fields=[$('talkChange'),$('teamTalkChange'),...voiceFields.map($),$('voiceReset'),$('voiceSave')].filter(el=>!el.disabled);
       if(action==='up'||action==='down'){
         const i=fields.indexOf(active);
         if(i<0){if(action==='down')fields[0]?.focus();}
