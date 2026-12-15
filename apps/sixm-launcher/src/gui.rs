@@ -615,8 +615,9 @@ enum Act {
     Purge(String),
     Restore { id: String, ms: u64 },
     Import,
-    /// A published map into the library (super admins), to edit.
-    CopyPublished(String),
+    /// A published map opened in Forge to edit (super admins): copied into
+    /// the library first when it isn't there.
+    EditPublished(String),
     Export(String),
     OpenFolder(PathBuf),
     ShowLog,
@@ -1453,18 +1454,21 @@ impl App {
                     }
                 }
             }
-            Act::CopyPublished(id) => {
-                let Some(map) = self.pools.as_ref().and_then(|p| p.maps.get(&id)).cloned() else {
-                    self.fail("That map hasn't been read from the hub yet: try again in a moment.".to_owned());
-                    return;
-                };
-                match self.forge.store.import_map(&map) {
-                    Ok(name) => {
-                        self.note(Tone::Good, format!("Copied \"{name}\" to your library: Forge adds it when its server next starts (Restart Forge to edit it now). Publish it again to update it."));
-                        self.toast(format!("Copied \"{name}\""), None);
+            Act::EditPublished(id) => {
+                if !self.forge.library.iter().any(|x| x.id == id) {
+                    let Some(map) = self.pools.as_ref().and_then(|p| p.maps.get(&id)).cloned() else {
+                        self.fail("That map hasn't been read from the hub yet: try again in a moment.".to_owned());
+                        return;
+                    };
+                    match self.forge.store.import_map(&map) {
+                        Ok(name) => self.note(Tone::Good, format!("Copied \"{name}\" into your library to edit. Save it in Forge, then publish it again to update it.")),
+                        Err(e) => {
+                            self.fail(e);
+                            return;
+                        }
                     }
-                    Err(e) => self.fail(e),
                 }
+                self.open_forge(Some(id), None);
             }
             Act::Export(id) => {
                 let name = self.name_of(&id);
@@ -2225,7 +2229,7 @@ impl App {
                     self.forge.show_pools = false;
                 }
                 if self.pools.is_some()
-                    && segment(ui, "Pools", self.forge.show_pools).on_hover_text("Each gamemode's published maps, on the official servers").clicked()
+                    && segment(ui, "Published", self.forge.show_pools).on_hover_text("The maps published to the official servers, by gamemode: edit them from here").clicked()
                 {
                     self.forge.show_pools = true;
                     self.forge.show_trash = false;
@@ -2319,17 +2323,20 @@ impl App {
                         let mine = self.forge.library.iter().any(|x| x.id == m.id);
                         if self.publisher() {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if mine {
-                                    if ui.add(ghost("Open in library")).clicked() {
-                                        acts.push(Act::Select(m.id.clone()));
-                                        acts.push(Act::ShowLibrary);
-                                    }
-                                } else if ui
-                                    .add_enabled(p.maps.contains_key(&m.id), ghost("Copy to my library"))
-                                    .on_hover_text("Adds this map to your Forge library to edit. Publish it again to update it here.")
+                                if ui
+                                    .add_enabled(mine || p.maps.contains_key(&m.id), primary("Edit in Forge", 14.0))
+                                    .on_hover_text(if mine {
+                                        "Opens it in Forge. Save, then publish it again to update it here."
+                                    } else {
+                                        "Copies it into your Forge library and opens it. Save, then publish it again to update it here."
+                                    })
                                     .clicked()
                                 {
-                                    acts.push(Act::CopyPublished(m.id.clone()));
+                                    acts.push(Act::EditPublished(m.id.clone()));
+                                }
+                                if mine && ui.add(ghost("Show in library")).clicked() {
+                                    acts.push(Act::Select(m.id.clone()));
+                                    acts.push(Act::ShowLibrary);
                                 }
                             });
                         }
