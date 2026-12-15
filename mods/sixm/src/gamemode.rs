@@ -6,6 +6,10 @@
 //!
 //! Everything here acts on the local player only, as `teleport.to` does:
 //! what others see follows through SixM's own sync (a death is a death).
+//! The one exception is hiding: a resource can make the local player's ped,
+//! or this game's copy of another player, invisible here (`ped.visible`,
+//! `ped.player_visible`), so a gamemode can draw something else in its place.
+//! That is local to this game too: nothing about it is sent.
 //!
 //! Freezing and invincibility are holds, kept per resource: the player is
 //! frozen while any resource holds it, and a resource's holds end when it
@@ -57,7 +61,24 @@ struct Holds {
     fly: BTreeMap<String, Flight>,
     /// `ped.fly(...)`: the last steer a resource gave, and when.
     steer: Option<([f32; 3], f32, Instant)>,
+    /// `ped.visible` and `ped.player_visible`: who each resource hides.
+    hidden: BTreeMap<String, BTreeSet<Who>>,
+    /// The peds made invisible, to show again.
+    unseen: BTreeMap<Who, Guid>,
+    /// When the hidden peds were last made invisible again.
+    hidden_at: Option<Instant>,
 }
+
+/// Whose ped a resource hides: the local player's, or this game's copy of
+/// another player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Who {
+    Me,
+    Player(u32),
+}
+
+/// Most players a resource may hide at once.
+pub const MAX_HIDDEN: usize = 128;
 
 /// How a resource flies: by noclip's own keys, or steered (`ped.fly`), and
 /// how fast.
@@ -101,6 +122,9 @@ static HOLDS: Mutex<Holds> = Mutex::new(Holds {
     lights: BTreeMap::new(),
     fly: BTreeMap::new(),
     steer: None,
+    hidden: BTreeMap::new(),
+    unseen: BTreeMap::new(),
+    hidden_at: None,
 });
 
 fn holds() -> std::sync::MutexGuard<'static, Holds> {
@@ -320,10 +344,110 @@ fn fly(m: &Mod, ped: Guid, typing: bool) {
     world::set_coords_heading_no_offset(m, ped, to, rot.z.to_degrees());
 }
 
+/// `ped.visible(on)` and `ped.player_visible(id, on)`: hides or shows a ped in
+/// this game only. A hold, kept per resource: the ped shows again when no
+/// resource hides it, and a resource's hiding ends when it stops. The ped
+/// keeps its collision, so it is still hit, pushed and run over.
+pub fn set_hidden(owner: &str, who: Who, hidden: bool) -> Result<(), String> {
+    let mut h = holds();
+    if hidden {
+        let set = h.hidden.entry(owner.to_owned()).or_default();
+        if set.len() >= MAX_HIDDEN && !set.contains(&who) {
+            return Err(format!("at most {MAX_HIDDEN} hidden players a resource"));
+        }
+        set.insert(who);
+    } else if let Some(set) = h.hidden.get_mut(owner) {
+        set.remove(&who);
+        if set.is_empty() {
+            h.hidden.remove(owner);
+        }
+    }
+    h.hidden_at = None; // applied on the next tick, not the next quarter second
+    Ok(())
+}
+
+/// The other players some resource hides here: they get no name over their
+/// head and no marker on the map.
+pub fn hidden_players() -> BTreeSet<u32> {
+    holds()
+        .hidden
+        .values()
+        .flatten()
+        .filter_map(|w| match w {
+            Who::Player(id) => Some(*id),
+            Who::Me => None,
+        })
+        .collect()
+}
+
+/// What to do about hidden peds: `want` is everyone hidden and the ped each
+/// has now (None: none here), `unseen` the peds made invisible so far. Gives
+/// the peds to make invisible (a new ped at once, the rest when `again`) and
+/// the ones to show (no longer hidden). A ped that was replaced is left
+/// alone: it is going, or its owner (a skin) shows it itself.
+fn hide_plan(want: &BTreeMap<Who, Option<Guid>>, unseen: &BTreeMap<Who, Guid>, again: bool) -> (Vec<(Who, Guid)>, Vec<Guid>) {
+    let hide = want
+        .iter()
+        .filter_map(|(w, g)| g.map(|g| (*w, g)))
+        .filter(|(w, g)| again || unseen.get(w) != Some(g))
+        .collect();
+    let show = unseen.iter().filter(|(w, _)| !want.contains_key(w)).map(|(_, g)| *g).collect();
+    (hide, show)
+}
+
+fn show(m: &Mod, ped: Guid, on: bool) {
+    m.call(n::SET_ENTITY_VISIBLE, &Args::new().guid(ped).bool(on).bool(false));
+}
+
+/// Once a tick: a hidden player's new ped (a respawn, a skin, a copy that
+/// just came into view) is made invisible at once, and all of them again now
+/// and then, since the game or SixM may have shown one.
+fn hide_tick(m: &Mod) {
+    let (wanted, unseen, again) = {
+        let mut h = holds();
+        if h.hidden.is_empty() && h.unseen.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let again = h.hidden_at.is_none_or(|at| now.duration_since(at) >= REAPPLY);
+        if again {
+            h.hidden_at = Some(now);
+        }
+        let wanted: BTreeSet<Who> = h.hidden.values().flatten().copied().collect();
+        (wanted, h.unseen.clone(), again)
+    };
+    // The peds are looked up with HOLDS let go: puppets has its own lock.
+    let want: BTreeMap<Who, Option<Guid>> = wanted
+        .into_iter()
+        .map(|w| {
+            let ped = match w {
+                Who::Me => game::player_ped(m),
+                Who::Player(id) => crate::puppets::ped_of(id),
+            };
+            (w, ped)
+        })
+        .collect();
+    let (hide, back) = hide_plan(&want, &unseen, again);
+    for (_, ped) in &hide {
+        show(m, *ped, false);
+    }
+    for ped in back {
+        if world::exists(m, ped) {
+            show(m, ped, true);
+        }
+    }
+    let mut h = holds();
+    h.unseen = want.into_iter().filter_map(|(w, g)| g.map(|g| (w, g))).collect();
+}
+
 /// A stopped resource's holds end.
 pub fn release(m: &Mod, owner: &str) {
     let (unfreeze, vulnerable, landed) = {
         let mut h = holds();
+        // Its hidden peds are shown again by the next tick.
+        if h.hidden.remove(owner).is_some() {
+            h.hidden_at = None;
+        }
         let f = h.frozen.remove(owner) && h.frozen.is_empty();
         let i = h.invincible.remove(owner) && h.invincible.is_empty();
         let l = h.noclip.remove(owner) && h.noclip.is_empty();
@@ -344,6 +468,7 @@ pub fn release(m: &Mod, owner: &str) {
 /// again now and then (the game or SixM may have let go of them). `typing`:
 /// a text box has the keys, so noclip does not move.
 pub fn tick(m: &Mod, typing: bool) {
+    hide_tick(m);
     let (frozen, inv, noclip, glowing) = {
         let h = holds();
         (!h.frozen.is_empty(), !h.invincible.is_empty(), !h.noclip.is_empty(), !h.lights.is_empty())
@@ -700,12 +825,55 @@ mod tests {
             lights: BTreeMap::new(),
             fly: BTreeMap::new(),
             steer: None,
+            hidden: BTreeMap::new(),
+            unseen: BTreeMap::new(),
+            hidden_at: None,
         };
         h.frozen.insert("a".into());
         h.frozen.insert("b".into());
         assert!(h.frozen.remove("a") && !h.frozen.is_empty(), "b still holds");
         assert!(!h.frozen.remove("a"), "a has nothing left to release");
         assert!(h.frozen.remove("b") && h.frozen.is_empty());
+    }
+
+    #[test]
+    fn a_hidden_ped_is_hidden_at_once_and_shown_when_let_go() {
+        let (a, b, c) = (Guid { low: 1, high: 1 }, Guid { low: 2, high: 1 }, Guid { low: 3, high: 1 });
+        let want = |list: &[(Who, Option<Guid>)]| list.iter().copied().collect::<BTreeMap<_, _>>();
+        let seen = |list: &[(Who, Guid)]| list.iter().copied().collect::<BTreeMap<_, _>>();
+        // Newly hidden: at once, whether or not it is time to do them all again.
+        assert_eq!(hide_plan(&want(&[(Who::Me, Some(a))]), &seen(&[]), false), (vec![(Who::Me, a)], vec![]));
+        // Already invisible: only again now and then.
+        let done = seen(&[(Who::Me, a), (Who::Player(7), b)]);
+        let both = want(&[(Who::Me, Some(a)), (Who::Player(7), Some(b))]);
+        assert_eq!(hide_plan(&both, &done, false), (vec![], vec![]));
+        assert_eq!(hide_plan(&both, &done, true), (vec![(Who::Me, a), (Who::Player(7), b)], vec![]));
+        // A new ped for a hidden player (a respawn): at once; the old one is left alone.
+        assert_eq!(hide_plan(&want(&[(Who::Me, Some(a)), (Who::Player(7), Some(c))]), &done, false), (vec![(Who::Player(7), c)], vec![]));
+        // A hidden player with no ped here: nothing to do, and nothing shown.
+        assert_eq!(hide_plan(&want(&[(Who::Me, Some(a)), (Who::Player(7), None)]), &done, false), (vec![], vec![]));
+        // No longer hidden: shown again.
+        assert_eq!(hide_plan(&want(&[(Who::Me, Some(a))]), &done, false), (vec![], vec![b]));
+    }
+
+    #[test]
+    fn hiding_is_per_resource_and_bounded() {
+        set_hidden("hide-a", Who::Player(900_001), true).unwrap();
+        set_hidden("hide-b", Who::Player(900_001), true).unwrap();
+        set_hidden("hide-b", Who::Me, true).unwrap();
+        assert!(hidden_players().contains(&900_001));
+        set_hidden("hide-a", Who::Player(900_001), false).unwrap();
+        assert!(hidden_players().contains(&900_001), "b still hides them");
+        set_hidden("hide-b", Who::Player(900_001), false).unwrap();
+        assert!(!hidden_players().contains(&900_001));
+        set_hidden("hide-b", Who::Me, false).unwrap();
+        assert!(!holds().hidden.contains_key("hide-b"));
+        for id in 0..MAX_HIDDEN as u32 {
+            set_hidden("hide-c", Who::Player(910_000 + id), true).unwrap();
+        }
+        assert!(set_hidden("hide-c", Who::Player(999_999), true).is_err());
+        assert!(set_hidden("hide-c", Who::Player(910_000), true).is_ok(), "one already hidden is fine");
+        holds().hidden.remove("hide-c");
     }
 
     #[test]

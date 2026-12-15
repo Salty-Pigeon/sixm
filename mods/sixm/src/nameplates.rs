@@ -410,9 +410,12 @@ pub(crate) fn pick(view: &View) {
         return;
     }
     if view.id.is_some() {
+        // A player a resource hides here (`ped.player_visible`) has no name.
+        let hidden = crate::gamemode::hidden_players();
         list.extend(
             crate::puppets::plate_guids()
                 .into_iter()
+                .filter(|(id, _)| !hidden.contains(id))
                 .filter_map(|(id, guid)| {
                     let peer = view.players.get(&id)?;
                     if !remote(view.id, id, id == 99 && peer.key == "00000000") {

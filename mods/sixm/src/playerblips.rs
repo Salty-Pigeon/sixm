@@ -242,7 +242,10 @@ impl PlayerBlips {
             return;
         }
         self.last = Some(now);
-        let targets = map_targets(view, now);
+        let mut targets = map_targets(view, now);
+        // A player a resource hides here (`ped.player_visible`) has no marker.
+        let hidden = crate::gamemode::hidden_players();
+        targets.retain(|(id, _)| !hidden.contains(id));
         self.reconcile(&targets, crate::map_visibility::open(), &mut Native(m, Some(view)));
     }
 }

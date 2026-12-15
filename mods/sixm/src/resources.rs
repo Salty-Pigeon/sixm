@@ -2443,7 +2443,11 @@ impl Runtime {
                     Some(serde_json::json!({"id": id, "name": name, "pos": at, "heading": heading}))
                 }
                 _ => s.view.as_ref().and_then(|v| {
-                    v.players.get(&id).map(|p| serde_json::json!({"id": id, "name": p.name, "pos": v.states.get(&id).map(|(st, _)| pos(st.pos))}))
+                    // Another player's heading is the last their game sent.
+                    v.players.get(&id).map(|p| {
+                        let st = v.states.get(&id).map(|(st, _)| st);
+                        serde_json::json!({"id": id, "name": p.name, "pos": st.map(|st| pos(st.pos)), "heading": st.map(|st| st.heading).filter(|h| h.is_finite())})
+                    })
                 }),
             };
             match j {
@@ -2538,6 +2542,17 @@ impl Runtime {
                 Ok(())
             },
         )?;
+        // Hiding: the local ped, or this game's copy of another player.
+        let owner = name.clone();
+        vm.function("ped", "visible", move |_, on: bool| {
+            crate::gamemode::set_hidden(&owner, crate::gamemode::Who::Me, !on).map_err(mlua::Error::runtime)
+        })?;
+        let (shared, owner) = (self.shared.clone(), name.clone());
+        vm.function("ped", "player_visible", move |_, (id, on): (u32, bool)| {
+            let me = shared.borrow().me.as_ref().map(|(me, _)| *me);
+            let who = if me == Some(id) { crate::gamemode::Who::Me } else { crate::gamemode::Who::Player(id) };
+            crate::gamemode::set_hidden(&owner, who, !on).map_err(mlua::Error::runtime)
+        })?;
         let (mm, owner) = (m.clone(), name.clone());
         vm.function("ped", "invincible", move |_, on: bool| {
             crate::gamemode::set_invincible(&mm, &owner, on).map_err(mlua::Error::runtime)

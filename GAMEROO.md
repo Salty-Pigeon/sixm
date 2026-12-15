@@ -26,6 +26,13 @@ Client scripts: `ped.health()`, `ped.max_health()`, `ped.set_health(n)`,
 They act on the local player only; see `mods/sixm/src/gamemode.rs`. Freezing
 and invincibility are held per resource and end when it stops.
 
+`ped.visible(on)` and `ped.player_visible(id, on)` hide a ped in this game
+only: the local player's, or this game's copy of another player (who then has
+no name over their head and no map marker here either). The ped keeps its
+collision, so it is still hit. GameRoo's Prop Hunt hides the props' bodies
+with it and draws an object (`props.create`) in their place. Not yet checked
+in the game: see the mode's notes in `gta-gamemode-base`.
+
 Not yet: seating a player in a vehicle (needs `ride.rs`'s seat protection),
 removing weapons and ammunition, blips and markers, a server-side death event.
 
