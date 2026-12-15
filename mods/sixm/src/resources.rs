@@ -1721,6 +1721,22 @@ impl Runtime {
         vm.function("ped", "freeze", move |_, on: bool| {
             crate::gamemode::set_frozen(&mm, &owner, on).map_err(mlua::Error::runtime)
         })?;
+        let mm = m.clone();
+        vm.function("ped", "respawn_at", move |_, (x, y, z, heading): (Option<f32>, Option<f32>, Option<f32>, Option<f32>)| {
+            let place = match (x, y, z) {
+                (Some(x), Some(y), Some(z)) => {
+                    let h = heading.unwrap_or(0.0);
+                    if ![x, y, z, h].iter().all(|v| v.is_finite() && v.abs() < 100_000.0) {
+                        return Err(mlua::Error::runtime("not a place"));
+                    }
+                    Some((larp_mod_api::Vector3::new(x, y, z), h))
+                }
+                (None, None, None) => None,
+                _ => return Err(mlua::Error::runtime("x, y, z (and a heading), or nothing to clear")),
+            };
+            crate::combat::set_game_spawn(&mm, place);
+            Ok(())
+        })?;
         let (mm, owner) = (m.clone(), name.clone());
         vm.function("ped", "invincible", move |_, on: bool| {
             crate::gamemode::set_invincible(&mm, &owner, on).map_err(mlua::Error::runtime)

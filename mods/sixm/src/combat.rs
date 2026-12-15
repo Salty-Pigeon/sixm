@@ -32,6 +32,54 @@ use crate::{puppets, world};
 /// A hit this long before our death makes its player the killer.
 pub const KILL_WINDOW: Duration = Duration::from_secs(10);
 pub const RESPAWN_AFTER: Duration = Duration::from_secs(5);
+/// A gamemode's respawn place waits this much longer at most for its ground.
+const SPAWN_LOAD_WAIT: Duration = Duration::from_secs(4);
+/// A gamemode's respawn place not used by then is dropped.
+const SPAWN_KEEP: Duration = Duration::from_secs(60);
+/// How often its area is asked for again while we wait.
+const SPAWN_REQUEST_EVERY: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Copy, Debug)]
+struct GameSpawn {
+    at: Vector3,
+    heading: f32,
+    set: Instant,
+    asked: Option<Instant>,
+    focused: bool,
+}
+
+/// `ped.respawn_at(x, y, z, heading)`: the next revive (after a death) is at
+/// this place, on the ground at `z` (a spawn marker's height), facing
+/// `heading` degrees; its area streams in while we're dead. `None` clears it.
+pub fn set_game_spawn(m: &Mod, place: Option<(Vector3, f32)>) {
+    let mut c = combat();
+    if let Some(old) = c.game_spawn.take()
+        && old.focused
+    {
+        m.call(n::CLEAR_FOCUS, &Args::new());
+    }
+    c.game_spawn = place.map(|(at, heading)| GameSpawn { at, heading, set: Instant::now(), asked: None, focused: false });
+}
+
+/// While dead with a gamemode's respawn place: keep its area streaming in.
+fn preload(m: &Mod, s: &mut GameSpawn) {
+    let now = Instant::now();
+    if s.asked.is_some_and(|t| now.duration_since(t) < SPAWN_REQUEST_EVERY) {
+        return;
+    }
+    s.asked = Some(now);
+    m.call(n::REQUEST_COLLISION_AT_COORD, &Args::new().vector(s.at));
+    if !s.focused {
+        // The streaming follows the focus: there, not at our body.
+        s.focused = m.call(n::SET_FOCUS_POS_AND_VEL, &Args::new().vector(s.at).vector(Vector3::new(0.0, 0.0, 0.0))).is_some();
+    }
+}
+
+/// The ground under a gamemode's respawn place once it has loaded (near the
+/// marker's height), else None.
+fn loaded_ground(m: &Mod, at: Vector3) -> Option<f32> {
+    crate::props::ground(m, Vector3::new(at.x, at.y, at.z + 2.0)).filter(|gz| (gz - at.z).abs() <= 3.0)
+}
 const CLOCK_SET_EVERY: Duration = Duration::from_secs(1);
 
 struct Combat {
@@ -42,6 +90,10 @@ struct Combat {
     /// Where we died, to come back there.
     died_at: Option<(Vector3, f32)>,
     spawn_point: Option<(Vector3, f32)>,
+    /// Where a gamemode wants the next revive (`ped.respawn_at`): one revive
+    /// only, and its area streamed in while we're dead. When it was set,
+    /// and whether the game's focus is on it.
+    game_spawn: Option<GameSpawn>,
     /// The world as last applied here.
     applied: Option<World>,
     weather: LocalWeather,
@@ -72,6 +124,7 @@ static COMBAT: Mutex<Combat> = Mutex::new(Combat {
     dead: None,
     died_at: None,
     spawn_point: None,
+    game_spawn: None,
     applied: None,
     weather: LocalWeather::EMPTY,
     clock_checked: None,
@@ -277,6 +330,12 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     let impacts = c.hits_taken;
     let health_loss = c.health_trace.sample(Instant::now(), player, hp, impacts);
     let dead_now = life.unwrap_or(c.dead.is_some());
+    if c.dead.is_some()
+        && let Some(mut s) = c.game_spawn.filter(|s| s.set.elapsed() < SPAWN_KEEP)
+    {
+        preload(m, &mut s);
+        c.game_spawn = Some(s);
+    }
     match (c.dead, dead_now) {
         (None, true) => {
             let killer = c.last_hit.filter(|(_, _, at)| at.elapsed() <= KILL_WINDOW).map(|(k, w, _)| (k, w));
@@ -290,27 +349,61 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         (Some(_), false) => {
             // The game brought us back itself.
             c.dead = None;
+            if c.game_spawn.take().is_some_and(|s| s.focused) {
+                m.call(n::CLEAR_FOCUS, &Args::new());
+            }
             client.respawned();
             m.log("combat: back (the game's own respawn)");
         }
         // In story mode the game handles our death.
         (Some(since), true) if life == Some(true) && since.elapsed() >= RESPAWN_AFTER && !crate::story::active(m) => {
-            let (at, heading) = c.spawn_point.or(c.died_at).unwrap_or((Vector3::new(0.0, 0.0, 0.0), 0.0));
-            drop(c);
-            let ok = world::resurrect(m, at, heading);
-            if let Some(max) = world::max_health(m, player).filter(|h| *h > 0) {
-                world::set_health(m, player, max);
-            }
-            let back = life_sample(m, player, game::health(m, player)) == Some(false);
-            m.log(&format!("combat: resurrect at {at}: called {ok}, alive {back}"));
-            c = combat();
-            if back {
-                c.dead = None;
-                client.respawned();
-                crate::ui::notify(&m, "sixm: respawned", 2000);
-            } else {
-                // Try again in a while.
-                c.dead = Some(Instant::now());
+            // A gamemode's place: once its ground is loaded (or we've waited
+            // long enough), standing on it.
+            let mut wanted = c.game_spawn.filter(|s| s.set.elapsed() < SPAWN_KEEP);
+            let place = match wanted.as_mut() {
+                Some(s) => {
+                    preload(m, s);
+                    c.game_spawn = Some(*s);
+                    match loaded_ground(m, s.at) {
+                        Some(gz) => Some((Vector3::new(s.at.x, s.at.y, gz + 1.0), s.heading, true)),
+                        None if since.elapsed() >= RESPAWN_AFTER + SPAWN_LOAD_WAIT => Some((Vector3::new(s.at.x, s.at.y, s.at.z + 1.0), s.heading, false)),
+                        None => None,
+                    }
+                }
+                None => {
+                    let (at, heading) = c.spawn_point.or(c.died_at).unwrap_or((Vector3::new(0.0, 0.0, 0.0), 0.0));
+                    Some((at, heading, true))
+                }
+            };
+            if let Some((at, heading, loaded)) = place {
+                let focused = c.game_spawn.take().is_some_and(|s| s.focused);
+                drop(c);
+                if wanted.is_some() {
+                    m.log(&format!("combat: respawning at the gamemode's place {at} (ground loaded: {loaded})"));
+                }
+                let ok = world::resurrect(m, at, heading);
+                if focused {
+                    m.call(n::CLEAR_FOCUS, &Args::new());
+                }
+                if let Some(max) = world::max_health(m, player).filter(|h| *h > 0) {
+                    world::set_health(m, player, max);
+                }
+                let back = life_sample(m, player, game::health(m, player)) == Some(false);
+                m.log(&format!("combat: resurrect at {at}: called {ok}, alive {back}"));
+                c = combat();
+                if back {
+                    c.dead = None;
+                    client.respawned();
+                    crate::ui::notify(&m, "sixm: respawned", 2000);
+                } else {
+                    // Try again in a while (at the gamemode's place again, if it gave one).
+                    c.dead = Some(Instant::now());
+                    if let Some(mut g) = wanted {
+                        g.focused = false;
+                        g.asked = None;
+                        c.game_spawn = Some(g);
+                    }
+                }
             }
         }
         _ => {}
