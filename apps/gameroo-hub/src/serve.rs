@@ -370,6 +370,8 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/admin.js", get(admin::script))
         .route("/v1/staff/users", get(admin::users))
         .route("/v1/staff/users/{id}/disabled", post(admin::set_disabled).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
+        .route("/v1/staff/users/{id}/role", post(admin::set_role).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
+        .route("/v1/staff/users/{id}/credits", post(admin::add_credits).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
         .route("/v1/game/lookup", post(game::lookup).layer(DefaultBodyLimit::max(game::MAX_BODY)))
         .route("/v1/game/profile/{account}", get(game::get_profile).put(game::put_profile).layer(DefaultBodyLimit::max(game::MAX_BODY)))
         .with_state(hub)

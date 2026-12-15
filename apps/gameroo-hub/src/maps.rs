@@ -211,12 +211,12 @@ pub async fn get(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<Soc
     }
 }
 
-/// The signed-in super admin's display name; 401 or 403 otherwise.
+/// The signed-in map maker's (or above's) display name; 401 or 403 otherwise.
 async fn publisher(hub: &Arc<Hub>, peer: SocketAddr, headers: &HeaderMap) -> Result<String, Response> {
     hub.admit(peer, headers, Class::Auth)?;
     let (u, _) = signed_in(hub, headers).await?;
-    if !u.super_admin {
-        return Err(error(StatusCode::FORBIDDEN, "Only a super admin can publish maps."));
+    if !u.publishes_maps() {
+        return Err(error(StatusCode::FORBIDDEN, "Only a map maker or an admin can publish maps."));
     }
     Ok(u.display_name)
 }

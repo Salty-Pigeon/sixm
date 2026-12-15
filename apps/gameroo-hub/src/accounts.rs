@@ -69,7 +69,58 @@ const MIGRATIONS: &[&str] = &[
     );",
     // 3: super admins: admins on every official server, and of the hub's admin page.
     "ALTER TABLE users ADD COLUMN super_admin INTEGER NOT NULL DEFAULT 0;",
+    // 4: roles below super admin: '' (a player), 'mapper' (publishes maps),
+    // 'admin' (also an admin on every official server). A super admin is
+    // still `super_admin` (so `user promote` and older hubs agree).
+    "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT '';",
 ];
+
+/// What an account may do, least to most. Each role can do what the ones
+/// before it can.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Player,
+    /// Publishes maps from Forge into the official servers' pools.
+    Mapper,
+    /// Also an admin on every official server.
+    Admin,
+    /// Also the hub's admin page: accounts, roles and credits.
+    SuperAdmin,
+}
+
+impl Role {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "player" => Some(Self::Player),
+            "mapper" => Some(Self::Mapper),
+            "admin" => Some(Self::Admin),
+            "super_admin" => Some(Self::SuperAdmin),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Player => "player",
+            Self::Mapper => "mapper",
+            Self::Admin => "admin",
+            Self::SuperAdmin => "super_admin",
+        }
+    }
+
+    fn of(super_admin: bool, role: &str) -> Self {
+        if super_admin {
+            Self::SuperAdmin
+        } else {
+            match role {
+                "admin" => Self::Admin,
+                "mapper" => Self::Mapper,
+                _ => Self::Player,
+            }
+        }
+    }
+}
 
 /// The most a profile's JSON may take.
 pub const MAX_PROFILE: usize = 64 * 1024;
@@ -122,6 +173,19 @@ pub struct User {
     pub disabled: bool,
     /// An admin on every official server, and of the hub's admin page.
     pub super_admin: bool,
+    pub role: Role,
+}
+
+impl User {
+    /// May publish maps into the official servers' pools.
+    pub fn publishes_maps(&self) -> bool {
+        self.role >= Role::Mapper
+    }
+
+    /// An admin on every official server.
+    pub fn server_admin(&self) -> bool {
+        self.role >= Role::Admin
+    }
 }
 
 /// A SixM key linked to an account.
@@ -155,7 +219,7 @@ pub enum Written {
 pub struct Linked {
     pub account: String,
     pub display_name: String,
-    /// A super admin: an admin on the server asking.
+    /// An admin or super admin: an admin on the server asking.
     pub admin: bool,
 }
 
@@ -168,7 +232,7 @@ pub struct Session {
     pub label: String,
 }
 
-const USER_COLUMNS: &str = "id, display_name, email, created, updated, disabled, super_admin";
+const USER_COLUMNS: &str = "id, display_name, email, created, updated, disabled, super_admin, role";
 
 fn user_row(r: &rusqlite::Row) -> rusqlite::Result<User> {
     Ok(User {
@@ -179,6 +243,7 @@ fn user_row(r: &rusqlite::Row) -> rusqlite::Result<User> {
         updated: r.get::<_, i64>(4)?.max(0) as u64,
         disabled: r.get::<_, i64>(5)? != 0,
         super_admin: r.get::<_, i64>(6)? != 0,
+        role: Role::of(r.get::<_, i64>(6)? != 0, &r.get::<_, String>(7)?),
     })
 }
 
@@ -267,7 +332,7 @@ impl Db {
         let login = login.trim();
         let (column, value) = if login.contains('@') { ("email", login.to_lowercase()) } else { ("display_key", display_key(login)) };
         self.conn
-            .query_row(&format!("SELECT {USER_COLUMNS}, password_hash FROM users WHERE {column} = ?1"), [value], |r| Ok((user_row(r)?, r.get(7)?)))
+            .query_row(&format!("SELECT {USER_COLUMNS}, password_hash FROM users WHERE {column} = ?1"), [value], |r| Ok((user_row(r)?, r.get(8)?)))
             .optional()
             .map_err(Fail::db)
     }
@@ -309,6 +374,48 @@ impl Db {
     pub fn set_super_admin(&self, id: i64, on: bool, at: u64) -> Result<(), Fail> {
         self.conn.execute("UPDATE users SET super_admin = ?2, updated = ?3 WHERE id = ?1", params![id, on as i64, at as i64]).map_err(Fail::db)?;
         Ok(())
+    }
+
+    /// Gives an account a role (a super admin's too: that flag follows it).
+    pub fn set_role(&self, id: i64, role: Role, at: u64) -> Result<(), Fail> {
+        let below = if role == Role::SuperAdmin { "" } else { role.name() };
+        let below = if below == "player" { "" } else { below };
+        self.conn
+            .execute(
+                "UPDATE users SET super_admin = ?2, role = ?3, updated = ?4 WHERE id = ?1",
+                params![id, (role == Role::SuperAdmin) as i64, below, at as i64],
+            )
+            .map_err(Fail::db)?;
+        Ok(())
+    }
+
+    /// Adds `delta` credits (negative takes them, never below 0) to `user`'s
+    /// game progress. Its version goes up, so a game server holding the old
+    /// one gets this one back (409) rather than writing over it. The new
+    /// balance.
+    pub fn add_credits(&self, user: i64, delta: i64, at: u64) -> Result<i64, Fail> {
+        let tx = self.conn.unchecked_transaction().map_err(Fail::db)?;
+        let kept = self.profile(user)?;
+        let mut data: serde_json::Value = kept.as_ref().and_then(|p| serde_json::from_str(&p.data).ok()).unwrap_or_else(|| serde_json::json!({}));
+        let Some(obj) = data.as_object_mut() else {
+            return Err(Fail::new(409, None, "this account's progress isn't readable"));
+        };
+        let have = obj.get("credits").and_then(serde_json::Value::as_i64).unwrap_or(0);
+        let next = have.saturating_add(delta).clamp(0, 1_000_000_000);
+        obj.insert("credits".into(), next.into());
+        let text = data.to_string();
+        if text.len() > MAX_PROFILE {
+            return Err(Fail::new(413, None, "this account's progress is too big to write"));
+        }
+        let version = kept.as_ref().map_or(0, |p| p.version) + 1;
+        tx.execute(
+            "INSERT INTO profiles (user_id, data, version, updated, updated_by) VALUES (?1, ?2, ?3, ?4, 'admin')
+             ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, version = excluded.version, updated = excluded.updated, updated_by = excluded.updated_by",
+            params![user, text, version as i64, at as i64],
+        )
+        .map_err(Fail::db)?;
+        tx.commit().map_err(Fail::db)?;
+        Ok(next)
     }
 
     /// When any of `user`'s sessions was last used (0: none).
@@ -426,9 +533,12 @@ impl Db {
     pub fn linked(&self, key: &str) -> Result<Option<Linked>, Fail> {
         self.conn
             .query_row(
-                "SELECT u.id, u.display_name, u.super_admin FROM player_keys k JOIN users u ON u.id = k.user_id WHERE k.key = ?1 AND u.disabled = 0",
+                "SELECT u.id, u.display_name, u.super_admin, u.role FROM player_keys k JOIN users u ON u.id = k.user_id WHERE k.key = ?1 AND u.disabled = 0",
                 [key],
-                |r| Ok(Linked { account: r.get::<_, i64>(0)?.to_string(), display_name: r.get(1)?, admin: r.get::<_, i64>(2)? != 0 }),
+                |r| {
+                    let role = Role::of(r.get::<_, i64>(2)? != 0, &r.get::<_, String>(3)?);
+                    Ok(Linked { account: r.get::<_, i64>(0)?.to_string(), display_name: r.get(1)?, admin: role >= Role::Admin })
+                },
             )
             .optional()
             .map_err(Fail::db)
@@ -662,6 +772,28 @@ mod tests {
         assert!(d.linked(&key).unwrap().unwrap().admin);
         assert!(d.user(b.id).unwrap().unwrap().super_admin);
         assert!(d.find("bravo").unwrap().unwrap().0.super_admin, "find reads the hash after the flag");
+
+        // Roles: an admin is an admin on the servers, a mapper isn't.
+        d.set_role(b.id, Role::Mapper, 3).unwrap();
+        let u = d.user(b.id).unwrap().unwrap();
+        assert_eq!((u.role, u.super_admin, u.publishes_maps(), u.server_admin()), (Role::Mapper, false, true, false));
+        assert!(!d.linked(&key).unwrap().unwrap().admin);
+        d.set_role(b.id, Role::Admin, 4).unwrap();
+        assert!(d.linked(&key).unwrap().unwrap().admin);
+        d.set_role(b.id, Role::SuperAdmin, 5).unwrap();
+        assert!(d.user(b.id).unwrap().unwrap().super_admin);
+        d.set_role(b.id, Role::Player, 6).unwrap();
+        let u = d.user(b.id).unwrap().unwrap();
+        assert_eq!((u.role, u.super_admin), (Role::Player, false));
+        assert!(d.find("bravo").unwrap().is_some(), "the hash is still read after the role");
+
+        // Credits: added to the progress, never below 0, the version up.
+        assert_eq!(d.add_credits(b.id, 250, 7).unwrap(), 250);
+        let before = d.profile(b.id).unwrap().unwrap().version;
+        assert_eq!(d.add_credits(b.id, -1000, 8).unwrap(), 0);
+        let p = d.profile(b.id).unwrap().unwrap();
+        assert_eq!((p.version, p.updated_by.as_str()), (before + 1, "admin"));
+        assert!(matches!(d.write_profile(b.id, "{}", before, "server", 9).unwrap(), Written::Stale(_)), "a server holding the old version can't write over it");
         assert!(!d.unlink_key(b.id + 100, &key).unwrap(), "not another account's");
         assert!(d.unlink_key(b.id, &key).unwrap());
         assert_eq!(d.linked(&key).unwrap(), None);

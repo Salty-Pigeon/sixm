@@ -1,5 +1,5 @@
-//! The super admins' page (`/admin`): every account, its game progress, and
-//! disabling or enabling one. The page signs in with the account routes
+//! The super admins' page (`/admin`): every account, its game progress,
+//! disabling or enabling one, its role, and giving or taking credits. The page signs in with the account routes
 //! (`/v1/auth/login`) and asks `/v1/staff/...` with that session; only an
 //! account made a super admin (`gameroo-hub user promote <who>`) is answered.
 //!
@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::accounts::{Fail, User, now};
+use crate::accounts::{Fail, Role, User, now};
 use crate::auth::{accounts, blocking, signed_in};
 use crate::serve::{Class, Hub, error, reply};
 
@@ -67,6 +67,7 @@ pub async fn users(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<S
                     "last_seen": db.last_seen(u.id)?,
                     "disabled": u.disabled,
                     "super_admin": u.super_admin,
+                    "role": u.role,
                     "keys": keys.len(),
                     "progress": progress,
                 }));
@@ -115,6 +116,77 @@ pub async fn set_disabled(State(hub): State<Arc<Hub>>, ConnectInfo(peer): Connec
     .await;
     match done {
         Ok(()) => reply(StatusCode::OK, json!({ "ok": true })),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+struct SetRole {
+    role: String,
+}
+
+/// `POST /v1/staff/users/<id>/role {role}`: player, mapper, admin or
+/// super_admin. Not one's own (so the last super admin can't lock everyone out).
+pub async fn set_role(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, UrlPath(id): UrlPath<i64>, body: Bytes) -> Response {
+    if let Err(r) = accounts(&hub).and_then(|_| hub.admit(peer, &headers, Class::Auth)) {
+        return r;
+    }
+    let me = match super_admin(&hub, &headers).await {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let Some(role) = serde_json::from_slice::<SetRole>(&body).ok().and_then(|b| Role::parse(&b.role)) else {
+        return error(StatusCode::BAD_REQUEST, "the body is {\"role\": \"player\"|\"mapper\"|\"admin\"|\"super_admin\"}");
+    };
+    let done = blocking(&hub, move |a| {
+        a.db(|db| {
+            let u = db.user(id)?.ok_or_else(|| Fail::new(404, None, "no such account"))?;
+            if u.id == me.id {
+                return Err(Fail::new(403, None, "You can't change your own role here."));
+            }
+            db.set_role(u.id, role, now())?;
+            println!("account {}: role {} (was {}) by super admin {}", u.id, role.name(), u.role.name(), me.id);
+            Ok(())
+        })
+    })
+    .await;
+    match done {
+        Ok(()) => reply(StatusCode::OK, json!({ "ok": true })),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+struct AddCredits {
+    add: i64,
+}
+
+/// `POST /v1/staff/users/<id>/credits {add}`: gives (or, negative, takes)
+/// credits. The account's progress gets a new version, so a game server
+/// with the player online loads it again instead of writing over it.
+pub async fn add_credits(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, UrlPath(id): UrlPath<i64>, body: Bytes) -> Response {
+    if let Err(r) = accounts(&hub).and_then(|_| hub.admit(peer, &headers, Class::Auth)) {
+        return r;
+    }
+    let me = match super_admin(&hub, &headers).await {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let Ok(want) = serde_json::from_slice::<AddCredits>(&body) else { return error(StatusCode::BAD_REQUEST, "the body is {\"add\": n}") };
+    if want.add == 0 || want.add.abs() > 10_000_000 {
+        return error(StatusCode::BAD_REQUEST, "give or take between 1 and 10,000,000 credits");
+    }
+    let done = blocking(&hub, move |a| {
+        a.db(|db| {
+            let u = db.user(id)?.ok_or_else(|| Fail::new(404, None, "no such account"))?;
+            let credits = db.add_credits(u.id, want.add, now())?;
+            println!("account {}: {:+} credits (now {credits}) by super admin {}", u.id, want.add, me.id);
+            Ok(credits)
+        })
+    })
+    .await;
+    match done {
+        Ok(credits) => reply(StatusCode::OK, json!({ "ok": true, "credits": credits })),
         Err(r) => r,
     }
 }
@@ -174,6 +246,10 @@ tr.off td{color:#6c6c6c}
 .tag{display:inline-block;font-size:11px;padding:1px 6px;margin-left:6px;background:#f5c518;color:#0b0b0c;text-transform:uppercase;letter-spacing:1px}
 .tag.off{background:#444;color:#ccc}
 .num{text-align:right;font-variant-numeric:tabular-nums}
+select{padding:5px 8px;background:#151517;border:1px solid #333;color:#e8e8e8;font:inherit;font-size:14px}
+select:focus{outline:none;border-color:#f5c518}
+button.small{padding:3px 8px;font-size:12px;margin-left:6px}
+.legend{font-size:13px;margin:0 0 14px}
 </style></head><body><main>
 <header><h1>GameRoo admin</h1><div id="who" class="muted"></div></header>
 <section id="signin" hidden>
@@ -185,7 +261,8 @@ tr.off td{color:#6c6c6c}
 <section id="list" hidden>
 <div class="bar"><input id="filter" placeholder="Filter by name or email"><span id="count" class="muted"></span><button id="refresh" class="ghost" type="button">Refresh</button><button id="out" class="ghost" type="button">Sign out</button></div>
 <div id="lerr" class="bad"></div>
-<table><thead><tr><th>#</th><th>Name</th><th>Email</th><th class="num">Level</th><th class="num">Credits</th><th class="num">Games</th><th class="num">Wins</th><th class="num">PCs</th><th>Joined</th><th>Last seen</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+<p class="legend muted">Roles: <b>Player</b>. <b>Map maker</b> publishes maps from Forge. <b>Admin</b> also an admin on every official server. <b>Super admin</b> also this page. Credits given here reach a player in a game when their server next saves.</p>
+<table><thead><tr><th>#</th><th>Name</th><th>Email</th><th>Role</th><th class="num">Level</th><th class="num">Credits</th><th class="num">Games</th><th class="num">Wins</th><th class="num">PCs</th><th>Joined</th><th>Last seen</th><th></th></tr></thead><tbody id="rows"></tbody></table>
 </section>
 <script src="/admin.js"></script>
 </main></body></html>
@@ -195,6 +272,8 @@ const SCRIPT: &str = r#""use strict";
 const $ = (id) => document.getElementById(id);
 const KEY = "gameroo-admin-token";
 let users = [];
+let myId = null;
+const ROLES = [["player", "Player"], ["mapper", "Map maker"], ["admin", "Admin"], ["super_admin", "Super admin"]];
 
 function token() { return sessionStorage.getItem(KEY) || ""; }
 
@@ -239,18 +318,51 @@ function draw() {
   const f = $("filter").value.trim().toLowerCase();
   const rows = $("rows");
   rows.replaceChildren();
-  const shown = users.filter((u) => !f || u.display_name.toLowerCase().includes(f) || u.email.toLowerCase().includes(f));
+  const shown = users.filter((u) => !f || u.display_name.toLowerCase().includes(f) || u.email.toLowerCase().includes(f) || (u.role || "").includes(f));
   for (const u of shown) {
     const tr = document.createElement("tr");
     if (u.disabled) tr.className = "off";
     const p = u.progress || {};
     cell(tr, u.id);
     const name = cell(tr, u.display_name);
-    if (u.super_admin) tag(name, "super admin");
     if (u.disabled) tag(name, "disabled", true);
     cell(tr, u.email);
+    const roleTd = cell(tr, "");
+    if (u.id === myId) {
+      roleTd.textContent = (ROLES.find((r) => r[0] === u.role) || ROLES[0])[1] + " (you)";
+    } else {
+      const sel = document.createElement("select");
+      for (const [v, label] of ROLES) {
+        const o = document.createElement("option");
+        o.value = v; o.textContent = label;
+        if (v === (u.role || "player")) o.selected = true;
+        sel.appendChild(o);
+      }
+      sel.addEventListener("change", async () => {
+        if (sel.value === "super_admin" && !confirm("Make " + u.display_name + " a super admin? They can change roles and credits here.")) { sel.value = u.role || "player"; return; }
+        sel.disabled = true;
+        try { await api("POST", "/v1/staff/users/" + u.id + "/role", { role: sel.value }); await load(); }
+        catch (e) { $("lerr").textContent = e.message; sel.value = u.role || "player"; sel.disabled = false; }
+      });
+      roleTd.appendChild(sel);
+    }
     cell(tr, p.level, "num");
-    cell(tr, p.credits, "num");
+    const credTd = cell(tr, p.credits, "num");
+    const give = document.createElement("button");
+    give.type = "button";
+    give.className = "ghost small";
+    give.textContent = "±";
+    give.title = "Give or take credits";
+    give.addEventListener("click", async () => {
+      const text = prompt("Credits to give " + u.display_name + " (a minus takes them away):", "100");
+      if (text === null) return;
+      const n = Number(text.trim().replace(/,/g, ""));
+      if (!Number.isInteger(n) || n === 0) { $("lerr").textContent = "Give a whole number of credits, like 500 or -200."; return; }
+      give.disabled = true;
+      try { await api("POST", "/v1/staff/users/" + u.id + "/credits", { add: n }); await load(); }
+      catch (e) { $("lerr").textContent = e.message; give.disabled = false; }
+    });
+    credTd.appendChild(give);
     cell(tr, p.games, "num");
     cell(tr, p.wins, "num");
     cell(tr, u.keys, "num");
@@ -280,6 +392,7 @@ async function load() {
   try {
     const me = await api("GET", "/v1/me");
     if (!me.super_admin) { await signOut(); $("err").textContent = "This account isn't a super admin."; return; }
+    myId = me.id;
     $("who").textContent = "Signed in as " + me.display_name;
     const data = await api("GET", "/v1/staff/users");
     users = data.users || [];

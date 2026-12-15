@@ -171,6 +171,8 @@ fn me(a: &Accounts, u: &User) -> Result<Value, Fail> {
         "email": u.email,
         "created": u.created,
         "super_admin": u.super_admin,
+        "role": u.role,
+        "publishes_maps": u.publishes_maps(),
         "linked_keys": keys,
     }))
 }

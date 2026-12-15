@@ -849,9 +849,9 @@ impl App {
         self.pools = self.hub.as_ref().map(|h| Pools::new(h.url.clone()));
     }
 
-    /// Signed in as a super admin: may publish maps.
+    /// Signed in as a map maker or above: may publish maps.
     fn publisher(&self) -> bool {
-        self.account.as_ref().is_some_and(Account::super_admin) && self.pools.is_some()
+        self.account.as_ref().is_some_and(Account::publishes_maps) && self.pools.is_some()
     }
 
     /// What publishing said.

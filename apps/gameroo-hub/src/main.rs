@@ -208,7 +208,7 @@ fn user(config: &std::path::Path, action: UserAction) -> Result<(), String> {
                     u.id,
                     u.display_name,
                     u.email,
-                    if u.super_admin { "  (super admin)" } else { "" },
+                    if u.role == accounts::Role::Player { String::new() } else { format!("  ({})", u.role.name().replace('_', " ")) },
                     if u.disabled { "  (disabled)" } else { "" }
                 );
             }
@@ -222,7 +222,7 @@ fn user(config: &std::path::Path, action: UserAction) -> Result<(), String> {
             println!("created   {}", u.created);
             println!("updated   {}", u.updated);
             println!("disabled  {}", u.disabled);
-            println!("super     {}", u.super_admin);
+            println!("role      {}", u.role.name());
             for s in db.sessions(u.id).map_err(|e| e.to_string())? {
                 println!("session   made {}, last used {}, ends {}  {}", s.created, s.last_used, s.expires, s.label);
             }

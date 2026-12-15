@@ -41,9 +41,12 @@ pub(crate) struct Me {
     pub created: u64,
     #[serde(default)]
     pub linked_keys: Vec<LinkedKey>,
-    /// May publish maps into the official servers' pools.
     #[serde(default)]
     pub super_admin: bool,
+    /// May publish maps into the official servers' pools: a map maker, an
+    /// admin or a super admin (an older hub says only `super_admin`).
+    #[serde(default)]
+    pub publishes_maps: bool,
 }
 
 /// What went wrong: the hub's status (0: no answer), the field it was
@@ -384,6 +387,11 @@ impl Account {
     /// Signed in as a super admin (confirmed by the hub).
     pub fn super_admin(&self) -> bool {
         matches!(&self.who, Who::SignedIn(me) if me.super_admin)
+    }
+
+    /// May publish maps (a map maker or above).
+    pub fn publishes_maps(&self) -> bool {
+        matches!(&self.who, Who::SignedIn(me) if me.publishes_maps || me.super_admin)
     }
 
     pub fn name(&self) -> Option<&str> {
