@@ -1776,8 +1776,10 @@ impl Runtime {
         let mm = m.clone();
         vm.function("ped", "weapon_model", move |_, ()| Ok(crate::gamemode::weapon_model(&mm)))?;
         let mm = m.clone();
-        vm.function("ped", "equip", move |_, key: String| {
-            crate::gamemode::equip(&mm, &key).map_err(mlua::Error::runtime)
+        vm.function("ped", "equip", move |_, (key, ammo): (String, Option<f64>)| {
+            // Rounds a weapon given comes with: 1 to 9999.
+            let ammo = ammo.filter(|a| a.is_finite() && *a >= 1.0).map(|a| a.min(9999.0) as u32);
+            crate::gamemode::equip(&mm, &key, ammo).map_err(mlua::Error::runtime)
         })?;
         let mm = m.clone();
         vm.function("ped", "unequip", move |_, key: String| {

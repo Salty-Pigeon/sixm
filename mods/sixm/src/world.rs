@@ -934,11 +934,16 @@ pub fn remove_weapon(m: &Mod, ped: Guid, weapon: u64) -> (bool, String) {
 
 /// When polling the same request, never give it a second time.
 pub(crate) fn equip(m: &Mod, ped: Guid, weapon: u64, request: bool) -> bool {
-    let has = m.call(n::HAS_PED_GOT_WEAPON, &Args::new().guid(ped).int(weapon as i32).int(0).bool(false)).is_some_and(|r| r.bool());
+    equip_with(m, ped, weapon, request, None)
+}
+
+/// [`equip`], a weapon given (not one already had) coming with `ammo` rounds.
+pub(crate) fn equip_with(m: &Mod, ped: Guid, weapon: u64, request: bool, ammo: Option<u32>) -> bool {
+    let has = has_weapon(m, ped, weapon);
     if has {
         m.call(n::SET_CURRENT_PED_WEAPON, &Args::new().guid(ped).int(weapon as i32).int(1).int(0).int(0).int(0).int(0));
     } else if request && weapon != 0 && weapon != UNARMED {
-        give_weapon(m, ped, weapon as u32);
+        give_weapon_with(m, ped, weapon as u32, ammo);
     }
     has
 }
@@ -949,8 +954,29 @@ pub(crate) fn equip(m: &Mod, ped: Guid, weapon: u64, request: bool) -> bool {
 /// Checked live: 119 of the 168 weapons arrive this way; asking for ammo
 /// refuses those that take none.
 pub fn give_weapon(m: &Mod, ped: Guid, weapon: u32) {
-    let args = Args::new().guid(ped).u64(0).u64(0).u64(weapon.into()).u64(0).u64(0).u64(0).u64(0).int(0);
+    give_weapon_with(m, ped, weapon, None);
+}
+
+/// [`give_weapon`] with `ammo` rounds: the descriptor's ammo mode 1 (its
+/// field 6) with the count in field 7. A weapon that takes no ammo isn't
+/// given this way: give it again without.
+pub fn give_weapon_with(m: &Mod, ped: Guid, weapon: u32, ammo: Option<u32>) {
+    let args = Args::new().guid(ped).u64(0).u64(0).u64(weapon.into()).u64(ammo_field(ammo)).u64(0).u64(0).u64(0).int(0);
     m.call(n::_GIVE_WEAPON_TO_PED_BY_DESCRIPTOR, &args);
+}
+
+/// The descriptor's ammo slot (fields 6 and 7): mode 1 and the count, or
+/// zero (no ammo asked for).
+fn ammo_field(ammo: Option<u32>) -> u64 {
+    ammo.filter(|a| *a > 0).map_or(0, |a| 1 | (u64::from(a) << 32))
+}
+
+#[cfg(test)]
+#[test]
+fn the_ammo_slot_is_mode_one_and_the_count() {
+    assert_eq!(ammo_field(None), 0);
+    assert_eq!(ammo_field(Some(0)), 0);
+    assert_eq!(ammo_field(Some(250)), 0x0000_00fa_0000_0001);
 }
 
 /// How far along the camera's view the aim point is taken to be (m).

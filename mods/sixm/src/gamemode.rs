@@ -493,9 +493,33 @@ pub const WEAPONS: &[&str] = &[
 /// A weapon asked for and not yet in hand is asked for again only after this.
 const REGIVE: Duration = Duration::from_secs(3);
 
-/// The last weapon asked for, and when: a give arrives some frames later, so
-/// polling `ped.equip` must not stack copies.
-static GIVEN: Mutex<Option<(Guid, u64, Instant)>> = Mutex::new(None);
+/// The last weapon asked for: a give arrives some frames later, so polling
+/// `ped.equip` must not stack copies.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Given {
+    ped: Guid,
+    item: u64,
+    at: Instant,
+    /// Asked for with ammo.
+    ammo: bool,
+    /// It came: in hand since.
+    arrived: bool,
+}
+static GIVEN: Mutex<Option<Given>> = Mutex::new(None);
+
+/// Whether to give `item` now, and with ammo (when `ammo` is wanted), after
+/// `last`. Not while a give is on its way (for [`REGIVE`]). A give with ammo
+/// that never came (a weapon that takes none) is tried again without, and
+/// the other way round. A weapon had before and lost since (a death) is a
+/// new give.
+fn next_give(last: Option<Given>, ped: Guid, item: u64, ammo: bool, now: Instant) -> Option<bool> {
+    match last {
+        Some(g) if g.ped == ped && g.item == item && !g.arrived => {
+            (now.duration_since(g.at) >= REGIVE).then_some(ammo && !g.ammo)
+        }
+        _ => Some(ammo),
+    }
+}
 
 /// `ped.weapon()`: the weapon in the player's hand, as 8 hex digits
 /// (unarmed is `5595784f`), nil without a ped.
@@ -529,18 +553,19 @@ pub fn unequip(m: &Mod, key: &str) -> Result<(bool, String), String> {
     if gone {
         // Asked for again later, it is given again at once.
         let mut given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
-        if matches!(*given, Some((p, i, _)) if p == ped && i == item) {
+        if matches!(*given, Some(g) if g.ped == ped && g.item == item) {
             *given = None;
         }
     }
     Ok((gone, how))
 }
 
-/// `ped.equip(key)`: puts a weapon from [`WEAPONS`] in the player's hand,
-/// asking for it first if they don't have it. True once it is in hand; call
-/// again (a timer is fine) until then. False while dead, in a vehicle or
-/// teleporting. A weapon not on the list is an error.
-pub fn equip(m: &Mod, key: &str) -> Result<bool, String> {
+/// `ped.equip(key, ammo)`: puts a weapon from [`WEAPONS`] in the player's
+/// hand, asking for it first if they don't have it (then with `ammo` rounds,
+/// if given). True once it is in hand; call again (a timer is fine) until
+/// then. False while dead, in a vehicle or teleporting. A weapon not on the
+/// list is an error.
+pub fn equip(m: &Mod, key: &str, ammo: Option<u32>) -> Result<bool, String> {
     let key = key.trim_start_matches("0x").to_ascii_lowercase();
     if !WEAPONS.contains(&key.as_str()) {
         return Err(format!("not a known weapon: {key}"));
@@ -553,19 +578,34 @@ pub fn equip(m: &Mod, key: &str) -> Result<bool, String> {
     {
         return Ok(false);
     }
-    if world::weapon(m, ped) & 0xffff_ffff == item {
+    let in_hand = |m: &Mod| world::weapon(m, ped) & 0xffff_ffff == item;
+    let arrived = || {
+        if let Some(g) = GIVEN.lock().unwrap_or_else(PoisonError::into_inner).as_mut().filter(|g| g.ped == ped && g.item == item) {
+            g.arrived = true;
+        }
+    };
+    if in_hand(m) {
+        arrived();
         return Ok(true);
     }
+    let ammo = ammo.filter(|a| *a > 0);
     let now = Instant::now();
-    let ask = {
+    let give = {
         let mut given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
-        let fresh = !matches!(*given, Some((p, i, at)) if p == ped && i == item && now.duration_since(at) < REGIVE);
-        if fresh {
-            *given = Some((ped, item, now));
+        let give = next_give(*given, ped, item, ammo.is_some(), now);
+        if let Some(with_ammo) = give {
+            *given = Some(Given { ped, item, at: now, ammo: with_ammo, arrived: false });
         }
-        fresh
+        give
     };
-    Ok(world::equip(m, ped, item, ask) && world::weapon(m, ped) & 0xffff_ffff == item)
+    if let Some(with_ammo) = give.filter(|_| !world::has_weapon(m, ped, item)) {
+        m.log(&format!("equip {key}: giving it{}", if with_ammo { format!(" with {} rounds", ammo.unwrap_or(0)) } else { String::new() }));
+    }
+    let ok = world::equip_with(m, ped, item, give.is_some(), give.and_then(|w| if w { ammo } else { None })) && in_hand(m);
+    if ok {
+        arrived();
+    }
+    Ok(ok)
 }
 
 /// `ped.enter_vehicle(id)`: puts the player in the driver's seat (or `seat`,
@@ -602,6 +642,24 @@ mod tests {
             assert_eq!(key.len(), 8);
             assert!(u64::from_str_radix(key, 16).is_ok());
         }
+    }
+
+    #[test]
+    fn a_give_with_ammo_that_never_comes_is_tried_without() {
+        let (ped, t) = (Guid::default(), Instant::now());
+        let later = t + REGIVE;
+        // The first give: with ammo when wanted.
+        assert_eq!(next_give(None, ped, 7, true, t), Some(true));
+        assert_eq!(next_give(None, ped, 7, false, t), Some(false));
+        let sent = Given { ped, item: 7, at: t, ammo: true, arrived: false };
+        // On its way: not again yet; then without ammo; then with again.
+        assert_eq!(next_give(Some(sent), ped, 7, true, t), None);
+        assert_eq!(next_give(Some(sent), ped, 7, true, later), Some(false));
+        assert_eq!(next_give(Some(Given { ammo: false, ..sent }), ped, 7, true, later), Some(true));
+        // Had, then lost (a death): a new give, with ammo.
+        assert_eq!(next_give(Some(Given { arrived: true, ..sent }), ped, 7, true, t), Some(true));
+        // Another weapon: at once.
+        assert_eq!(next_give(Some(sent), ped, 8, true, t), Some(true));
     }
 
     #[test]
