@@ -53,7 +53,7 @@ use std::sync::{Arc, RwLock};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use larp_net::server::{Handle, Scripts, Target, VOICE_RESOURCE, VoicePolicy};
+use larp_net::server::{Handle, Scripts, Target, VOICE_RESOURCE, VoicePolicy, VoiceRoute};
 use larp_net::{Bundle, Impact, PlayerInfo};
 use mlua::{Lua, Value, Variadic};
 use serde::Deserialize;
@@ -86,14 +86,26 @@ struct Manifest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct VoiceManifest { whisper_m: f32, normal_m: f32, shout_m: f32 }
+struct VoiceManifest {
+    whisper_m: f32,
+    normal_m: f32,
+    shout_m: f32,
+    /// "proximity" (the default) or "global": the whole zone hears everyone.
+    #[serde(default)]
+    default: Option<String>,
+}
 
 impl Manifest {
     fn voice_policy(&self, name: &str) -> Result<Option<VoicePolicy>, String> {
         match (name == VOICE_RESOURCE, &self.voice) {
             (true, Some(v)) if !self.client_scripts.is_empty() => {
-                VoicePolicy::new(v.whisper_m, v.normal_m, v.shout_m).map(Some)
-                    .ok_or_else(|| "voice distances must be ordered and between 1 and 120 m".into())
+                let policy = VoicePolicy::new(v.whisper_m, v.normal_m, v.shout_m)
+                    .ok_or("voice distances must be ordered and between 1 and 120 m")?;
+                match v.default.as_deref() {
+                    None | Some("proximity") => Ok(Some(policy)),
+                    Some("global") => Ok(Some(policy.global())),
+                    Some(_) => Err("voice default must be \"proximity\" or \"global\"".into()),
+                }
             }
             (true, _) => Err("voice needs a [voice] policy and a client script".into()),
             (false, Some(_)) => Err("[voice] is reserved for the voice resource".into()),
@@ -728,6 +740,15 @@ impl Host {
             vm.function("voice", "set_mode", move |_, (id, mode): (u32, u8)| {
                 Ok(h.set_voice_mode(id, mode))
             })?;
+            // voice.set_route(id, talk, hears): talk on channel `talk` (nil:
+            // to no one) and hear `hears`; no `hears` puts them back on the
+            // server's default.
+            let h = self.handle.clone();
+            vm.function("voice", "set_route", move |_, (id, talk, hears): (u32, Option<u32>, Option<Vec<u32>>)| {
+                Ok(h.set_voice_route(id, hears.map(|hears| VoiceRoute { talk, hears })))
+            })?;
+            let h = self.handle.clone();
+            vm.function("voice", "on_channels", move |_, id: u32| Ok(h.voice_on_channels(id)))?;
         }
         let h = self.handle.clone();
         vm.function("net", "emit", move |lua, (target, name, args): (i64, String, Variadic<Value>)| {

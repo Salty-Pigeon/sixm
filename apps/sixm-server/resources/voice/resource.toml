@@ -1,5 +1,5 @@
-description = "Optional proximity voice: whisper, normal, and shout"
-version = "1.1"
+description = "Optional voice: proximity (whisper, normal, shout) or global, with channels for gamemodes"
+version = "1.2"
 autostart = true
 server_scripts = ["server.luau"]
 client_scripts = ["client.luau"]
@@ -8,3 +8,5 @@ client_scripts = ["client.luau"]
 whisper_m = 8.0
 normal_m = 30.0
 shout_m = 60.0
+# "proximity" (the default) or "global": everyone in a zone hears everyone.
+# default = "global"

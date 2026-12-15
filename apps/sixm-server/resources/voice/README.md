@@ -13,6 +13,24 @@ FiveM script or a TeamSpeak plugin. No extra client install or voice port.
 - The default ranges are 8, 30 and 60 metres. Edit the [voice] table and
   restart the resource to configure them. Each new session starts in normal mode.
 
+## Global voice and channels
+
+Set `default = "global"` in the [voice] table for voice without distance:
+everyone in a zone hears everyone (the "talking" list on the right of the
+screen shows who). /voicerange then says it doesn't apply.
+
+A gamemode can put players on channels with a server event (players' games
+can't send it):
+
+    emit("voice:route", id, {talk = 1, hears = {1}})     -- talk on 1, hear 1
+    emit("voice:route", id, {talk = 2, hears = {1, 2}})  -- e.g. the dead
+    emit("voice:route", id, {hears = {1}})               -- listen only
+    emit("voice:route", id, nil)                         -- the default again
+
+A channel reaches everyone in the talker's zone who hears it, at any
+distance; at most 16 channels heard each. When voice starts or restarts,
+every route is dropped and `voice:ready` is emitted: send them again then.
+
 Players mute someone with the microphone next to their name in the player list
 (needs the `roster` resource), or with `voice mute <id>` in F9. It is theirs
 alone: the one muted is not told, and it ends with the session.

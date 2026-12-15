@@ -49,7 +49,7 @@ fn the_chat_resource_routes_lines() {
     let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let l = log.clone();
     let resources = Resources::start(&server, shipped(), Admins::default(), move |line| l.lock().unwrap().push(line));
-    assert!(resources.console("resources").contains("chat 1.3: running, sent to players"), "{}", resources.console("resources"));
+    assert!(resources.console("resources").contains("chat 1.4: running, sent to players"), "{}", resources.console("resources"));
     let addr = server.addr.to_string();
 
     let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
@@ -127,7 +127,7 @@ fn voice_resource_controls_range_and_live_start_stop() {
     let opts = ServerOptions { bind:"127.0.0.1:0".parse().unwrap(), max_players:8, ..Default::default() };
     let server = rt.block_on(start(opts, |_| {})).unwrap();
     let host = Resources::start(&server, shipped(), Admins::default(), |l| eprintln!("{l}"));
-    assert!(host.console("resources").contains("voice 1.1: running, sent to players"));
+    assert!(host.console("resources").contains("voice 1.2: running, sent to players"));
     let join = |name, x| {
         let c = Client::connect(&server.addr.to_string(), name, Identity::generate().unwrap()).unwrap();
         let events = wait(&c, 350);
@@ -160,6 +160,133 @@ fn voice_resource_controls_range_and_live_start_stop() {
     a.send_voice(4, vec![0x61, 128]);
     let _ = wait(&b, 350);
     assert_eq!(b.take_voice().len(), 1);
+}
+
+/// A gamemode routes voice and chat through the voice and chat resources'
+/// server events: the dead hear and read the living, the living neither
+/// hear nor read the dead, whispers can't cross that line, and a global
+/// default reaches every distance.
+#[test]
+fn gamemodes_route_voice_and_chat() {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            if e.path().is_dir() {
+                copy(&e.path(), &to.join(e.file_name()));
+            } else {
+                std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+            }
+        }
+    }
+    let root = std::env::temp_dir().join(format!("sixm-routes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    copy(&shipped().join("chat"), &root.join("chat"));
+    copy(&shipped().join("voice"), &root.join("voice"));
+    let toml = root.join("voice").join("resource.toml");
+    let global = std::fs::read_to_string(&toml).unwrap().replace("# default = \"global\"", "default = \"global\"");
+    std::fs::write(&toml, global).unwrap();
+    std::fs::create_dir_all(root.join("game")).unwrap();
+    std::fs::write(root.join("game").join("resource.toml"), "server_scripts = [\"server.luau\"]\n").unwrap();
+    std::fs::write(root.join("game").join("server.luau"), r#"
+local ready = 0
+on("voice:ready", function() ready += 1 end)
+register_command("ready", function() print("ready " .. ready) end, { restricted = true })
+-- route <id> alive|dead|off
+register_command("route", function(src, args)
+    local id = tonumber(args[1])
+    if args[2] == "off" then
+        emit("voice:route", id, nil)
+        emit("chat:route", id, nil)
+    elseif args[2] == "dead" then
+        emit("voice:route", id, { talk = 2, hears = { 1, 2 } })
+        emit("chat:route", id, { say = 2, hears = { 1, 2 }, tag = "dead" })
+    else
+        emit("voice:route", id, { talk = 1, hears = { 1 } })
+        emit("chat:route", id, { say = 1, hears = { 1 } })
+    end
+end, { restricted = true })
+"#).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let opts = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(opts, |_| {})).unwrap();
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = log.clone();
+    let host = Resources::start(&server, root.clone(), Admins::default(), move |line| l.lock().unwrap().push(line));
+    assert!(host.console("resources").contains("voice 1.2: running"), "{}", host.console("resources"));
+    let join = |name, x| {
+        let c = Client::connect(&server.addr.to_string(), name, Identity::generate().unwrap()).unwrap();
+        let _ = wait(&c, 350);
+        c.send_state(PlayerState { seq: 1, pos: [x, 0.0, 0.0], ..PlayerState::default() });
+        c
+    };
+    let (alive, dead, far) = (join("alive", 0.0), join("dead", 5.0), join("far", 900.0));
+    let _ = wait(&alive, 300);
+    let id = |c: &Client| c.view().id.unwrap();
+    let hears = |c: &Client| {
+        let _ = wait(c, 300);
+        c.take_voice().len()
+    };
+    let mut seq = 0;
+    let mut talk = |c: &Client| {
+        seq += 1;
+        c.send_voice(seq, vec![0x61, 128]);
+    };
+    talk(&alive);
+    assert_eq!((hears(&far), hears(&dead)), (1, 1), "global: 900 m and 5 m away hear");
+    alive.command("voicerange shout");
+    assert!(wait(&alive, 350).iter().any(|e| matches!(e, Event::Notice(t) if t.contains("isn't by distance"))));
+
+    for (c, how) in [(&alive, "alive"), (&far, "alive"), (&dead, "dead")] {
+        host.console(&format!("route {} {how}", id(c)));
+    }
+    let _ = wait(&alive, 200);
+    talk(&alive);
+    assert_eq!((hears(&far), hears(&dead)), (1, 1), "the living reach the living and the dead");
+    talk(&dead);
+    assert_eq!((hears(&alive), hears(&far)), (0, 0), "the dead reach no one living");
+    for c in [&alive, &dead, &far] {
+        c.events();
+    }
+    alive.emit("chat:message", vec![json!("anyone?")]);
+    dead.emit("chat:message", vec![json!("it was far")]);
+    dead.command(&format!("w #{} far did it", id(&alive)));
+    alive.command(&format!("w #{} you there?", id(&dead)));
+    let (la, ld, lf) = (wait(&alive, 500), wait(&dead, 10), wait(&far, 10));
+    // Two senders' lines may arrive either way round.
+    let texts = |e: &[Event]| {
+        let mut t = said(e).into_iter().map(|l| l.2).collect::<Vec<_>>();
+        t.sort();
+        t
+    };
+    assert_eq!(texts(&la), vec!["anyone?", "you there?"], "the living don't read the dead");
+    assert_eq!(texts(&lf), vec!["anyone?"]);
+    assert_eq!(texts(&ld), vec!["anyone?", "it was far", "they can't hear you right now", "you there?"], "the dead read all, can't whisper the living");
+    let tagged = ld.iter().find_map(|e| match e {
+        Event::Script { name, args } if name == "chat:add" && args[0]["text"] == "it was far" => Some(args[0]["tag"].clone()),
+        _ => None,
+    });
+    assert_eq!(tagged, Some(json!("dead")));
+
+    // Back to the default, and a restart of voice tells the game.
+    host.console(&format!("route {} off", id(&dead)));
+    host.console(&format!("route {} off", id(&alive)));
+    let _ = wait(&alive, 200);
+    talk(&dead);
+    assert_eq!(hears(&alive), 1, "both back on global");
+    let readies = || {
+        host.console("ready");
+        std::thread::sleep(Duration::from_millis(200));
+        let log = log.lock().unwrap();
+        log.iter().rev().find_map(|l| l.split("ready ").nth(1)?.trim().parse::<u32>().ok()).expect("the game counts voice:ready")
+    };
+    let before = readies();
+    assert!(host.console("restart voice").contains("restarted"));
+    let _ = wait(&alive, 300);
+    assert_eq!(readies(), before + 1, "a restart says voice:ready");
+    talk(&dead);
+    assert_eq!(hears(&far), 1, "a restart drops the routes: far hears again");
+    drop((alive, dead, far, server));
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The client script with the game's functions stood in for: what it drew

@@ -3,9 +3,17 @@
 -- who hears it. Players' games show what `chat:add` sends them.
 --
 -- From players:  net event `chat:message` (text), and the commands below.
--- To players:    `chat:add` {kind, author, author_id, color, text, to, to_name}
+-- To players:    `chat:add` {kind, author, author_id, color, text, to, to_name, tag}
 --                (kind: say, near, me, whisper, server, system),
 --                `chat:suggestions` {{name, help}, ...} at join.
+--
+-- A gamemode may split who reads whom (the eliminated apart from the living):
+--   emit("chat:route", id, {say = 2, hears = {1, 2}, tag = "dead"})
+--   emit("chat:route", id, nil)   back to the default
+-- A player's lines (say, /me, /l, whispers) reach only those who hear the
+-- group they say to. Without a route a player says to and hears group 0.
+-- `tag` is shown before their lines. Players' games can't send this. On a
+-- (re)start every route is dropped and `chat:ready` is emitted.
 
 local MAX_LENGTH = 200 -- characters a line may have
 local NEAR = 40 -- metres a /l line carries
@@ -30,6 +38,60 @@ end
 local allowance: { [number]: { left: number, at: number } } = {}
 -- Whom each player last whispered with, for /r.
 local last_whisper: { [number]: number } = {}
+-- Who reads whom (see above): player -> {say, hears (a set), tag}.
+type Route = { say: number, hears: { [number]: boolean }, tag: string? }
+local routes: { [number]: Route } = {}
+
+local function says(id: number): number
+	local r = routes[id]
+	return r and r.say or 0
+end
+
+-- Whether player `id` reads what `from` says (the console: always).
+local function reads(id: number, from: number): boolean
+	if from == 0 or id == from then
+		return true
+	end
+	local r = routes[id]
+	if not r then
+		return says(from) == 0
+	end
+	return r.hears[says(from)] == true
+end
+
+local function group(g: any): number?
+	if type(g) == "number" and g >= 0 and g < 2 ^ 31 and g % 1 == 0 then
+		return g
+	end
+	return nil
+end
+
+on("chat:route", function(id: any, route: any)
+	if type(id) ~= "number" or not player(id) then
+		return
+	end
+	if route == nil then
+		routes[id] = nil
+		return
+	end
+	if type(route) ~= "table" or type(route.hears) ~= "table" then
+		return
+	end
+	local say = group(route.say or 0)
+	if say == nil then
+		return
+	end
+	local hears = {}
+	for _, g in route.hears do
+		local ok = group(g)
+		if ok == nil then
+			return
+		end
+		hears[ok] = true
+	end
+	local tag = type(route.tag) == "string" and route.tag ~= "" and route.tag:sub(1, 16) or nil
+	routes[id] = { say = say, hears = hears, tag = tag }
+end)
 
 local function allowed(id: number): boolean
 	if id == 0 then
@@ -76,7 +138,8 @@ end
 
 local function line(kind: string, from: number, text: string, extra: { [string]: any }?)
 	local name, c = author(from)
-	local m = { kind = kind, author = name, author_id = from, color = c, text = text }
+	local r = routes[from]
+	local m = { kind = kind, author = name, author_id = from, color = c, text = text, tag = r and r.tag }
 	for k, v in extra or {} do
 		m[k] = v
 	end
@@ -96,8 +159,19 @@ local function to_all(kind: string, from: number, text: string?)
 	if not allowed(from) then
 		return system(from, "you are sending messages too fast: wait a moment")
 	end
-	print(kind == "me" and ("* " .. author(from) .. " " .. t) or (author(from) .. ": " .. t))
-	net.emit(-1, "chat:add", line(kind, from, t))
+	local tag = routes[from] and routes[from].tag
+	local said = kind == "me" and ("* " .. author(from) .. " " .. t) or (author(from) .. ": " .. t)
+	print(tag and ("(" .. tag .. ") " .. said) or said)
+	if not routes[from] and next(routes) == nil then
+		net.emit(-1, "chat:add", line(kind, from, t))
+		return
+	end
+	local m = line(kind, from, t)
+	for _, p in players() do
+		if reads(p.id, from) then
+			net.emit(p.id, "chat:add", m)
+		end
+	end
 end
 
 net.on("chat:message", function(src: number, text: any)
@@ -143,6 +217,9 @@ local function whisper(src: number, to: number, text: string?)
 	if not target then
 		return system(src, "they are not here")
 	end
+	if not reads(to, src) then
+		return system(src, "they can't hear you right now")
+	end
 	last_whisper[src], last_whisper[to] = to, src
 	-- Whispers are not logged: they are between the two.
 	local m = line("whisper", src, t, { to = to, to_name = target.name })
@@ -168,7 +245,7 @@ local function near(src, args, raw)
 	local heard = 0
 	for _, p in players() do
 		local close = p.id == src
-		if not close and me and me.pos and p.pos and p.zone == me.zone then
+		if not close and me and me.pos and p.pos and p.zone == me.zone and reads(p.id, src) then
 			local dx, dy, dz = p.pos.x - me.pos.x, p.pos.y - me.pos.y, p.pos.z - me.pos.z
 			close = math.sqrt(dx * dx + dy * dy + dz * dz) <= NEAR
 		end
@@ -306,10 +383,12 @@ on("player_left", function(p)
 	allowance[p.id] = nil
 	story[p.id] = nil
 	last_whisper[p.id] = nil
+	routes[p.id] = nil
 	net.emit(-1, "chat:add", { kind = "system", text = p.name .. " left" })
 end)
 
 -- Started (or restarted) with players in: they get the suggestions again.
 on("resource_started", function()
 	net.emit(-1, "chat:suggestions", suggestions())
+	emit("chat:ready") -- a gamemode sends its routes again
 end)

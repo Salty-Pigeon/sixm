@@ -341,6 +341,80 @@ mod tests {
         drop(server);
     }
 
+    /// Global voice reaches everyone at any distance; channels reach only
+    /// those who hear them, in the talker's zone; a listen-only route talks to no one;
+    /// a new policy puts everyone back on the default.
+    #[test]
+    fn voice_channels_route_by_who_hears() {
+        use server::VoiceRoute;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = server::ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+        let server = rt.block_on(server::start(options, |l| eprintln!("server: {l}"))).unwrap();
+        let addr = server.addr.to_string();
+        let join = |name: &str, x: f32| {
+            let c = Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+            assert!(wait_for(&c, |v| v.id.is_some()).id.is_some(), "{name} got in");
+            c.send_state(PlayerState { seq: 1, pos: [x, 0.0, 0.0], ..PlayerState::default() });
+            c
+        };
+        let (alive, other, dead) = (join("alive", 0.0), join("other", 500.0), join("dead", 5.0));
+        wait_for(&alive, |v| v.states.len() == 2);
+        let handle = server.handle();
+        let quiet = |c: &Client, why: &str| {
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(c.take_voice().is_empty(), "{why}");
+        };
+        let heard = |c: &Client, from: &Client, why: &str| {
+            let got = wait_for(c, |v| !v.voice.is_empty());
+            assert_eq!(got.voice[0].0, id_of(from), "{why}");
+            c.take_voice();
+        };
+        let mut seq = 1;
+        let mut say = |c: &Client| {
+            seq += 1;
+            c.send_voice(seq, vec![1, 2, 3]);
+        };
+        assert!(!handle.set_voice_route(id_of(&alive), Some(VoiceRoute::default())), "no relay, no routes");
+        handle.set_voice_policy(server::VoicePolicy::new(8.0, 30.0, 60.0).map(|p| p.global()));
+        say(&alive);
+        heard(&other, &alive, "global reaches 500 m");
+        heard(&dead, &alive, "and 5 m");
+        // The living talk on 1 and hear 1; the dead talk on 2 and hear both.
+        let living = || Some(VoiceRoute { talk: Some(1), hears: vec![1] });
+        assert!(handle.set_voice_route(id_of(&alive), living()));
+        assert!(handle.set_voice_route(id_of(&other), living()));
+        assert!(handle.set_voice_route(id_of(&dead), Some(VoiceRoute { talk: Some(2), hears: vec![2, 1, 1] })));
+        assert!(!handle.set_voice_route(id_of(&dead), Some(VoiceRoute { talk: Some(2), hears: (0..17).collect() })), "too many channels");
+        say(&alive);
+        heard(&other, &alive, "a channel reaches 500 m");
+        heard(&dead, &alive, "the dead hear the living");
+        handle.set_zone(id_of(&other), 7);
+        say(&alive);
+        quiet(&other, "a channel stays in its zone");
+        handle.set_zone(id_of(&other), 0);
+        say(&dead);
+        quiet(&alive, "the living don't hear the dead");
+        quiet(&other, "nor far away");
+        // Listen-only: hears, says nothing.
+        assert!(handle.set_voice_route(id_of(&dead), Some(VoiceRoute { talk: None, hears: vec![1] })));
+        say(&dead);
+        quiet(&alive, "a listener talks to no one");
+        // Back to the default: global again.
+        assert!(handle.set_voice_route(id_of(&dead), None));
+        say(&dead);
+        quiet(&alive, "global doesn't reach channel 1");
+        assert!(handle.set_voice_route(id_of(&alive), None));
+        say(&dead);
+        heard(&alive, &dead, "both global");
+        // Proximity, and a restart drops routes.
+        handle.set_voice_policy(server::VoicePolicy::new(8.0, 30.0, 60.0));
+        say(&other);
+        quiet(&alive, "500 m is too far by proximity");
+        say(&dead);
+        heard(&alive, &dead, "5 m is near");
+        drop(server);
+    }
+
     /// Reliable messages stay whole while datagrams pour in both ways: the
     /// streams' readers must not be dropped mid-message by `select!` (once
     /// they were, and a body was read as a length: "a message of 578036347

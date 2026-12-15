@@ -59,12 +59,14 @@ local function add(m)
 	local who = tostring(m.author or "?")
 	local c = m.color or "accent"
 	local kind = m.kind
+	-- A gamemode's mark on its sender, such as "dead".
+	local tag = type(m.tag) == "string" and ("(" .. m.tag .. ") ") or ""
 	if kind == "say" then
-		push({ { text = who .. ": ", color = c }, { text = m.text, color = "text" } })
+		push({ { text = tag, color = "dim" }, { text = who .. ": ", color = c }, { text = m.text, color = "text" } })
 	elseif kind == "near" then
-		push({ { text = "(near) ", color = "dim" }, { text = who .. ": ", color = c }, { text = m.text, color = "text" } })
+		push({ { text = tag .. "(near) ", color = "dim" }, { text = who .. ": ", color = c }, { text = m.text, color = "text" } })
 	elseif kind == "me" then
-		push({ { text = "* " .. who .. " " .. m.text, color = c } })
+		push({ { text = tag, color = "dim" }, { text = "* " .. who .. " " .. m.text, color = c } })
 	elseif kind == "whisper" then
 		local mine = me()
 		if mine and m.author_id == mine.id then

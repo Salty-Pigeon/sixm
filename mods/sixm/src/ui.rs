@@ -53,6 +53,9 @@ struct Ui {
     /// Other players' nameplates, nearest first, and when they were placed.
     plates: Vec<plates::Plate>,
     plates_at: Option<std::time::Instant>,
+    /// Who is talking, as last told, and when.
+    talkers: Vec<String>,
+    talkers_at: Option<std::time::Instant>,
 }
 
 impl Ui {
@@ -63,6 +66,14 @@ impl Ui {
             .plates_at
             .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(150));
         if fresh { &self.plates } else { &[] }
+    }
+
+    /// Who is talking: none once no longer told (off a server).
+    fn talkers(&self) -> &[String] {
+        let fresh = self
+            .talkers_at
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(500));
+        if fresh { &self.talkers } else { &[] }
     }
 }
 
@@ -99,6 +110,8 @@ pub fn start(m: &Mod) {
                 toasts: Vec::new(),
                 plates: Vec::new(),
                 plates_at: None,
+                talkers: Vec::new(),
+                talkers_at: None,
             });
             m.log("ui: the game's frames are hooked for egui");
         }
@@ -160,6 +173,17 @@ pub fn show_panel(m: &Mod, surface: larp_mod_api::Surface, panel: &larp_mod_api:
         u.panels[surface as usize] = Some(panel.clone());
     }
     true
+}
+
+/// Who is talking now, by name (this player first, if they are).
+pub fn show_talkers(m: &Mod, names: Vec<String>) {
+    if !usable(m) {
+        return;
+    }
+    if let Some(u) = ui().as_mut() {
+        u.talkers = names;
+        u.talkers_at = Some(std::time::Instant::now());
+    }
 }
 
 /// Other players' nameplates this frame, nearest first: whether egui draws
@@ -286,7 +310,8 @@ pub fn end_tick(m: &Mod) {
             u.panels.iter().any(Option::is_some)
                 || u.notice.is_some()
                 || !u.toasts.is_empty()
-                || !u.plates().is_empty(),
+                || !u.plates().is_empty()
+                || !u.talkers().is_empty(),
             u.shown,
         )
     };
@@ -640,6 +665,9 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
             panels::notice(ui, key, (left.as_secs_f32() / 1.5).min(1.0));
         }
         build(ui, u, &dir);
+        if !screen {
+            panels::talkers(ui, u.talkers());
+        }
         panels::toasts(ui, &u.toasts);
         // Never two: the runner shows the system's own whenever it lets the
         // mouse go, and hides it while it looks around with it.

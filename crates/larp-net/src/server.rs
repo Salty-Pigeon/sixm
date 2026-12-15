@@ -271,6 +271,8 @@ struct Peer {
     /// Car radio datagrams taken from them in the second that began then.
     radio_sent: Option<(Instant, u32)>,
     voice_mode: u8,
+    /// Their channels; `None` for the server's default.
+    voice_route: Option<VoiceRoute>,
     voice_wideband: bool,
     /// Whom they hear talking: who, when last, how far.
     voice_heard: Vec<(u32, Instant, f32)>,
@@ -287,18 +289,62 @@ pub const VOICE_RESOURCE: &str = "voice";
 
 /// Policy installed by the optional server resource. No policy means no relay.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct VoicePolicy { ranges: [f32; 3] }
+pub struct VoicePolicy { ranges: [f32; 3], global: bool }
 
 impl VoicePolicy {
     pub fn new(whisper: f32, normal: f32, shout: f32) -> Option<Self> {
         let ranges = [whisper, normal, shout];
         (ranges.into_iter().all(|d| (1.0..=120.0).contains(&d))
-            && whisper <= normal && normal <= shout).then_some(Self { ranges })
+            && whisper <= normal && normal <= shout).then_some(Self { ranges, global: false })
+    }
+
+    /// Everyone without a [`VoiceRoute`] of their own talks on and hears
+    /// channel 0 ([`GLOBAL_CHANNEL`]): their whole zone, at any distance.
+    pub fn global(self) -> Self {
+        Self { global: true, ..self }
     }
 
     fn range(self, mode: u8) -> Option<f32> {
         self.ranges.get(usize::from(mode)).copied()
     }
+
+    /// How player with route `route` talks and listens under this policy.
+    fn routing(self, route: &Option<VoiceRoute>) -> Routing<'_> {
+        match route {
+            Some(r) => Routing::Channels(r.talk, &r.hears),
+            None if self.global => Routing::Channels(Some(GLOBAL_CHANNEL), &[GLOBAL_CHANNEL]),
+            None => Routing::Near,
+        }
+    }
+}
+
+/// The channel of a server whose voice is global.
+pub const GLOBAL_CHANNEL: u32 = 0;
+/// The most channels one player may hear.
+pub const MOST_HEARD_CHANNELS: usize = 16;
+
+/// A player's voice channels, set by the voice resource: the one they talk
+/// on (`None`: they talk to no one) and those they hear. A channel reaches
+/// everyone in the talker's zone who hears it, at any distance: who is on it
+/// is the server's choice. A player without a route keeps the server's
+/// default (global, or proximity).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VoiceRoute {
+    pub talk: Option<u32>,
+    pub hears: Vec<u32>,
+}
+
+/// How a player's voice goes: by distance, or on channels.
+enum Routing<'a> {
+    Near,
+    Channels(Option<u32>, &'a [u32]),
+}
+
+/// Where one voice goes: those near enough, or those who hear a channel.
+#[derive(Clone, Copy)]
+enum Talk {
+    Near(f32),
+    Channel(u32),
 }
 /// The most voice frames a player may send in a second (20 ms each is 50).
 const VOICE_PER_SECOND: u32 = 60;
@@ -612,9 +658,11 @@ impl Hub {
             .collect()
     }
 
-    /// Who gets a voice frame of player `id`: those in its zone within
-    /// [`VOICE_RANGE`], each hearing at most [`VOICE_TALKERS`], the nearest.
-    /// None for one who sends too fast or has not said where they are.
+    /// Who gets a voice frame of player `id`. By proximity: those in its
+    /// zone within its range who are by proximity too. On a channel: all in
+    /// its zone who hear that channel, at any distance. Each hears at most
+    /// [`VOICE_TALKERS`], the nearest. None for one who sends too fast, talks
+    /// on no channel, or (by proximity) has not said where they are.
     fn listeners(&mut self, id: u32, now: Instant) -> Vec<(quinn::Connection, bool)> {
         let Some(policy) = self.voice_policy else { return Vec::new() };
         let Some(talker) = self.peers.get_mut(&id) else { return Vec::new() };
@@ -623,17 +671,39 @@ impl Hub {
             _ => (now, 1),
         };
         talker.voice_sent = Some((since, count));
-        let (Some(at), zone) = (talker.pos, talker.zone) else { return Vec::new() };
-        let Some(range) = policy.range(talker.voice_mode) else { return Vec::new() };
+        let (at, zone) = (talker.pos, talker.zone);
+        let talk = match policy.routing(&talker.voice_route) {
+            Routing::Near => match (at, policy.range(talker.voice_mode)) {
+                (Some(_), Some(range)) => Talk::Near(range),
+                _ => return Vec::new(),
+            },
+            Routing::Channels(Some(channel), _) => Talk::Channel(channel),
+            Routing::Channels(None, _) => return Vec::new(),
+        };
         if count > VOICE_PER_SECOND {
             return Vec::new();
         }
         let mut out = Vec::new();
         for (other, p) in self.peers.iter_mut() {
-            let Some(far) = p.pos.map(|q| dist(q, at)) else { continue };
-            if *other == id || p.zone != zone || !far.is_finite() || far > range {
+            if *other == id {
                 continue;
             }
+            // Another zone's players are strangers to its games.
+            if p.zone != zone {
+                continue;
+            }
+            let near = match (at, p.pos) {
+                (Some(at), Some(q)) => Some(dist(q, at)).filter(|d| d.is_finite()),
+                _ => None,
+            };
+            let far = match (talk, policy.routing(&p.voice_route)) {
+                (Talk::Near(range), Routing::Near) => match near {
+                    Some(far) if far <= range => far,
+                    _ => continue,
+                },
+                (Talk::Channel(channel), Routing::Channels(_, hears)) if hears.contains(&channel) => near.unwrap_or(f32::MAX),
+                _ => continue,
+            };
             let heard = &mut p.voice_heard;
             heard.retain(|(who, last, _)| *who != id && now.duration_since(*last).as_secs() < 1);
             if heard.len() >= VOICE_TALKERS {
@@ -994,6 +1064,7 @@ impl Handle {
         h.voice_policy = policy;
         for peer in h.peers.values_mut() {
             peer.voice_mode = 1;
+            peer.voice_route = None;
             peer.voice_sent = None;
             peer.voice_heard.clear();
         }
@@ -1005,6 +1076,38 @@ impl Handle {
         let range = h.voice_policy?.range(mode)?;
         h.peers.get_mut(&id)?.voice_mode = mode;
         Some(range)
+    }
+
+    /// Puts player `id` on voice channels, or (`None`) back on the server's
+    /// default. False with no voice relay, no such player, or a route that
+    /// hears more than [`MOST_HEARD_CHANNELS`].
+    pub fn set_voice_route(&self, id: u32, route: Option<VoiceRoute>) -> bool {
+        let route = route.map(|mut r| {
+            r.hears.sort_unstable();
+            r.hears.dedup();
+            r
+        });
+        if route.as_ref().is_some_and(|r| r.hears.len() > MOST_HEARD_CHANNELS) {
+            return false;
+        }
+        let mut h = hub(&self.hub);
+        if h.voice_policy.is_none() {
+            return false;
+        }
+        let Some(peer) = h.peers.get_mut(&id) else { return false };
+        if peer.voice_route != route {
+            peer.voice_route = route;
+            peer.voice_heard.clear();
+        }
+        true
+    }
+
+    /// Whether player `id`'s voice goes by channel (their own route, or a
+    /// global server) rather than by distance.
+    pub fn voice_on_channels(&self, id: u32) -> bool {
+        let h = hub(&self.hub);
+        let Some(policy) = h.voice_policy else { return false };
+        h.peers.get(&id).is_some_and(|p| matches!(policy.routing(&p.voice_route), Routing::Channels(..)))
     }
 
     /// Sends event `name` to the client scripts of `to`.
@@ -1763,7 +1866,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             }
         }
         let announced = h.peers.get(&id).is_some_and(|p| p.announced);
-        let stale = h.peers.insert(id, Peer { admitted_at: Instant::now(), session, announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, radio_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone(), GATHER), said: None });
+        let stale = h.peers.insert(id, Peer { admitted_at: Instant::now(), session, announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, radio_sent: None, voice_mode: 1, voice_route: None, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone(), GATHER), said: None });
         // Serialize the tail and initial looks with all later zone updates.
         let tx = &h.peers[&id].tx;
         let visible = h.objects.values().filter(|o| h.zone_of(o.owner) == zone

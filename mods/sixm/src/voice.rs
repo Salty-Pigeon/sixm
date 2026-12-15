@@ -161,6 +161,21 @@ pub fn talking(id: Option<u32>) -> bool {
     at.is_some_and(|at| at.elapsed() < STILL_TALKING)
 }
 
+/// Who is talking to this player now: everyone heard a moment ago whom it
+/// hasn't muted, longest-known first (by number: steady, not jumping).
+pub fn talkers() -> Vec<u32> {
+    let muted = MUTED.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+    let heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
+    let mut ids: Vec<u32> = heard
+        .iter()
+        .flatten()
+        .filter(|(id, at)| at.elapsed() < STILL_TALKING && !muted.contains(id))
+        .map(|(id, _)| *id)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
 pub(crate) fn new_session() {
     *MUTED.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *HEARD.lock().unwrap_or_else(|e| e.into_inner()) = None;

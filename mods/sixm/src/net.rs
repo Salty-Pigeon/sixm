@@ -1164,6 +1164,13 @@ pub fn tick(m: &Mod) {
     // Each part timed: a 7 s tick (2026-12-11) could not say which part.
     let mut hits = crate::timed(m, "net/puppets", || puppets::tick(m, &view, local, &shared));
     crate::timed(m, "net/nameplates", || crate::nameplates::draw(m, &view));
+    #[cfg(windows)]
+    {
+        // Who is talking, by name: needed where voice isn't by distance.
+        let mut names: Vec<String> = crate::voice::talking(None).then(|| "You".to_owned()).into_iter().collect();
+        names.extend(crate::voice::talkers().into_iter().filter_map(|id| view.players.get(&id).map(|p| p.name.clone())));
+        crate::ui::show_talkers(m, names);
+    }
     crate::recorder::sample(m, &view);
     crate::timed(m, "net/vehtrace", crate::vehtrace::report);
     if view.id.is_some() {

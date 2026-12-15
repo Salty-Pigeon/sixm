@@ -346,6 +346,45 @@ pub fn toasts(ui: &egui::Ui, toasts: &[Toast]) {
     }
 }
 
+/// The most talkers listed; more are "and N more".
+const TALKERS: usize = 8;
+
+/// Who is talking, on the right below the notifications: a small row each,
+/// with a speaker mark.
+pub fn talkers(ui: &egui::Ui, names: &[String]) {
+    if names.is_empty() {
+        return;
+    }
+    let screen = ui.max_rect();
+    let painter = ui.painter();
+    let margin = (screen.width() * 0.015).max(16.0);
+    let font = FontId::proportional(15.0);
+    let mut top = screen.top() + screen.height() * 0.66;
+    let more = names.len().saturating_sub(TALKERS);
+    let rows = names.iter().take(TALKERS).cloned().chain((more > 0).then(|| format!("and {more} more")));
+    for (i, name) in rows.enumerate() {
+        let extra = more > 0 && i == TALKERS;
+        let galley = painter.layout_no_wrap(name, font.clone(), Color32::from_gray(if extra { 170 } else { 235 }));
+        let width = (galley.size().x + 42.0).min(screen.width() * 0.3);
+        let rect = Rect::from_min_size(egui::pos2(screen.right() - margin - width, top), vec2(width, 28.0)).round();
+        painter.rect_filled(rect, 6.0, Color32::from_rgba_unmultiplied(18, 18, 24, 215));
+        if !extra {
+            // A speaker: a dot and two arcs' worth of bars.
+            let c = egui::pos2(rect.left() + 14.0, rect.center().y);
+            painter.circle_filled(c, 4.0, PINK);
+            for (dx, h) in [(7.0, 6.0), (11.0, 10.0)] {
+                painter.line_segment([c + vec2(dx, -h / 2.0), c + vec2(dx, h / 2.0)], Stroke::new(2.0, PINK.gamma_multiply(0.8)));
+            }
+        }
+        painter.with_clip_rect(rect).galley(
+            egui::pos2(rect.left() + 32.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            Color32::WHITE,
+        );
+        top = rect.bottom() + 4.0;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
