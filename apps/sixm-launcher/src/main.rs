@@ -63,8 +63,13 @@ struct Profile {
     server: Option<String>,
     /// False: keep `server` but don't join it (the window's tick box).
     join_server: Option<bool>,
-    /// The player allowed pointing VODKA's extra mods folder at ours.
-    vodka_mods: Option<bool>,
+    /// The player unticked "Let GameRoo set VODKA's extra mods folder": it is
+    /// on otherwise. (It replaces `vodka_mods`, which was off until ticked:
+    /// as it was always saved, a `false` there doesn't say the player chose it.)
+    vodka_mods_off: Option<bool>,
+    /// The first Play with VODKA has said how it goes (VODKA's launcher pops
+    /// up: press Start there).
+    vodka_told: Option<bool>,
     /// Servers joined from the window, newest first.
     recent_servers: Option<Vec<String>>,
     /// The window's size when it was last closed (points).
@@ -1376,6 +1381,8 @@ mod tests {
     fn older_settings_still_load_and_new_ones_round_trip() {
         let old: Profile = serde_json::from_str(r#"{"larp":null,"server":"1.2.3.4:7777","join_server":true,"vodka_mods":false}"#).unwrap();
         assert_eq!(old.server.as_deref(), Some("1.2.3.4:7777"));
+        // The old `vodka_mods` (saved false whether chosen or not) no longer turns it off.
+        assert!(old.vodka_mods_off.is_none() && old.vodka_told.is_none());
         assert!(old.window.is_none() && old.tab.is_none() && old.recent_servers.is_none() && old.forge_server.is_none());
         let p = Profile {
             window: Some([800.0, 600.0]),

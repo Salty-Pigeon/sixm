@@ -156,7 +156,7 @@ pub(crate) fn launch(
     portable_host::install_at(&mods.join("sixm_host.dll"), game_running)?;
     let open = running(&[LAUNCHER])?;
     if !pointed {
-        if !(o.set_vodka_mods || p.vodka_mods == Some(true)) {
+        if !(o.set_vodka_mods || p.vodka_mods_off != Some(true)) {
             return Err(format!(
                 "VODKA has to load GameRoo's SixM from {0}. Tick \"Let GameRoo set VODKA's extra mods folder\", \
                  or in VODKA's launcher open Mods and set the extra folder to {0}.",
@@ -185,14 +185,14 @@ pub(crate) fn launch(
         queue_join(&local.join("larp/mods-data/sixm"), server, pin)?;
     }
     if open {
-        say!("VODKA's launcher is already open: press Play there.");
+        say!("VODKA's launcher is already open: press Start there.");
         return Ok(Launched::Done);
     }
     Command::new(&launcher)
         .current_dir(vodka.parent().ok_or("Missing VODKA folder")?)
         .spawn()
         .map_err(|e| format!("Could not open VODKA's launcher: {e}"))?;
-    say!("Opened VODKA's launcher: press Play there.");
+    say!("Opened VODKA's launcher: press Start there to start the game.");
     Ok(Launched::Done)
 }
 

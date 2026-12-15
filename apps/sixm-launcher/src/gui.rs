@@ -485,6 +485,8 @@ enum Dialog {
     Backups { id: String, name: String, list: Vec<Backup> },
     Purge { id: String, name: String },
     ServerLog { text: String },
+    /// The first Play with VODKA: how it goes, then the Play asked for.
+    VodkaFirstPlay { server: Option<String>, then: Box<Act> },
 }
 
 /// A short note at the bottom, maybe with Undo.
@@ -627,6 +629,8 @@ enum Act {
     OpenUrl(String),
     /// Open the account panel.
     Account,
+    /// The first-Play note on VODKA was read: go on with the Play.
+    VodkaGo,
 }
 
 struct Forge {
@@ -752,7 +756,7 @@ impl App {
             game: text(&profile.game),
             server: profile.server.clone().unwrap_or_default(),
             join: profile.join_server != Some(false),
-            vodka_mods: profile.vodka_mods == Some(true),
+            vodka_mods: profile.vodka_mods_off != Some(true),
             tab: Tab::from(profile.tab.as_deref()),
             build: installed_build(&profile, &local),
             runner,
@@ -921,7 +925,7 @@ impl App {
             game: file(&self.game),
             server,
             join_server: Some(self.join),
-            vodka_mods: Some(self.vodka_mods),
+            vodka_mods_off: (!self.vodka_mods).then_some(true),
             tab: Some(self.tab.name().to_owned()),
             window: self.size.or(self.profile.window),
             direct_connect: Some(self.direct_connect).filter(|&on| on),
@@ -1178,7 +1182,25 @@ impl App {
     }
 
     fn apply(&mut self, act: Act, ctx: &egui::Context) {
+        // The first Play with VODKA says how it goes first: VODKA's own
+        // launcher pops up, and the game only starts once Start is pressed there.
+        let play = matches!(act, Act::Task("Play", _) | Act::PlayServer(_));
+        if play && self.task.is_none() && self.profile.vodka_told != Some(true) && self.is_vodka() {
+            let server = match &act {
+                Act::PlayServer(card) => Some(card.name.clone()),
+                _ => Some(self.server.trim().to_owned()).filter(|s| self.join && !s.is_empty()),
+            };
+            self.dialog = Some(Dialog::VodkaFirstPlay { server, then: Box::new(act) });
+            return;
+        }
         match act {
+            Act::VodkaGo => {
+                if let Some(Dialog::VodkaFirstPlay { then, .. }) = self.dialog.take() {
+                    self.profile.vodka_told = Some(true);
+                    self.save();
+                    self.apply(*then, ctx);
+                }
+            }
             Act::Tab(t) => {
                 self.tab = t;
                 if t == Tab::Forge {
@@ -1672,7 +1694,7 @@ impl App {
                 acts.push(Act::Task("Play", Opts::default()));
             }
             let mut what = vec!["Installs or updates SixM".to_owned()];
-            what.push(if vodka { "opens VODKA's launcher (press Play there)".into() } else { "starts the game".into() });
+            what.push(if vodka { "opens VODKA's launcher (press Start there)".into() } else { "starts the game".into() });
             let server = self.server.trim();
             if self.join && !server.is_empty() {
                 what.push(format!("joins {server}"));
@@ -1708,8 +1730,9 @@ impl App {
                         ui.add(
                             egui::Label::new(
                                 RichText::new(
-                                    "Needed once. VODKA's settings are backed up first; your graphics, saves and \
-                                     shader cache stay as they are. Play opens VODKA's launcher: press Play there.",
+                                    "On unless you untick it: VODKA loads GameRoo's SixM from this folder. Done once; \
+                                     VODKA's settings are backed up first, and your graphics, saves and shader cache \
+                                     stay as they are. Play opens VODKA's launcher: press Start there.",
                                 )
                                 .small()
                                 .color(MUTED),
@@ -2314,6 +2337,46 @@ impl App {
                         if cancel(ui) {
                             acts.push(Act::CloseDialog);
                         }
+                    }
+                    Dialog::VodkaFirstPlay { server, .. } => {
+                        ui.label(display("Playing with VODKA", 28.0).color(TEXT));
+                        ui.label(RichText::new("GameRoo runs on VODKA, which has a launcher of its own. Here's what happens next:").color(MUTED));
+                        ui.add_space(S1 / 2.0);
+                        let joins = match server {
+                            Some(s) => format!("The game starts and joins {s} by itself."),
+                            None => "The game starts.".to_owned(),
+                        };
+                        let steps = [
+                            "GameRoo gets SixM ready and opens VODKA's launcher.".to_owned(),
+                            "VODKA's launcher pops up: press START there.".to_owned(),
+                            joins,
+                        ];
+                        for (n, step) in steps.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = S2;
+                                let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                                let fill = if n == 1 { ACCENT } else { CARD };
+                                ui.painter().rect_filled(rect, 0.0, fill);
+                                if n != 1 {
+                                    ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, LINE_STRONG), egui::StrokeKind::Inside);
+                                }
+                                let num = if n == 1 { ON_ACCENT } else { TEXT };
+                                ui.painter().text(rect.center(), Align2::CENTER_CENTER, (n + 1).to_string(), FontId::new(16.0, FontFamily::Name(DISPLAY.into())), num);
+                                let text = RichText::new(step).color(if n == 1 { TEXT } else { MUTED });
+                                ui.add(egui::Label::new(if n == 1 { text.strong() } else { text }).wrap());
+                            });
+                        }
+                        ui.add_space(S1 / 2.0);
+                        ui.label(RichText::new("VODKA's launcher opens every time you press Play. This note only shows once.").color(FAINT).small());
+                        ui.add_space(S1);
+                        ui.horizontal(|ui| {
+                            if ui.add(primary("Got it, continue", 15.0)).on_hover_text("Enter").clicked() || enter {
+                                acts.push(Act::VodkaGo);
+                            }
+                            if ui.add(quiet("Cancel")).clicked() {
+                                acts.push(Act::CloseDialog);
+                            }
+                        });
                     }
                     Dialog::ServerLog { text } => {
                         ui.set_width(640.0);
