@@ -284,7 +284,7 @@ const $ = (id) => document.getElementById(id);
 const KEY = "gameroo-admin-token";
 let users = [];
 let myId = null;
-const MODES = [["tdm", "Team Deathmatch"], ["gg", "Gun Game"], ["mvb", "Trucks vs Bikes"], ["hp", "Hot Potato"], ["icm", "Ice Cream Man"], ["ttt", "TTT"], ["br", "Battle Royale"]];
+const MODES = [["tdm", "Team Deathmatch"], ["gg", "Gun Game"], ["mvb", "Trucks vs Bikes"], ["hp", "Hot Potato"], ["icm", "Ice Cream Man"], ["ttt", "TTT"], ["br", "Battle Royale"], ["ph", "Prop Hunt"]];
 let community = [];
 let published = {};
 const ROLES = [["player", "Player"], ["mapper", "Map maker"], ["admin", "Admin"], ["super_admin", "Super admin"]];

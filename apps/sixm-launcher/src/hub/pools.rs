@@ -33,18 +33,21 @@ pub(crate) struct Mode {
     pub name: &'static str,
     /// Needs a play area (3 or more corners).
     pub area: bool,
+    /// Plays on any map with a spawn, whatever its team (gameroo's `any_map`).
+    pub any_spawn: bool,
     pub points: &'static [Point],
 }
 
 pub(crate) const MODES: &[Mode] = &[
-    Mode { id: "tdm", name: "Team Deathmatch", area: false, points: &[need(1, "Red spawn"), need(2, "Blue spawn")] },
-    Mode { id: "gg", name: "Gun Game", area: false, points: &[need(1, "Player spawn")] },
-    Mode { id: "mvb", name: "Trucks vs Bikes", area: false, points: &[need(1, "Truck spawn"), need(2, "Bike spawn")] },
-    Mode { id: "hp", name: "Hot Potato", area: false, points: &[need(1, "Driver spawn")] },
+    Mode { id: "tdm", name: "Team Deathmatch", area: false, any_spawn: false, points: &[need(1, "Red spawn"), need(2, "Blue spawn")] },
+    Mode { id: "gg", name: "Gun Game", area: false, any_spawn: false, points: &[need(1, "Player spawn")] },
+    Mode { id: "mvb", name: "Trucks vs Bikes", area: false, any_spawn: false, points: &[need(1, "Truck spawn"), need(2, "Bike spawn")] },
+    Mode { id: "hp", name: "Hot Potato", area: false, any_spawn: false, points: &[need(1, "Driver spawn")] },
     Mode {
         id: "icm",
         name: "Ice Cream Man",
         area: false,
+        any_spawn: false,
         points: &[
             need(1, "Van spawn"),
             need(2, "Kid spawn"),
@@ -52,8 +55,9 @@ pub(crate) const MODES: &[Mode] = &[
             Point { team: 4, label: "Checkpoint", special: true, required: false },
         ],
     },
-    Mode { id: "ttt", name: "TTT", area: false, points: &[need(1, "Player spawn")] },
-    Mode { id: "br", name: "Battle Royale", area: true, points: &[need(1, "Player spawn")] },
+    Mode { id: "ttt", name: "TTT", area: false, any_spawn: false, points: &[need(1, "Player spawn")] },
+    Mode { id: "br", name: "Battle Royale", area: true, any_spawn: false, points: &[need(1, "Player spawn")] },
+    Mode { id: "ph", name: "Prop Hunt", area: false, any_spawn: true, points: &[] },
 ];
 
 /// A mode's name, or its id if it isn't one of [`MODES`].
@@ -70,6 +74,9 @@ pub(crate) fn missing(map: &Value, mode: &str) -> Vec<String> {
     let spawns = |team: u64| of("spawn").filter(|m| m.get("team").and_then(Value::as_u64).unwrap_or(0) == team).count();
     let any = spawns(0);
     let mut out = Vec::new();
+    if mode.any_spawn && of("spawn").count() == 0 {
+        out.push("a player spawn (any team)".to_owned());
+    }
     if mode.area && of("corner").count() < 3 {
         out.push("a play area (3 or more corners)".to_owned());
     }
@@ -308,6 +315,10 @@ mod tests {
         assert!(missing(&any, "tdm").is_empty());
         assert!(missing(&any, "icm").is_empty(), "the finish line and checkpoint are optional");
         assert_eq!(missing(&any, "br"), vec!["a play area (3 or more corners)"]);
+        // Prop Hunt plays any map with a spawn, whatever its team.
+        assert_eq!(missing(&bare, "ph"), vec!["a player spawn (any team)"]);
+        assert!(missing(&any, "ph").is_empty() && missing(&map(vec![spawn(2)]), "ph").is_empty());
+        assert_eq!(mode_name("ph"), "Prop Hunt");
         let mut with_area = bare.clone();
         with_area["markers"].as_array_mut().unwrap().push(spawn(0));
         assert!(missing(&with_area, "br").is_empty());
