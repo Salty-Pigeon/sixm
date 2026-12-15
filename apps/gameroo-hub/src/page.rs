@@ -83,6 +83,9 @@ p{color:#a8a8a8}
 .lead{font-size:18px;margin:12px 0 8px}
 a.button{display:inline-block;margin-top:8px;padding:14px 28px;background:#f5c518;color:#0b0b0c;font-weight:700;font-size:20px;text-decoration:none;text-transform:uppercase;letter-spacing:1px}
 a.button:hover{background:#ffd84d}
+.about{margin-top:14px;color:#8a8a8a;font-size:13px;line-height:1.6}
+.about code{color:#d0d0d0;word-break:break-all}
+.about a{color:#f5c518}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:28px 0 8px}
 .stat{background:#151517;padding:12px 14px;border-top:3px solid #333}
 .stat.hot{border-top-color:#f5c518}
@@ -154,7 +157,7 @@ footer{margin-top:56px;color:#555;font-size:13px}
 
 /// The page for the `stable` manifest (if there is one) and the live listings.
 /// `accounts`: `None` when accounts are off, else whether new ones may be made.
-pub fn front(name: &str, stable: Option<&Channel>, live: &[LiveEntry], accounts: Option<bool>) -> String {
+pub fn front(name: &str, stable: Option<&Channel>, live: &[LiveEntry], accounts: Option<bool>, source: Option<&str>) -> String {
     let name = escape(name);
     let chip = if accounts.is_some() { "<a class=\"chip\" id=\"chip\" href=\"#account\">Sign in</a>" } else { "" };
     let mut html = format!(
@@ -163,8 +166,18 @@ pub fn front(name: &str, stable: Option<&Channel>, live: &[LiveEntry], accounts:
     );
     match stable {
         Some(m) => {
-            if m.package.is_some() {
+            if let Some(p) = &m.package {
                 html.push_str("<p class=\"lead\">Download the launcher, unzip it anywhere, and run it: it keeps the game up to date.</p>\n<a class=\"button\" href=\"/download\">Download</a>\n");
+                // What a careful player checks before running a download.
+                html.push_str(&format!(
+                    "<p class=\"about\">SHA-256 of {}: <code>{}</code><br>The launcher isn't signed yet, so Windows may say it doesn't know the app: choose \u{201c}More info\u{201d}, then \u{201c}Run anyway\u{201d}.",
+                    escape(&p.file.name),
+                    escape(&p.file.sha256)
+                ));
+                if let Some(source) = source.filter(|s| s.starts_with("https://")) {
+                    html.push_str(&format!("<br>Open source (GPL-3.0-or-later): <a href=\"{}\" rel=\"noopener\">the source code</a>.", escape(source)));
+                }
+                html.push_str("</p>\n");
             } else {
                 html.push_str("<p class=\"lead\">No download yet.</p>\n");
             }
@@ -504,20 +517,35 @@ mod tests {
         let mut m = Channel::new("stable", 1, 1);
         m.servers.push(gameroo_channel::Server { key: "a".repeat(64), name: "<script>&\"x'".into(), region: Some("<EU>".into()), join: "a.example.com:1".into(), fingerprint: "b".repeat(64) });
         m.notes = "<i>new</i>".into();
-        let html = front("Roo <b>", Some(&m), &[], Some(true));
+        let html = front("Roo <b>", Some(&m), &[], Some(true), None);
         assert!(!html.contains("<script>&") && !html.contains("Roo <b>") && !html.contains("<EU>") && !html.contains("<i>new"));
         assert!(html.contains("Roo &lt;b&gt;") && html.contains("&lt;script&gt;&amp;&quot;x&#39;") && html.contains("Offline") && html.contains("0/1"));
         assert!(html.contains("data-ping=\"https://a.example.com/ping\""));
     }
 
     #[test]
+    fn the_download_says_what_it_is() {
+        let mut m = Channel::new("stable", 1, 1);
+        m.package = Some(gameroo_channel::Package { file: gameroo_channel::FileRef { name: "Roo.zip".into(), sha256: "c".repeat(64), size: 1 } });
+        // The file's hash, the unsigned-app note, and the source when it is an https address.
+        let html = front("Roo", Some(&m), &[], None, Some("https://example.com/roo?a=1&b=2"));
+        assert!(html.contains(&format!("SHA-256 of Roo.zip: <code>{}</code>", "c".repeat(64))) && html.contains("Run anyway"));
+        assert!(html.contains("href=\"https://example.com/roo?a=1&amp;b=2\""));
+        for none in [None, Some("javascript:alert(1)"), Some("http://example.com")] {
+            assert!(!front("Roo", Some(&m), &[], None, none).contains("Open source"));
+        }
+        // No download: nothing to say about it.
+        assert!(!front("Roo", Some(&Channel::new("stable", 1, 1)), &[], None, None).contains("SHA-256"));
+    }
+
+    #[test]
     fn the_account_section_follows_the_config() {
         let m = Channel::new("stable", 1, 1);
-        let off = front("Roo", Some(&m), &[], None);
+        let off = front("Roo", Some(&m), &[], None, None);
         assert!(!off.contains("id=\"signin\"") && !off.contains("id=\"chip\""));
-        let closed = front("Roo", Some(&m), &[], Some(false));
+        let closed = front("Roo", Some(&m), &[], Some(false), None);
         assert!(closed.contains("id=\"signin\"") && !closed.contains("id=\"create\"") && !closed.contains("tab-create"));
-        let open = front("Roo", Some(&m), &[], Some(true));
+        let open = front("Roo", Some(&m), &[], Some(true), None);
         assert!(open.contains("id=\"create\" hidden") && open.contains("/page.js") && open.contains("id=\"chip\""));
     }
 

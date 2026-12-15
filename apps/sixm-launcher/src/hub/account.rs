@@ -649,6 +649,7 @@ mod tests {
             max_file_mib: 1,
             accounts: true,
             registration_open: true,
+            source: None,
         };
         format!("http://{}", gameroo_hub::serve::spawn(config).unwrap())
     }

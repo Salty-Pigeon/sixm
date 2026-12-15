@@ -30,6 +30,7 @@ pub(crate) fn hub(name: &str, servers: Vec<String>) -> Hub {
         max_file_mib: 1,
         accounts: true,
         registration_open: true,
+        source: None,
     };
     let at = serve::spawn(config).unwrap();
     // Answering (its store made) before a test opens the store too.

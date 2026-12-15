@@ -39,6 +39,10 @@ pub struct Config {
     /// Whether new accounts may be made (sign-in still works when closed).
     #[serde(default = "yes")]
     pub registration_open: bool,
+    /// Where this hub's and its launcher's source code is (an `https://`
+    /// address): linked beside the download. None: no link.
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 fn yes() -> bool {

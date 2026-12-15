@@ -38,6 +38,7 @@ Build it with `cargo build --release -p gameroo-hub`.
    max_file_mib = 128
    accounts = true                  # player accounts (default true)
    registration_open = true         # new accounts may be made (default true)
+   source = "https://github.com/Salty-Pigeon/sixm"   # linked beside the download; omit for no link
    ```
 
    - `trusted_proxy` takes IPs or CIDRs, comma separated, or `loopback`.

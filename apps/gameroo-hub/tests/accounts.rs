@@ -36,6 +36,7 @@ fn config(data: PathBuf, accounts: bool, registration_open: bool) -> Config {
         max_file_mib: 1,
         accounts,
         registration_open,
+        source: None,
     }
 }
 

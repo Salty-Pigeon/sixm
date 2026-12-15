@@ -35,6 +35,7 @@ fn start(name: &str) -> Hub {
         max_file_mib: 1,
         accounts: true,
         registration_open: true,
+        source: None,
     };
     let at = serve::spawn(config).unwrap();
     Hub { url: format!("http://{at}"), dir, server }

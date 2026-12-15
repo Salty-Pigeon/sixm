@@ -482,7 +482,7 @@ async fn front(State(hub): Shared, ConnectInfo(peer): Peer, headers: HeaderMap) 
     let stable = hub.stable();
     let accounts = hub.config.accounts.then_some(hub.config.registration_open);
     let manifest = stable.as_ref().map(|(m, _)| m);
-    let html = page::front(&hub.config.name, manifest, &hub.listings(), accounts);
+    let html = page::front(&hub.config.name, manifest, &hub.listings(), accounts, hub.config.source.as_deref());
     page::secured(axum::response::Html(html).into_response(), &manifest.map(page::ping_origins).unwrap_or_default())
 }
 
