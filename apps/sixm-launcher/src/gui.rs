@@ -489,7 +489,8 @@ enum Dialog {
     /// The first Play with VODKA: how it goes, then the Play asked for.
     VodkaFirstPlay { server: Option<String>, then: Box<Act> },
     /// Publish a map into gamemodes' pools: the ones ticked.
-    Publish { id: String, name: String, modes: Vec<String>, unsaved: bool },
+    /// `checks`: per mode, what the saved map still needs (empty: ready); None if it couldn't be read.
+    Publish { id: String, name: String, modes: Vec<String>, unsaved: bool, checks: Option<Vec<Vec<String>>> },
 }
 
 /// A short note at the bottom, maybe with Undo.
@@ -638,6 +639,8 @@ enum Act {
     Publish { id: String, modes: Vec<String> },
     /// Take a map out of every pool.
     Unpublish(String),
+    /// Back from the Pools view to the map library.
+    ShowLibrary,
 }
 
 struct Forge {
@@ -649,6 +652,8 @@ struct Forge {
     search: String,
     sort: Sort,
     show_trash: bool,
+    /// The Pools view: each gamemode's published maps.
+    show_pools: bool,
     selected: Option<String>,
     /// Open in Forge is waiting for the server to come up.
     pending: bool,
@@ -794,6 +799,7 @@ impl App {
                 search: String::new(),
                 sort: Sort::Recent,
                 show_trash: false,
+                show_pools: false,
                 selected: None,
                 pending: false,
                 exe: None,
@@ -1311,7 +1317,7 @@ impl App {
         }
         match act {
             Act::Publish { id, mut modes } => {
-                modes.sort_by_key(|m| pools::MODES.iter().position(|(id, _)| id == m).unwrap_or(usize::MAX));
+                modes.sort_by_key(|m| pools::MODES.iter().position(|x| x.id == m).unwrap_or(usize::MAX));
                 let token = self.account.as_ref().and_then(Account::token);
                 match (token, self.forge.store.load(&id)) {
                     (None, _) => self.note(Tone::Bad, "Sign in to publish maps.".into()),
@@ -1322,6 +1328,10 @@ impl App {
                         }
                     }
                 }
+            }
+            Act::ShowLibrary => {
+                self.forge.show_pools = false;
+                self.forge.show_trash = false;
             }
             Act::Unpublish(id) => match self.account.as_ref().and_then(Account::token) {
                 None => self.note(Tone::Bad, "Sign in to publish maps.".into()),
@@ -2195,11 +2205,19 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 let trash = format!("Trash ({})", self.forge.trash.len());
-                if segment(ui, &trash, self.forge.show_trash).clicked() {
+                if segment(ui, &trash, self.forge.show_trash && !self.forge.show_pools).clicked() {
                     self.forge.show_trash = true;
+                    self.forge.show_pools = false;
                 }
-                if segment(ui, "Maps", !self.forge.show_trash).clicked() {
+                if self.pools.is_some()
+                    && segment(ui, "Pools", self.forge.show_pools).on_hover_text("Each gamemode's published maps, on the official servers").clicked()
+                {
+                    self.forge.show_pools = true;
                     self.forge.show_trash = false;
+                }
+                if segment(ui, "Maps", !self.forge.show_trash && !self.forge.show_pools).clicked() {
+                    self.forge.show_trash = false;
+                    self.forge.show_pools = false;
                 }
             });
         });
@@ -2208,6 +2226,13 @@ impl App {
             ui.label(RichText::new(format!("{inbox} imported map(s) waiting: Forge adds them when its server next starts.")).color(MUTED).small());
         }
         ui.add_space(S2);
+        if self.forge.show_pools {
+            if let Some(p) = self.pools.as_mut() {
+                p.refresh();
+            }
+            egui::ScrollArea::vertical().id_salt("pools").auto_shrink([false, false]).show(ui, |ui| self.pools_view(ui, acts));
+            return search_left;
+        }
         let list = self.shown();
         let now = store::now_ms();
         egui::ScrollArea::vertical().id_salt("maps").auto_shrink([false, false]).show(ui, |ui| {
@@ -2221,6 +2246,76 @@ impl App {
             }
         });
         search_left
+    }
+
+    /// The Pools view: per gamemode, the maps published into its pool and
+    /// whether each is ready for it (what the servers' vote can offer).
+    fn pools_view(&self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+        let Some(p) = self.pools.as_ref() else { return };
+        let Some(list) = p.list.as_ref() else {
+            let text = p.error.clone().unwrap_or_else(|| "Asking the hub…".to_owned());
+            ui.label(RichText::new(text).color(MUTED));
+            return;
+        };
+        ui.label(
+            RichText::new("What the official servers play: each gamemode's map pool. A map is only offered for a mode it's ready for. The servers pick up changes within a minute.")
+                .color(MUTED),
+        );
+        ui.add_space(S2);
+        let search = self.forge.search.trim().to_lowercase();
+        for mode in pools::MODES {
+            let maps: Vec<&pools::Published> = list
+                .values()
+                .filter(|m| m.modes.iter().any(|x| x == mode.id))
+                .filter(|m| search.is_empty() || m.name.to_lowercase().contains(&search))
+                .collect();
+            let ready = maps
+                .iter()
+                .filter(|m| p.checks.get(&m.id).and_then(|(_, c)| c.as_ref()).and_then(|c| c.get(mode.id)).is_some_and(Vec::is_empty))
+                .count();
+            ui.horizontal(|ui| {
+                ui.label(display(mode.name, 20.0).color(TEXT));
+                let (color, text) = match (maps.len(), ready) {
+                    (0, _) => (FAINT, "no maps".to_owned()),
+                    (n, r) if r == n => (GOOD, format!("{n} map{}", if n == 1 { "" } else { "s" })),
+                    (n, r) => (WARN, format!("{r} of {n} ready")),
+                };
+                ui.label(RichText::new(text).color(color).small());
+            });
+            if maps.is_empty() {
+                ui.label(RichText::new("Nothing published for this mode: the vote won't offer it.").color(FAINT).small());
+            }
+            for m in maps {
+                Frame::new().fill(CARD).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::symmetric(S3 as i8, S1 as i8 + 2)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(&m.name).color(TEXT).strong());
+                            let check = p.checks.get(&m.id).map(|(_, c)| c.as_ref().and_then(|c| c.get(mode.id)));
+                            let (color, text) = match check {
+                                None => (FAINT, "Checking…".to_owned()),
+                                Some(None) => (WARN, "Couldn't read it to check".to_owned()),
+                                Some(Some(need)) if need.is_empty() => (GOOD, "✓ Ready".to_owned()),
+                                Some(Some(need)) => (WARN, format!("Not offered: {}", pools::needs_text(need).to_lowercase())),
+                            };
+                            ui.add(egui::Label::new(RichText::new(text).color(color).small()).wrap());
+                            ui.label(RichText::new(format!("by {}", m.by)).color(FAINT).small());
+                        });
+                        let mine = self.forge.library.iter().any(|x| x.id == m.id);
+                        if mine && self.publisher() {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.add(ghost("Open in library")).clicked() {
+                                    acts.push(Act::Select(m.id.clone()));
+                                    acts.push(Act::ShowLibrary);
+                                }
+                            });
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+            }
+            ui.add_space(S3);
+        }
     }
 
     fn empty_state(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>, busy: bool) {
@@ -2329,7 +2424,8 @@ impl App {
                                         let live = self.pools.as_ref().map_or(Vec::new(), |p| p.modes(&m.id).to_vec());
                                         let label = if live.is_empty() { "Publish…" } else { "Map pools…" };
                                         if ui.add(ghost(label)).on_hover_text("Put this map in the official servers' gamemode map pools").clicked() {
-                                            acts.push(Act::Dialog(Dialog::Publish { id: m.id.clone(), name: m.name.clone(), modes: live, unsaved: m.autosave }));
+                                            let checks = self.forge.store.load(&m.id).ok().map(|map| pools::MODES.iter().map(|x| pools::missing(&map, x.id)).collect());
+                                            acts.push(Act::Dialog(Dialog::Publish { id: m.id.clone(), name: m.name.clone(), modes: live, unsaved: m.autosave, checks }));
                                         }
                                     }
                                     if w(ui, danger("Delete")) {
@@ -2472,7 +2568,7 @@ impl App {
                             acts.push(Act::CloseDialog);
                         }
                     }
-                    Dialog::Publish { id, name, modes, unsaved } => {
+                    Dialog::Publish { id, name, modes, unsaved, checks } => {
                         ui.horizontal(|ui| {
                             ui.label(display("Publish", 28.0).color(TEXT));
                             ui.label(display_name(name, 28.0).color(MUTED));
@@ -2483,18 +2579,50 @@ impl App {
                                 .small(),
                         );
                         if *unsaved {
-                            ui.label(RichText::new("Forge has unsaved work on this map: the last saved version is what gets published.").color(WARN).small());
+                            ui.add_space(S1 / 2.0);
+                            Frame::new().fill(CARD).stroke(Stroke::new(1.0, WARN)).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(RichText::new("This map has unsaved changes in Forge").color(WARN).strong());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("Publish sends the last saved version, without them. Save in Forge first (Ctrl+S, or the menu's Save), then publish.")
+                                            .color(TEXT)
+                                            .small(),
+                                    )
+                                    .wrap(),
+                                );
+                            });
                         }
                         ui.add_space(S1 / 2.0);
-                        for (mid, mname) in pools::MODES {
-                            let mut on = modes.iter().any(|m| m == mid);
-                            if ui.checkbox(&mut on, *mname).changed() {
-                                if on {
-                                    modes.push((*mid).to_owned());
-                                } else {
-                                    modes.retain(|m| m != mid);
+                        let mut blocked: Vec<&str> = Vec::new();
+                        for (k, mode) in pools::MODES.iter().enumerate() {
+                            let need = checks.as_ref().and_then(|c| c.get(k)).cloned().unwrap_or_default();
+                            let mut on = modes.iter().any(|m| m == mode.id);
+                            ui.horizontal(|ui| {
+                                // A mode the map isn't ready for can't be ticked (only unticked).
+                                if ui.add_enabled(need.is_empty() || on, egui::Checkbox::new(&mut on, mode.name)).changed() {
+                                    if on {
+                                        modes.push(mode.id.to_owned());
+                                    } else {
+                                        modes.retain(|m| m != mode.id);
+                                    }
                                 }
+                                if checks.is_some() {
+                                    if need.is_empty() {
+                                        ui.label(RichText::new("✓ ready").color(GOOD).small());
+                                    } else {
+                                        ui.add(egui::Label::new(RichText::new(pools::needs_text(&need)).color(WARN).small()).wrap());
+                                    }
+                                }
+                            });
+                            if on && !need.is_empty() {
+                                blocked.push(mode.name);
                             }
+                        }
+                        if checks.is_none() {
+                            ui.label(RichText::new("The saved map couldn't be read to check it.").color(WARN).small());
+                        } else {
+                            ui.label(RichText::new("Checked on the last saved version. An any-team spawn counts for every team.").color(FAINT).small());
                         }
                         let live = pools.is_some_and(|p| !p.modes(id).is_empty());
                         if live {
@@ -2503,9 +2631,14 @@ impl App {
                         ui.add_space(S1);
                         ui.horizontal(|ui| {
                             let label = if pools_busy { "Publishing…" } else if live { "Publish again" } else { "Publish" };
+                            let why = if modes.is_empty() {
+                                "Tick at least one gamemode".to_owned()
+                            } else {
+                                format!("It isn't ready for {}: untick it, or add what it needs in Forge", blocked.join(", "))
+                            };
                             if ui
-                                .add_enabled(!modes.is_empty() && !pools_busy, primary(label, 15.0))
-                                .on_disabled_hover_text("Tick at least one gamemode")
+                                .add_enabled(!modes.is_empty() && blocked.is_empty() && !pools_busy, primary(label, 15.0))
+                                .on_disabled_hover_text(why)
                                 .clicked()
                             {
                                 acts.push(Act::Publish { id: id.clone(), modes: modes.clone() });
