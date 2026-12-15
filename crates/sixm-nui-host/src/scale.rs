@@ -19,6 +19,13 @@ fn menu_zoom((w, h): (i32, i32), raster: f64, overlay: bool) -> Option<f64> {
     Some(zoom)
 }
 
+/// GameRoo fork: a resource's page, laid out in CSS pixels for 1080p, is as
+/// big on the screen at any resolution: the same 1080p-relative zoom as
+/// SixM's pages, without their console-fit rule.
+fn resource_zoom(client: (i32, i32), raster: f64) -> Option<f64> {
+    menu_zoom(client, raster, false)
+}
+
 // Retain the compact 1280x720 layout, including the integer quarter-height
 // console. If the proposed enlargement would clip it, keep main's zoom.
 fn overlay_fits((w, h): (i32, i32), scale: f64) -> bool {
@@ -59,8 +66,10 @@ const REREAD: std::time::Duration = std::time::Duration::from_secs(2);
 pub struct MenuScale {
     controller: ICoreWebView2Controller3,
     overlay: bool,
-    /// SixM's own pages take the 1080p-relative zoom; a resource's page
-    /// keeps WebView2's monitor scale, and both take the player's size.
+    /// SixM's own pages and resources' pages both take the 1080p-relative
+    /// zoom (GameRoo fork: resources' pages used to keep only WebView2's
+    /// monitor scale, so a page made for 1080p was small at 1440p and 4K),
+    /// and both take the player's size.
     menu: bool,
     last: Option<f64>,
     size: Option<u32>,
@@ -108,10 +117,8 @@ impl MenuScale {
             if self.controller.RasterizationScale(&mut raster).is_ok()
                 && let Some(zoom) = if self.menu {
                     menu_zoom(client, raster, self.overlay)
-                } else if raster.is_finite() && raster > 0.0 {
-                    Some(1.0)
                 } else {
-                    None
+                    resource_zoom(client, raster)
                 }
             {
                 let zoom = with_player_size(zoom, self.size);
@@ -149,7 +156,19 @@ impl MenuScale {
 
 #[cfg(test)]
 mod tests {
-    use super::menu_zoom;
+    use super::{menu_zoom, resource_zoom};
+
+    #[test]
+    fn resource_pages_scale_from_1080p_like_sixms() {
+        // At 100% monitor scale: 1440p is 4/3 bigger, 4K twice; at 150% the
+        // monitor scale already covers 1440p.
+        assert_eq!(resource_zoom((1920, 1080), 1.0), Some(1.0));
+        assert_eq!(resource_zoom((2560, 1440), 1.0), Some(4.0 / 3.0));
+        assert_eq!(resource_zoom((3840, 2160), 1.0), Some(2.0));
+        assert_eq!(resource_zoom((2560, 1440), 1.5), Some(1.0));
+        assert_eq!(resource_zoom((1280, 720), 1.0), Some(1.0));
+        assert_eq!(resource_zoom((0, 0), 1.0), None);
+    }
 
     #[test]
     fn directory_only_enlarges_beyond_the_monitor_scale() {
