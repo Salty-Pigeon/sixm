@@ -385,7 +385,7 @@ The `forge` resource and `sixm-server.exe` go into `%LOCALAPPDATA%\GameRooLaunch
 ### Settings
 
 - Shows the hub status, the channel, installed versions, the manifest's age and notes, and **Check for updates**.
-- Developer section, closed by default: a different hub, the channel, direct connect, and the `forge` resource and `sixm-server.exe` folders to use instead of the downloaded ones.
+- Developer section, closed by default: a different hub, the channel and direct connect. Forge always runs the launcher's own `forge` resource and `sixm-server.exe` (downloaded, or the seed shipped with it); Repair under GameRoo hub downloads them again.
 
 ### Account
 

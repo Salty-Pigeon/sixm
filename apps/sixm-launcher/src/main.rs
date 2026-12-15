@@ -15,7 +15,7 @@ mod vodka;
 
 /// The launcher's own release: a plain counter, raised for every launcher
 /// that goes out on the hub. A channel offering a higher one replaces it.
-pub const LAUNCHER_RELEASE: u32 = 8;
+pub const LAUNCHER_RELEASE: u32 = 9;
 
 /// Where `say!` also goes: the window's log, while a task runs from it.
 static SINK: std::sync::Mutex<Option<std::sync::mpsc::Sender<String>>> = std::sync::Mutex::new(None);
@@ -80,10 +80,6 @@ struct Profile {
     window: Option<[f32; 2]>,
     /// The window's tab when it was last closed: "play", "forge" or "settings".
     tab: Option<String>,
-    /// The `sixm-server.exe` Forge runs on, over the one found.
-    forge_server: Option<PathBuf>,
-    /// The `forge` resource's folder, over the one found.
-    forge_resource: Option<PathBuf>,
     /// Developer: a hub other than the one built in.
     hub: Option<String>,
     /// Developer: the hub's channel (`stable` when unset).
@@ -1387,7 +1383,7 @@ mod tests {
         assert_eq!(old.server.as_deref(), Some("1.2.3.4:7777"));
         // The old `vodka_mods` (saved false whether chosen or not) no longer turns it off.
         assert!(old.vodka_mods_off.is_none() && old.vodka_told.is_none() && old.vodka_show_launcher.is_none());
-        assert!(old.window.is_none() && old.tab.is_none() && old.recent_servers.is_none() && old.forge_server.is_none());
+        assert!(old.window.is_none() && old.tab.is_none() && old.recent_servers.is_none());
         let p = Profile {
             window: Some([800.0, 600.0]),
             tab: Some("forge".into()),

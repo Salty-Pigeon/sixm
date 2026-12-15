@@ -65,33 +65,25 @@ pub(crate) fn server_candidates(launcher: &Path) -> Vec<PathBuf> {
     list
 }
 
-/// The server to start: the one chosen in Settings (Developer), else the
-/// one downloaded from the hub or shipped as the seed (`content`, the
-/// content store's folder), else the first found.
-pub(crate) fn find_server(chosen: Option<&Path>, launcher: &Path, content: &Path) -> Option<PathBuf> {
-    match chosen {
-        Some(p) => crate::is_exe(p).then(|| p.to_owned()),
-        None => crate::hub::content::server_exe(content, launcher)
-            .filter(|p| crate::is_exe(p))
-            .or_else(|| server_candidates(launcher).into_iter().find(|p| crate::is_exe(p))),
-    }
+/// The server to start: the one downloaded from the hub or shipped as the
+/// seed (`content`, the content store's folder), else the first found.
+pub(crate) fn find_server(launcher: &Path, content: &Path) -> Option<PathBuf> {
+    crate::hub::content::server_exe(content, launcher)
+        .filter(|p| crate::is_exe(p))
+        .or_else(|| server_candidates(launcher).into_iter().find(|p| crate::is_exe(p)))
 }
 
 fn is_resource(p: &Path) -> bool {
     p.is_absolute() && p.join("resource.toml").is_file()
 }
 
-/// The `forge` resource's source: chosen in Settings (Developer), else the
-/// one downloaded from the hub or shipped as the seed, else `forge\` beside
-/// the launcher, else `GAMEROO_FORGE_RESOURCE`.
-pub(crate) fn find_resource(chosen: Option<&Path>, launcher: &Path, content: &Path) -> Option<PathBuf> {
-    if let Some(p) = chosen {
-        return is_resource(p).then(|| p.to_owned());
-    }
+/// The `forge` resource's source: always the launcher's own, the one
+/// downloaded from the hub or shipped as the seed, else `forge\` beside the
+/// launcher. (Never a folder of one's own: that once kept a PC on an old Forge.)
+pub(crate) fn find_resource(launcher: &Path, content: &Path) -> Option<PathBuf> {
     crate::hub::content::forge_resource(content, launcher)
         .filter(|p| is_resource(p))
         .or_else(|| launcher.parent().map(|d| d.join(RESOURCE)).filter(|p| is_resource(p)))
-        .or_else(|| crate::env_path("GAMEROO_FORGE_RESOURCE").filter(|p| is_resource(p)))
 }
 
 /// What the sync leaves alone: the maps (`data/`) and the resource's own
@@ -530,53 +522,46 @@ mod tests {
         let launcher = root.join("repo/target/debug/sixm-launcher.exe");
         let content = root.join("local/content");
         fs::create_dir_all(launcher.parent().unwrap()).unwrap();
-        assert_eq!(find_server(None, &launcher, &content), None);
+        assert_eq!(find_server(&launcher, &content), None);
         let dev = root.join("repo/target/release").join(EXE);
         fs::create_dir_all(dev.parent().unwrap()).unwrap();
         fs::write(&dev, []).unwrap();
-        assert_eq!(find_server(None, &launcher, &content), Some(dev.clone()));
+        assert_eq!(find_server(&launcher, &content), Some(dev.clone()));
         let up = root.join("repo/target").join(EXE);
         fs::write(&up, []).unwrap();
-        assert_eq!(find_server(None, &launcher, &content), Some(up));
+        assert_eq!(find_server(&launcher, &content), Some(up));
         let beside = launcher.with_file_name(EXE);
         fs::write(&beside, []).unwrap();
-        assert_eq!(find_server(None, &launcher, &content), Some(beside));
+        assert_eq!(find_server(&launcher, &content), Some(beside));
         // The seed beside the launcher, then a download, come first.
         let seed = launcher.with_file_name("content").join("server").join(EXE);
         fs::create_dir_all(seed.parent().unwrap()).unwrap();
         fs::write(&seed, []).unwrap();
-        assert_eq!(find_server(None, &launcher, &content), Some(seed));
+        assert_eq!(find_server(&launcher, &content), Some(seed));
         let sha = "c".repeat(64);
         crate::hub::content::install(&content, crate::hub::content::Kind::Server, &sha, "18801", |d| {
             fs::write(d.join(EXE), b"MZ").map_err(|e| e.to_string())
         })
         .unwrap();
-        assert_eq!(find_server(None, &launcher, &content), Some(content.join("server").join(&sha).join(EXE)));
-        // A choice wins, if it is a program.
-        assert_eq!(find_server(Some(&dev), &launcher, &content), Some(dev));
-        assert_eq!(find_server(Some(&root.join("nothing.exe")), &launcher, &content), None);
+        assert_eq!(find_server(&launcher, &content), Some(content.join("server").join(&sha).join(EXE)));
     }
 
     #[test]
-    fn finds_the_resource_beside_the_launcher_or_chosen() {
+    fn finds_the_launchers_own_resource() {
         let t = tempfile::tempdir().unwrap();
         let launcher = t.path().join("sixm-launcher.exe");
         let content = t.path().join("local/content");
-        let chosen = t.path().join("elsewhere");
-        fs::create_dir_all(&chosen).unwrap();
-        assert_eq!(find_resource(Some(&chosen), &launcher, &content), None, "no resource.toml");
-        fs::write(chosen.join("resource.toml"), "").unwrap();
-        assert_eq!(find_resource(Some(&chosen), &launcher, &content), Some(chosen.clone()));
+        assert_eq!(find_resource(&launcher, &content), None);
         let beside = t.path().join(RESOURCE);
         fs::create_dir_all(&beside).unwrap();
+        assert_eq!(find_resource(&launcher, &content), None, "no resource.toml");
         fs::write(beside.join("resource.toml"), "").unwrap();
-        assert_eq!(find_resource(None, &launcher, &content), Some(beside));
+        assert_eq!(find_resource(&launcher, &content), Some(beside));
+        // The seed shipped with the launcher comes first.
         let seed = t.path().join("content").join(RESOURCE);
         fs::create_dir_all(&seed).unwrap();
         fs::write(seed.join("resource.toml"), "").unwrap();
-        assert_eq!(find_resource(None, &launcher, &content), Some(seed));
-        // The developer's choice still wins over the seed.
-        assert_eq!(find_resource(Some(&chosen), &launcher, &content), Some(chosen));
+        assert_eq!(find_resource(&launcher, &content), Some(seed));
     }
 
     /// A new `forge` from the hub (a resource zip, unpacked into the content
@@ -593,7 +578,7 @@ mod tests {
         let zip = gameroo_channel::resource::pack(&src).unwrap();
         let sha = gameroo_channel::sha256_hex(&zip);
         install(&content, Kind::Forge, &sha, "2", |d| crate::hub::format::unpack_resource(&zip, d)).unwrap();
-        let from = find_resource(None, &launcher, &content).unwrap();
+        let from = find_resource(&launcher, &content).unwrap();
         assert!(!from.join("data").exists(), "a resource zip never has data/");
         let ws = t.path().join("ws");
         let dest = resource_dir(&ws);

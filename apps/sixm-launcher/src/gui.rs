@@ -612,10 +612,6 @@ enum Act {
     Restore { id: String, ms: u64 },
     Import,
     Export(String),
-    PickServerExe,
-    ResetServerExe,
-    PickResource,
-    ResetResource,
     OpenFolder(PathBuf),
     ShowLog,
     Undo(String),
@@ -999,6 +995,16 @@ impl App {
         }
     }
 
+    /// Which Forge the server starts with: a downloaded version, or the one
+    /// shipped with the launcher.
+    fn forge_source(&self) -> String {
+        let Some(res) = &self.forge.resource else { return "No Forge found".into() };
+        match content::current(&content::root(&self.local), Kind::Forge) {
+            Some((c, dir)) if &dir == res => format!("Forge {}", c.version),
+            _ => format!("Forge from {}", res.display()),
+        }
+    }
+
     /// The running Forge server was started from files an update has since replaced.
     fn forge_outdated(&self) -> bool {
         self.forge.server.owns_files()
@@ -1008,8 +1014,8 @@ impl App {
     fn find_forge(&mut self) {
         let exe = launcher_exe();
         let store = content::root(&self.local);
-        self.forge.exe = server::find_server(self.profile.forge_server.as_deref(), &exe, &store);
-        self.forge.resource = server::find_resource(self.profile.forge_resource.as_deref(), &exe, &store);
+        self.forge.exe = server::find_server(&exe, &store);
+        self.forge.resource = server::find_resource(&exe, &store);
     }
 
     /// Runs `launch` on a thread. `check_server`: the PLAY tab's server must
@@ -1114,13 +1120,13 @@ impl App {
         self.find_forge();
         let Some(exe) = self.forge.exe.clone() else {
             self.fail(format!(
-                "{} wasn't found (downloaded, or beside the launcher). Press Check for updates under SETTINGS, or choose one under SETTINGS → Developer.",
+                "{} wasn't found (downloaded, or beside the launcher). Press Repair under SETTINGS.",
                 server::EXE
             ));
             return false;
         };
         let Some(src) = self.forge.resource.clone() else {
-            self.fail("The forge resource wasn't found (downloaded, or beside the launcher). Press Check for updates under SETTINGS, or choose its folder under SETTINGS → Developer.".into());
+            self.fail("The forge resource wasn't found (downloaded, or beside the launcher). Press Repair under SETTINGS.".into());
             return false;
         };
         let ws = self.forge.server.ws.clone();
@@ -1387,34 +1393,6 @@ impl App {
                         Err(e) => self.fail(format!("Export: {e}")),
                     }
                 }
-            }
-            Act::PickServerExe => {
-                if let Some(f) = pick("The Forge server: sixm-server.exe", &text(&self.forge.exe)) {
-                    self.profile.forge_server = Some(PathBuf::from(f));
-                    self.find_forge();
-                    self.save();
-                }
-            }
-            Act::ResetServerExe => {
-                self.profile.forge_server = None;
-                self.find_forge();
-                self.save();
-            }
-            Act::PickResource => {
-                if let Some(dir) = rfd::FileDialog::new().set_title("The forge resource's folder").pick_folder() {
-                    if dir.join("resource.toml").is_file() {
-                        self.profile.forge_resource = Some(dir);
-                        self.find_forge();
-                        self.save();
-                    } else {
-                        self.fail(format!("{} has no resource.toml: choose the forge resource's own folder.", dir.display()));
-                    }
-                }
-            }
-            Act::ResetResource => {
-                self.profile.forge_resource = None;
-                self.find_forge();
-                self.save();
             }
             Act::OpenFolder(dir) => {
                 if let Err(e) = open_folder(&dir) {
@@ -1867,15 +1845,11 @@ impl App {
         });
         ui.add_space(S3);
         section(ui, "Forge", |_| {}, |ui| {
-            let found = |p: &Option<PathBuf>, chosen: bool| match p {
-                Some(p) => format!("{}{}", p.display(), if chosen { "  (chosen)" } else { "" }),
-                None => String::new(),
-            };
-            let exe = found(&self.forge.exe, self.profile.forge_server.is_some());
-            let res = found(&self.forge.resource, self.profile.forge_resource.is_some());
+            let found = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+            let (exe, res) = (found(&self.forge.exe), found(&self.forge.resource));
             for (name, value, missing) in [
-                ("Server", &exe, "Not found: sixm-server.exe (choose one under Developer)"),
-                ("Forge resource", &res, "Not found: the forge resource (choose one under Developer)"),
+                ("Server", &exe, "Not found: press Repair under GameRoo hub"),
+                ("Forge resource", &res, "Not found: press Repair under GameRoo hub"),
             ] {
                 let (shown, tone) = if value.is_empty() { (missing, WARN) } else { (value.as_str(), MUTED) };
                 setting_row(ui, name, shown, tone, |_| {});
@@ -1990,10 +1964,8 @@ impl App {
         );
     }
 
-    /// Closed by default: another hub or channel, direct connect, and the
-    /// Forge files to use over the downloaded ones.
+    /// Closed by default: another hub or channel, and direct connect.
     fn developer(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>, busy: bool) {
-        let locked = self.locked();
         egui::CollapsingHeader::new(display("Developer", 14.0).color(MUTED)).id_salt("developer").default_open(false).show(ui, |ui| {
             ui.add_space(S1);
             section(ui, "Hub", |_| {}, |ui| {
@@ -2013,42 +1985,6 @@ impl App {
                 ui.label(RichText::new("Empty: the built-in hub and the stable channel.").color(FAINT).small());
                 rule(ui);
                 ui.checkbox(&mut self.direct_connect, "Direct connect: a server box on PLAY, to join any address");
-            });
-            ui.add_space(S2);
-            section(ui, "Forge files", |_| {}, |ui| {
-                ui.label(RichText::new("Use these over the ones downloaded from the hub.").color(MUTED).small());
-                ui.add_space(S1 / 2.0);
-                let found = |p: &Option<PathBuf>, chosen: bool| match p {
-                    Some(p) => format!("{}{}", p.display(), if chosen { "  (chosen)" } else { "" }),
-                    None => String::new(),
-                };
-                let exe = found(&self.forge.exe, self.profile.forge_server.is_some());
-                let res = found(&self.forge.resource, self.profile.forge_resource.is_some());
-                let chosen_exe = self.profile.forge_server.is_some();
-                let chosen_res = self.profile.forge_resource.is_some();
-                ui.add_enabled_ui(!locked, |ui| {
-                    let (shown, tone) = if exe.is_empty() { ("Not found: sixm-server.exe beside the launcher", WARN) } else { (exe.as_str(), MUTED) };
-                    setting_row(ui, "Server", shown, tone, |ui| {
-                        if ui.add(ghost(if exe.is_empty() { "Choose…" } else { "Change…" })).clicked() {
-                            acts.push(Act::PickServerExe);
-                        }
-                        if chosen_exe && ui.add(ghost("Use found")).clicked() {
-                            acts.push(Act::ResetServerExe);
-                        }
-                    });
-                    rule(ui);
-                    let (shown, tone) = if res.is_empty() { ("Not found: the forge folder beside the launcher", WARN) } else { (res.as_str(), MUTED) };
-                    setting_row(ui, "Forge resource", shown, tone, |ui| {
-                        if ui.add(ghost(if res.is_empty() { "Choose…" } else { "Change…" })).clicked() {
-                            acts.push(Act::PickResource);
-                        }
-                        if chosen_res && ui.add(ghost("Use found")).clicked() {
-                            acts.push(Act::ResetResource);
-                        }
-                    });
-                })
-                .response
-                .on_disabled_hover_text(READ_ONLY);
             });
         });
     }
@@ -2106,6 +2042,7 @@ impl App {
                     });
                 }
             }
+            ui.label(RichText::new(self.forge_source()).color(FAINT).small());
             if self.forge_outdated() {
                 ui.add_space(S1);
                 if notice(ui, WARN, "A new Forge was downloaded: restart the server to use it.", Some("Restart now")) {
