@@ -622,6 +622,10 @@ enum Act {
     /// Play on an official server: install or update, start, join it pinned.
     PlayServer(Card),
     CheckUpdates,
+    /// Stop the Forge server, then start it again (with what is current now).
+    ServerRestart,
+    /// Download Forge and its server again, from scratch.
+    Repair,
     /// The Developer section's hub and channel, taken.
     ApplyHub,
     /// Into the downloaded launcher.
@@ -647,6 +651,11 @@ struct Forge {
     pending: bool,
     exe: Option<PathBuf>,
     resource: Option<PathBuf>,
+    /// The server and resource the running server was started from: when
+    /// an update brings others, it is running old code until restarted.
+    running: Option<(Option<PathBuf>, Option<PathBuf>)>,
+    /// Start the server again once it has stopped.
+    restart: bool,
 }
 
 struct App {
@@ -784,6 +793,8 @@ impl App {
                 pending: false,
                 exe: None,
                 resource: None,
+                running: None,
+                restart: false,
             },
             hub: None,
             account: None,
@@ -879,6 +890,12 @@ impl App {
         if ended {
             // New content may be live now.
             self.find_forge();
+            if self.forge_outdated() {
+                self.banner = Some((
+                    Tone::Warn,
+                    "A new Forge was downloaded, but the Forge server is still running the old one. Restart it under FORGE to use the new one.".into(),
+                ));
+            }
         }
         ctx.request_repaint_after(if busy { Duration::from_millis(150) } else { Duration::from_secs(2) });
     }
@@ -945,6 +962,47 @@ impl App {
             self.settings_ok = true;
         }
         self.profile = p;
+    }
+
+    /// Repair: stops the Forge server (it saves first), forgets the
+    /// downloaded Forge and its server, and downloads both again. The Forge
+    /// server's copy of the code is replaced on its next start; the maps
+    /// (`data/`) are never touched.
+    fn repair(&mut self) {
+        if self.task.is_some() || self.hub.as_ref().is_none_or(|h| h.checking) {
+            self.banner = Some((Tone::Warn, "Wait for the launcher to finish, then press Repair again.".into()));
+            return;
+        }
+        self.forge.restart = false;
+        self.forge.pending = false;
+        if self.forge.server.owns_files() {
+            self.forge.server.stop_blocking(Duration::from_secs(5));
+            self.note(Tone::Plain, "Forge server stopped for the repair.".into());
+            self.refresh();
+        }
+        let root = content::root(&self.local);
+        for kind in [Kind::Forge, Kind::Server] {
+            let dir = root.join(kind.name());
+            if dir.exists()
+                && let Err(e) = std::fs::remove_dir_all(&dir)
+            {
+                self.fail(format!("Could not remove {}: {e}. Close anything using it, then press Repair again.", dir.display()));
+                return;
+            }
+        }
+        self.find_forge();
+        self.note(Tone::Plain, "Repair: downloading Forge and its server again…".into());
+        self.banner = Some((Tone::Plain, "Repairing: downloading Forge again. Start the Forge server once it's done.".into()));
+        if let Some(h) = self.hub.as_mut() {
+            h.check();
+            h.refresh_live();
+        }
+    }
+
+    /// The running Forge server was started from files an update has since replaced.
+    fn forge_outdated(&self) -> bool {
+        self.forge.server.owns_files()
+            && self.forge.running.as_ref().is_some_and(|(exe, res)| exe != &self.forge.exe || res != &self.forge.resource)
     }
 
     fn find_forge(&mut self) {
@@ -1082,6 +1140,7 @@ impl App {
         }
         match self.forge.server.start(&exe) {
             Ok(()) => {
+                self.forge.running = Some((Some(exe.clone()), Some(src)));
                 self.note(Tone::Plain, format!("Starting the Forge server ({}).", exe.display()));
                 true
             }
@@ -1109,6 +1168,9 @@ impl App {
             Some(Event::Stopped) => {
                 self.note(Tone::Plain, "Forge server stopped.".into());
                 self.refresh();
+                if std::mem::take(&mut self.forge.restart) {
+                    self.start_server();
+                }
             }
             None => {}
         }
@@ -1217,7 +1279,20 @@ impl App {
                 self.banner = None;
                 self.start_server();
             }
-            Act::ServerStop => self.forge.server.stop(),
+            Act::ServerStop => {
+                self.forge.restart = false;
+                self.forge.server.stop();
+            }
+            Act::ServerRestart => {
+                self.banner = None;
+                if self.forge.server.owns_files() {
+                    self.forge.restart = true;
+                    self.forge.server.stop();
+                } else {
+                    self.start_server();
+                }
+            }
+            Act::Repair => self.repair(),
             Act::Select(id) => self.forge.selected = Some(id),
             Act::Dialog(d) => self.dialog = Some(d),
             Act::CloseDialog => self.dialog = None,
@@ -1835,6 +1910,13 @@ impl App {
                 if ui.add_enabled(!checking, ghost(if checking { "Checking…" } else { "Check for updates" })).clicked() {
                     acts.push(Act::CheckUpdates);
                 }
+                if ui
+                    .add_enabled(!checking, quiet("Repair"))
+                    .on_hover_text("Something not updating? Stops the Forge server and downloads Forge and its server again. Your maps are kept.")
+                    .clicked()
+                {
+                    acts.push(Act::Repair);
+                }
             },
             |ui| {
                 let (color, said) = match h.reachable() {
@@ -2022,6 +2104,12 @@ impl App {
                         ui.set_width(ui.available_width());
                         ui.add(egui::Label::new(RichText::new(tail).monospace().color(MUTED)).wrap());
                     });
+                }
+            }
+            if self.forge_outdated() {
+                ui.add_space(S1);
+                if notice(ui, WARN, "A new Forge was downloaded: restart the server to use it.", Some("Restart now")) {
+                    acts.push(Act::ServerRestart);
                 }
             }
             if self.forge.exe.is_none() || self.forge.resource.is_none() {
