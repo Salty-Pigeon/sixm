@@ -10,6 +10,7 @@ pub mod console;
 pub mod list;
 pub mod panels;
 pub mod plates;
+pub mod race_hud;
 pub mod settings;
 pub mod store;
 
@@ -28,12 +29,28 @@ const PAGE_DOWN: u32 = 0x22;
 const LEFT_BUTTON: u32 = 0x01;
 const RIGHT_BUTTON: u32 = 0x02;
 
+/// The keys that go with Ctrl: copy, cut, paste and select all.
+const SHORTCUTS: [u32; 4] = [b'C' as u32, b'X' as u32, b'V' as u32, b'A' as u32];
+
+/// Which of the [`SHORTCUTS`] went down with Ctrl since `held` was seen;
+/// `held` becomes `down`. A key held stays one press.
+fn shortcuts_pressed(ctrl: bool, down: [bool; 4], held: &mut [bool; 4]) -> [bool; 4] {
+    let pressed = std::array::from_fn(|i| ctrl && down[i] && !held[i]);
+    *held = down;
+    pressed
+}
+
 struct Ui {
     context: egui::Context,
     /// Typed since the last frame built (see [`typed`]).
     typed: String,
     /// The mouse buttons as last seen: left, right.
     held: [bool; 2],
+    /// The [`SHORTCUTS`] keys as last seen.
+    shortcuts_held: [bool; 4],
+    /// Text that was cut and did not get to the clipboard: put back where it
+    /// was in the next frame.
+    put_back: Option<String>,
     said_error: bool,
     browser: browser::State,
     settings: settings::State,
@@ -56,16 +73,29 @@ struct Ui {
     /// Who is talking, as last told, and when.
     talkers: Vec<String>,
     talkers_at: Option<std::time::Instant>,
+    /// The plates were placed again since they were last drawn.
+    plates_new: bool,
+    /// What the painter has now is the plates alone, drawn the quick way.
+    plates_alone: bool,
+    /// Each plate's picture, made once.
+    pictures: plates::Pictures,
+    /// The race's numbers in the game's look (`race.hud`).
+    race_hud: Option<race_hud::RaceHud>,
 }
 
 impl Ui {
     /// The nameplates to draw: none once the game stopped placing them (off
     /// a server, or names hidden), as each lasts only until the next.
     fn plates(&self) -> &[plates::Plate] {
-        let fresh = self
-            .plates_at
-            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(150));
-        if fresh { &self.plates } else { &[] }
+        if self.plates_fresh() {
+            &self.plates
+        } else {
+            &[]
+        }
+    }
+    fn plates_fresh(&self) -> bool {
+        self.plates_at
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(150))
     }
 
     /// Who is talking: none once no longer told (off a server).
@@ -83,6 +113,13 @@ fn ui() -> std::sync::MutexGuard<'static, Option<Ui>> {
     UI.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The runner reads its settings toggle after its pad sweep. The caller
+/// checks the game window is in front before asking for this one key.
+#[cfg(windows)]
+pub(crate) fn runner_toggle_down() -> bool {
+    mouse::down(0x79) // F10
+}
+
 /// Hooks the game's frames, unless `no-egui.txt` says not to.
 pub fn start(m: &Mod) {
     let dir = m.data_dir();
@@ -94,13 +131,18 @@ pub fn start(m: &Mod) {
             clear_host_note_soon(m);
             let context = egui::Context::default();
             browser::style(&context);
+            if let Err(e) = race_hud::load_font(&context) {
+                m.log(&format!("ui: the race HUD's type: {e}; egui's own instead"));
+            }
             *ui() = Some(Ui {
                 context,
                 typed: String::new(),
                 held: [false; 2],
+                shortcuts_held: [false; 4],
+                put_back: None,
                 said_error: false,
                 browser: browser::State::load(&dir),
-                settings: settings::State::default(),
+                settings: settings::State::load(&dir),
                 console: console::State::default(),
                 panels: [None, None],
                 drew: false,
@@ -112,6 +154,10 @@ pub fn start(m: &Mod) {
                 plates_at: None,
                 talkers: Vec::new(),
                 talkers_at: None,
+                plates_new: false,
+                plates_alone: false,
+                pictures: plates::Pictures::default(),
+                race_hud: None,
             });
             m.log("ui: the game's frames are hooked for egui");
         }
@@ -126,7 +172,10 @@ pub fn stop() {
     }
     mouse::stop();
     sixm_egui::uninstall();
-    *ui() = None;
+    let old = ui().take();
+    if let Some(mut previous) = old {
+        previous.settings.unload();
+    }
 }
 
 /// Whether the interface can be drawn: the frames are hooked, one has been
@@ -159,6 +208,7 @@ pub fn typed(text: &str) {
 pub fn hide() {
     if let Some(u) = ui().as_mut() {
         u.shown = false;
+        u.plates_alone = false;
     }
     sixm_egui::hide();
 }
@@ -195,8 +245,23 @@ pub fn show_plates(m: &Mod, list: Vec<plates::Plate>) -> bool {
     if let Some(u) = ui().as_mut() {
         u.plates = list;
         u.plates_at = Some(std::time::Instant::now());
+        u.plates_new = true;
     }
     true
+}
+
+/// Shows the race's numbers in the game's look, or takes them away: false
+/// where egui is not drawing (show them another way).
+pub fn show_race_hud(m: &Mod, hud: Option<race_hud::RaceHud>) -> bool {
+    let shown = hud.is_some();
+    if shown && !usable(m) {
+        return false;
+    }
+    if let Some(u) = ui().as_mut() {
+        u.race_hud = hud;
+        return true;
+    }
+    !shown
 }
 
 pub fn hide_panel(surface: larp_mod_api::Surface) {
@@ -294,7 +359,7 @@ pub fn end_tick(m: &Mod) {
             u.notice = Some((key, std::time::Instant::now() + NOTICE));
         }
     }
-    let (drew, panels, shown) = {
+    let (drew, others, plates, plates_redrawn, shown) = {
         let mut held = ui();
         let Some(u) = held.as_mut() else { return };
         if u.notice
@@ -309,16 +374,43 @@ pub fn end_tick(m: &Mod) {
             std::mem::take(&mut u.drew),
             u.panels.iter().any(Option::is_some)
                 || u.notice.is_some()
+                || crate::voice::badge()
                 || !u.toasts.is_empty()
-                || !u.plates().is_empty()
+                || u.race_hud.is_some()
                 || !u.talkers().is_empty(),
+            !u.plates().is_empty(),
+            u.plates_alone && !u.plates_new,
             u.shown,
         )
     };
     if drew {
         return;
     }
-    if panels && usable(m) {
+    // The plates alone: moved where the game last placed them, once a frame
+    // of the game's (the scripts run more often), without a frame of egui's
+    // while each plate's picture is made already.
+    if plates && !others && usable(m) {
+        if plates_redrawn {
+            return;
+        }
+        let began = std::time::Instant::now();
+        let quick = plates_alone();
+        if !quick {
+            frame(m, false, |_, _, _| {});
+        }
+        if let Some(u) = ui().as_mut() {
+            u.drew = false;
+            u.plates_alone = true;
+        }
+        let how = if quick {
+            crate::nameplates::perf::Drawn::Quick
+        } else {
+            crate::nameplates::perf::Drawn::Egui
+        };
+        crate::nameplates::perf::drawn(began.elapsed(), how);
+        return;
+    }
+    if (others || plates) && usable(m) {
         frame(m, false, |_, _, _| {});
         if let Some(u) = ui().as_mut() {
             u.drew = false;
@@ -326,6 +418,33 @@ pub fn end_tick(m: &Mod) {
     } else if shown {
         hide();
     }
+}
+
+/// Hands the painter the plates alone, made of their pictures: false while
+/// one is still to be made.
+fn plates_alone() -> bool {
+    let mut held = ui();
+    let Some(u) = held.as_mut() else { return false };
+    let Some(size) = sixm_egui::status().size else {
+        return false;
+    };
+    let points = points_per_pixel(size, u.browser.size());
+    let screen = egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(size.0 as f32 / points, size.1 as f32 / points),
+    );
+    let list = if u.plates_fresh() { &u.plates[..] } else { &[] };
+    let Some(primitives) = u.pictures.quick(list, screen, points) else {
+        return false;
+    };
+    sixm_egui::submit(sixm_egui::Frame {
+        primitives,
+        textures: egui::TexturesDelta::default(),
+        pixels_per_point: points,
+    });
+    u.shown = true;
+    u.plates_new = false;
+    true
 }
 
 /// A server joined: it goes first in the browser's history.
@@ -365,19 +484,46 @@ fn either_down(m: &Mod, virtual_key: u32) -> bool {
 fn held(virtual_key: u32, down: impl Fn(u32) -> bool) -> bool {
     const RIGHT_ALT: u32 = 0xA5;
     let left = 0xA0 + (virtual_key - SHIFT) * 2;
-    !(virtual_key == CONTROL && down(RIGHT_ALT)) && [virtual_key, left, left + 1].into_iter().any(down)
+    !(virtual_key == CONTROL && down(RIGHT_ALT))
+        && [virtual_key, left, left + 1].into_iter().any(down)
 }
 
 /// What the player did since the last frame, as egui takes it.
-fn input(m: &Mod, u: &mut Ui, size: (u32, u32), window: usize, points: f32) -> egui::RawInput {
+/// `screen`: a menu or the console has the keys (see [`frame`]).
+///
+/// With Ctrl and X the clipboard comes back too, held already: text is cut
+/// only when there is a place for it, in the same frame, so what goes from
+/// its box is what is put there. Another program may have the clipboard:
+/// then nothing is cut.
+fn input(
+    m: &Mod,
+    u: &mut Ui,
+    size: (u32, u32),
+    window: usize,
+    points: f32,
+    screen: bool,
+) -> (egui::RawInput, Option<mouse::Clipboard>) {
     let mut events = Vec::new();
+    // The keys as Windows has them too, where the game's runner does not
+    // pass the mod a key (Ctrl and a letter, while text is typed). Not while
+    // playing: the clipboard is nobody's business then.
+    let in_front = screen && mouse::in_front(window);
+    let ctrl = either_down(m, CONTROL) || (in_front && held(CONTROL, mouse::down));
     let modifiers = egui::Modifiers {
-        ctrl: either_down(m, CONTROL),
+        ctrl,
         shift: either_down(m, SHIFT),
-        command: either_down(m, CONTROL),
+        command: ctrl,
         ..Default::default()
     };
     events.push(egui::Event::ModifiersChanged(modifiers));
+    let down = SHORTCUTS.map(|k| m.key_down(k) || (in_front && mouse::down(k)));
+    let [copy, cut, paste, all] = shortcuts_pressed(ctrl && in_front, down, &mut u.shortcuts_held);
+    // Cut goes alone: the cursor stays where the text was, and there is one
+    // use of the clipboard in a frame.
+    let [copy, paste, all] = [copy, paste && !copy, all].map(|pressed| pressed && !cut);
+    if let Some(text) = u.put_back.take() {
+        events.push(egui::Event::Paste(text));
+    }
     for ch in std::mem::take(&mut u.typed).chars() {
         let named = match ch {
             '\r' | '\n' => Some(egui::Key::Enter),
@@ -417,13 +563,36 @@ fn input(m: &Mod, u: &mut Ui, size: (u32, u32), window: usize, points: f32) -> e
     ] {
         key(m, &mut events, modifiers, virtual_key, named);
     }
-    if modifiers.ctrl {
-        if m.key_pressed(b'V' as u32)
-            && let Some(text) = mouse::clipboard()
-        {
-            events.push(egui::Event::Paste(text));
+    if copy {
+        events.push(egui::Event::Copy);
+    }
+    // These two only with a text box to take from or to put into.
+    let editing = u.context.text_edit_focused();
+    let mut clipboard = None;
+    if cut && editing {
+        clipboard = mouse::Clipboard::open(window);
+        if clipboard.is_some() {
+            events.push(egui::Event::Cut);
+        } else {
+            m.log("the clipboard could not be used: nothing was cut");
         }
-        key(m, &mut events, modifiers, b'A' as u32, egui::Key::A);
+    }
+    if paste
+        && editing
+        && let Some(text) = mouse::clipboard()
+    {
+        events.push(egui::Event::Paste(text));
+    }
+    if all {
+        for pressed in [true, false] {
+            events.push(egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            });
+        }
     }
     if let Some((x, y)) = mouse::position(window, size) {
         let at = egui::pos2(x / points, y / points);
@@ -459,7 +628,7 @@ fn input(m: &Mod, u: &mut Ui, size: (u32, u32), window: usize, points: f32) -> e
     } else {
         events.push(egui::Event::PointerGone);
     }
-    egui::RawInput {
+    let raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
             egui::vec2(size.0 as f32 / points, size.1 as f32 / points),
@@ -471,7 +640,8 @@ fn input(m: &Mod, u: &mut Ui, size: (u32, u32), window: usize, points: f32) -> e
         // sizes the glyphs need room.
         max_texture_side: Some(8192),
         ..Default::default()
-    }
+    };
+    (raw, clipboard)
 }
 
 /// Pixels per point: the interface is laid out for a 1920 by 1080 screen
@@ -506,9 +676,101 @@ pub fn command(m: &Mod, what: Option<&str>, value: Option<&str>) -> Result<Strin
     }
 }
 
+/// Text from the clipboard as one line: up to its end (a zero), line breaks
+/// and tabs as spaces, nothing else that can't be seen.
+fn one_line(wide: &[u16]) -> String {
+    let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+    let text = String::from_utf16_lossy(&wide[..end])
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    lines
+        .join(" ")
+        .trim_end()
+        .chars()
+        .map(|c| if c == '\t' { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::points_per_pixel;
+    use super::{one_line, points_per_pixel, shortcuts_pressed};
+
+    /// What our input relies on: one Cut gives the very text it takes, also
+    /// when the selection changes in the same frame, and nothing else goes.
+    #[test]
+    fn what_is_cut_is_what_is_copied() {
+        use sixm_egui::egui::{self, Event, Key, Modifiers, OutputCommand};
+        let ctx = egui::Context::default();
+        let mut text = "one two".to_owned();
+        let run = |events: Vec<Event>, text: &mut String| {
+            let raw = egui::RawInput {
+                events,
+                focused: true,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| {
+                ui.text_edit_singleline(text).request_focus();
+            });
+            output.textures_delta.clear();
+            output
+                .platform_output
+                .commands
+                .into_iter()
+                .filter_map(|c| match c {
+                    OutputCommand::CopyText(t) if !t.is_empty() => Some(t),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let press = |key, modifiers| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        run(Vec::new(), &mut text);
+        assert!(ctx.text_edit_focused(), "a text box has the keys");
+        // The last letter selected, cut, and all selected at once.
+        let ctrl = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        let copied = run(
+            vec![
+                press(Key::End, Modifiers::NONE),
+                press(Key::ArrowLeft, Modifiers::SHIFT),
+                Event::Cut,
+                press(Key::A, ctrl),
+            ],
+            &mut text,
+        );
+        assert_eq!((copied, text.as_str()), (vec!["o".to_owned()], "one tw"));
+        run(vec![press(Key::End, Modifiers::NONE)], &mut text);
+        assert_eq!(text, "one tw", "nothing more goes in the next frame");
+        // Cut, and the clipboard did not take it: put back where it was.
+        let start = press(Key::Home, Modifiers::NONE);
+        let word = press(Key::ArrowRight, Modifiers::SHIFT);
+        let copied = run(vec![start, word, Event::Cut], &mut text);
+        assert_eq!((copied.len(), text.as_str()), (1, "ne tw"));
+        run(vec![Event::Paste(copied[0].clone())], &mut text);
+        assert_eq!(text, "one tw");
+    }
+
+    #[test]
+    fn pasted_lines_become_one() {
+        let wide = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+        assert_eq!(
+            one_line(&wide("connect\r\nhere\tnow\n")),
+            "connect here now"
+        );
+        assert_eq!(one_line(&wide("to the end\0not this")), "to the end");
+        assert_eq!(one_line(&wide("a\u{7}b\rc")), "ab c");
+        assert_eq!(one_line(&[]), "");
+    }
 
     #[test]
     fn a_place_in_the_window_is_found_in_a_frame_of_another_size() {
@@ -522,10 +784,45 @@ mod tests {
     }
 
     #[test]
+    fn a_shortcut_is_one_press_while_held_and_only_with_ctrl() {
+        let mut held = [false; 4];
+        // Ctrl and C: copy, once however long it is held.
+        assert_eq!(
+            shortcuts_pressed(true, [true, false, false, false], &mut held),
+            [true, false, false, false]
+        );
+        assert_eq!(
+            shortcuts_pressed(true, [true, false, false, false], &mut held),
+            [false; 4]
+        );
+        // Let go, then Ctrl and V.
+        shortcuts_pressed(true, [false; 4], &mut held);
+        assert_eq!(
+            shortcuts_pressed(true, [false, false, true, false], &mut held),
+            [false, false, true, false]
+        );
+        // V without Ctrl is typed, not pasted.
+        let mut held = [false; 4];
+        assert_eq!(
+            shortcuts_pressed(false, [false, false, true, false], &mut held),
+            [false; 4]
+        );
+        // Ctrl pressed while V is already down: not a paste.
+        assert_eq!(
+            shortcuts_pressed(true, [false, false, true, false], &mut held),
+            [false; 4]
+        );
+    }
+
+    #[test]
     fn either_ctrl_is_ctrl_but_altgr_is_not() {
         use super::{CONTROL, SHIFT, held};
         let with = |keys: &'static [u32]| move |k| keys.contains(&k);
-        assert!(held(CONTROL, with(&[0xA2])) && held(CONTROL, with(&[0xA3])) && held(CONTROL, with(&[0x11])));
+        assert!(
+            held(CONTROL, with(&[0xA2]))
+                && held(CONTROL, with(&[0xA3]))
+                && held(CONTROL, with(&[0x11]))
+        );
         assert!(held(SHIFT, with(&[0xA1])) && !held(SHIFT, with(&[0xA2])));
         assert!(!held(CONTROL, with(&[0xA2, 0xA5])), "AltGr");
     }
@@ -643,14 +940,17 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
     }
     let points = points_per_pixel(size, u.browser.size());
     mouse::start(status.window);
-    let raw = input(m, u, size, status.window, points);
+    let (raw, mut clipboard) = input(m, u, size, status.window, points, screen);
     let context = u.context.clone();
     context.set_pixels_per_point(points);
     let dir = m.data_dir();
+    #[cfg(windows)]
+    let badge = crate::voice::badge();
     let output = context.run_ui(raw, |ui| {
         // Not with a page open: the names would lie over its text.
         if !screen {
-            plates::paint(ui, u.plates());
+            let list = if u.plates_fresh() { &u.plates[..] } else { &[] };
+            plates::paint(ui, list, &mut u.pictures);
         }
         for (i, surface) in [larp_mod_api::Surface::Menu, larp_mod_api::Surface::Hud]
             .into_iter()
@@ -659,6 +959,10 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
             if let Some(panel) = &u.panels[i] {
                 panels::paint(ui, surface, panel);
             }
+        }
+        // Not over a page or the console.
+        if !screen && let Some(hud) = &u.race_hud {
+            race_hud::paint(ui, hud);
         }
         if let Some((key, until)) = &u.notice {
             let left = until.saturating_duration_since(std::time::Instant::now());
@@ -669,6 +973,19 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
             panels::talkers(ui, u.talkers());
         }
         panels::toasts(ui, &u.toasts);
+        #[cfg(windows)]
+        if badge {
+            let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip, egui::Id::new("sixm_hot_mic")));
+            let sending = crate::voice::transmitting();
+            let at = ui.max_rect().right_top() + egui::vec2(-14.0, 12.0);
+            let rect = egui::Rect::from_min_size(at - egui::vec2(172.0,0.0), egui::vec2(172.0,28.0));
+            painter.rect_filled(rect, 5.0, egui::Color32::from_gray(20));
+            painter.text(rect.center(), egui::Align2::CENTER_CENTER,
+                if sending { "HOT MIC · SENDING" } else { "HOT MIC" },
+                egui::FontId::proportional(15.0),
+                if sending { egui::Color32::LIGHT_GREEN } else { egui::Color32::YELLOW });
+        }
         // Never two: the runner shows the system's own whenever it lets the
         // mouse go, and hides it while it looks around with it.
         if screen && !mouse::system_pointer_shown() {
@@ -677,12 +994,37 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
     });
     u.drew = true;
     u.shown = true;
+    u.plates_alone = false;
+    if !screen {
+        u.plates_new = false;
+    }
+    u.pictures.after(&output.textures_delta);
+    // What was copied or cut goes to Windows' clipboard.
+    for command in &output.platform_output.commands {
+        if let egui::OutputCommand::CopyText(text) = command
+            && !text.is_empty()
+        {
+            let cut = clipboard.is_some();
+            let held = clipboard
+                .take()
+                .or_else(|| mouse::Clipboard::open(status.window));
+            if !held.is_some_and(|c| c.put(text)) {
+                m.log("the clipboard could not be used: nothing was copied");
+                if cut {
+                    u.put_back = Some(text.clone());
+                }
+            }
+        }
+    }
+    drop(clipboard);
     let primitives = context.tessellate(output.shapes, output.pixels_per_point);
     sixm_egui::submit(sixm_egui::Frame {
         primitives,
         textures: output.textures_delta,
         pixels_per_point: output.pixels_per_point,
     });
+    #[cfg(windows)]
+    if badge { crate::voice::submitted(sixm_egui::status().drawn); }
 }
 
 /// Where in a frame of `frame` pixels a place in a window of `client` pixels
@@ -711,7 +1053,7 @@ mod mouse {
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, GetClipboardData, OpenClipboard,
     };
-    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -824,6 +1166,67 @@ mod mouse {
         }
     }
 
+    /// Whether the game's window is the one in front.
+    pub fn in_front(window: usize) -> bool {
+        // SAFETY: a plain query.
+        window != 0 && unsafe { GetForegroundWindow() } == window as HWND
+    }
+
+    /// The clipboard, open for our window: nobody else can use it until this
+    /// is dropped. Without a window Windows has no owner for the text and
+    /// may refuse it after the old one is gone.
+    pub struct Clipboard(());
+
+    impl Clipboard {
+        pub fn open(window: usize) -> Option<Clipboard> {
+            // SAFETY: a plain call; closed when dropped, on the same thread.
+            let open = window != 0 && unsafe { OpenClipboard(window as HWND) } != 0;
+            // Made only when it is open: dropping it closes it.
+            open.then(|| Clipboard(()))
+        }
+
+        /// Puts `text` (its first million characters) on it. Whether it went.
+        pub fn put(self, text: &str) -> bool {
+            use windows_sys::Win32::Foundation::GlobalFree;
+            use windows_sys::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
+            use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc};
+            const CF_UNICODETEXT: u32 = 13;
+            let mut wide: Vec<u16> = Vec::new();
+            for c in text.chars().take(1_000_000) {
+                wide.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+            }
+            wide.push(0);
+            // SAFETY: memory of `wide`'s size, filled before the old text
+            // goes. Windows owns it once it is on the clipboard, else it is
+            // freed.
+            unsafe {
+                let memory = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
+                if memory.is_null() {
+                    return false;
+                }
+                let at = GlobalLock(memory) as *mut u16;
+                let mut put = false;
+                if !at.is_null() {
+                    std::ptr::copy_nonoverlapping(wide.as_ptr(), at, wide.len());
+                    GlobalUnlock(memory);
+                    put = EmptyClipboard() != 0
+                        && !SetClipboardData(CF_UNICODETEXT, memory).is_null();
+                }
+                if !put {
+                    GlobalFree(memory);
+                }
+                put
+            }
+        }
+    }
+
+    impl Drop for Clipboard {
+        fn drop(&mut self) {
+            // SAFETY: opened by `open`.
+            unsafe { CloseClipboard() };
+        }
+    }
+
     pub fn down(virtual_key: u32) -> bool {
         // SAFETY: a plain query.
         unsafe { GetAsyncKeyState(virtual_key as i32) < 0 }
@@ -832,7 +1235,8 @@ mod mouse {
     /// The text on the clipboard, at most 512 characters of it.
     pub fn clipboard() -> Option<String> {
         const CF_UNICODETEXT: u32 = 13;
-        // SAFETY: the clipboard opened, read and closed here; the text ends in a zero.
+        // SAFETY: the clipboard opened, read and closed here, and no more
+        // read than Windows says the text's memory has.
         unsafe {
             if OpenClipboard(std::ptr::null_mut()) == 0 {
                 return None;
@@ -842,13 +1246,8 @@ mod mouse {
             if !handle.is_null() {
                 let at = GlobalLock(handle) as *const u16;
                 if !at.is_null() {
-                    let len = (0..512).take_while(|&i| *at.add(i) != 0).count();
-                    text = Some(
-                        String::from_utf16_lossy(std::slice::from_raw_parts(at, len))
-                            .chars()
-                            .filter(|c| !c.is_control())
-                            .collect(),
-                    );
+                    let len = (GlobalSize(handle) / 2).min(512);
+                    text = Some(super::one_line(std::slice::from_raw_parts(at, len)));
                     GlobalUnlock(handle);
                 }
             }
@@ -877,7 +1276,19 @@ mod mouse {
     pub fn down(_: u32) -> bool {
         false
     }
+    pub fn in_front(_: usize) -> bool {
+        false
+    }
     pub fn clipboard() -> Option<String> {
         None
+    }
+    pub struct Clipboard(());
+    impl Clipboard {
+        pub fn open(_: usize) -> Option<Clipboard> {
+            None
+        }
+        pub fn put(self, _: &str) -> bool {
+            false
+        }
     }
 }

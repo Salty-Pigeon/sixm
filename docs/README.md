@@ -36,12 +36,14 @@ Pick what you want to do. SixM is independent and is not affiliated with Rocksta
 - [Network](dev/network.md): Protocol, transport, zones, ownership and limits.
 - [Building](dev/building.md): Build and test locally.
 - [Code map](dev/code-map.md): Find the source for a subsystem.
+- [Races](dev/races.md): How car races use the game's markers and stay in sync.
 - [Releasing](dev/releasing.md): Public build and release process.
 - [Third-party notices](dev/attribution.md): Licences and attribution.
 - [Client notes](../mods/sixm/README.md): The mod's own setup and developer notes.
 - [Voice notes](../mods/sixm/VOICE.md): The voice transport and client behavior.
 - [Replication notes](../mods/sixm/REPLICATION.md): Client-side movement and entity replication.
 - [Client updates](UPDATES.md): How staged client updates work.
+- [Credits](CREDITS.md): Other projects whose ideas SixM uses.
 - [Launcher](../GAMEROO.md#launcher): Optional launcher, its command line and packaging; not required to install the mod ZIP.
 - [World research](world/README.md): Engine research and proposed world work, not a promise of implemented features.
 - [Animation research](animation/README.md): Animation engine notes and validation plans.

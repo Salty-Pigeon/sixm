@@ -1,5 +1,82 @@
 //! Scale HTML, not the child window, composition surface or pointer coordinates.
 
+#[cfg(windows)]
+use windows_sys::Win32::{
+    Foundation::{HWND, POINT, RECT},
+    Graphics::Gdi::ClientToScreen,
+    UI::{
+        HiDpi::{GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext},
+        WindowsAndMessaging::GetClientRect,
+    },
+};
+
+/// Only for the dedicated helper and composition threads, never a game thread.
+/// Child windows inherit their parent's awareness; a redirected unaware window
+/// also gets bitmap-scaled by Windows. Create the browser, read client/cursor
+/// coordinates and set raw bounds in that same space for this thread's life.
+/// Awareness is fixed for the HWND, not a cached monitor DPI or raster scale.
+#[cfg(windows)]
+pub(crate) fn bind_surface_thread(game: HWND) -> Result<(), String> {
+    unsafe {
+        let context = GetWindowDpiAwarenessContext(game);
+        if context.is_null() || SetThreadDpiAwarenessContext(context).is_null() {
+            return Err("Could not match the game window's display scaling".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn surface_size(game: HWND) -> Option<(i32, i32)> {
+    // The ignored browser smoke runs this on the actual UI worker, not
+    // merely on the fixture thread. Skip the assertion during HWND teardown.
+    #[cfg(debug_assertions)]
+    unsafe {
+        use windows_sys::Win32::UI::HiDpi::{
+            AreDpiAwarenessContextsEqual, GetThreadDpiAwarenessContext,
+        };
+        let target = GetWindowDpiAwarenessContext(game);
+        debug_assert!(target.is_null() ||
+            AreDpiAwarenessContextsEqual(target, GetThreadDpiAwarenessContext()) != 0);
+    }
+    let mut rect = RECT::default();
+    (unsafe { GetClientRect(game, &mut rect) } != 0)
+        .then_some(client_extent((rect.left, rect.top), (rect.right, rect.bottom)))
+}
+
+// WM_MOVE on the top-level window need not reach a stationary child.
+#[cfg(windows)]
+#[derive(Default)]
+pub(crate) struct ParentPosition(Option<(i32, i32)>);
+
+#[cfg(windows)]
+impl ParentPosition {
+    pub(crate) fn update(&mut self, game: HWND, controller: &ICoreWebView2Controller) -> bool {
+        let mut point = POINT::default();
+        unsafe {
+            if ClientToScreen(game, &mut point) == 0 {
+                return false;
+            }
+            let origin = Some((point.x, point.y));
+            if self.0 != origin && controller.NotifyParentWindowPositionChanged().is_ok() {
+                self.0 = origin;
+                return true;
+            }
+            false
+        }
+    }
+}
+
+fn client_extent((x, y): (i32, i32), (right, bottom): (i32, i32)) -> (i32, i32) {
+    (right - x, bottom - y)
+}
+
+// The child backend gets native hit testing; only composition samples a point.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn inside((w, h): (i32, i32), (x, y): (i32, i32)) -> bool {
+    (0..w).contains(&x) && (0..h).contains(&y)
+}
+
 /// CSS pixels already include WebView2's raster scale. Use the game client
 /// as the 1080p reference, independent of the game's render target.
 fn menu_zoom((w, h): (i32, i32), raster: f64, overlay: bool) -> Option<f64> {
@@ -40,58 +117,6 @@ fn overlay_fits((w, h): (i32, i32), scale: f64) -> bool {
 fn with_player_size(zoom: f64, percent: Option<u32>) -> f64 {
     let p = percent.filter(|p| (50..=250).contains(p)).unwrap_or(100);
     (zoom * f64::from(p) / 100.0).clamp(0.25, 5.0)
-}
-
-/// GameRoo fork: a game window Windows scales for (DPI-unaware, display
-/// scale above 100%) is drawn at 96 DPI and stretched, and so is everything
-/// drawn into it: our panes too. Their size is then in the window's own
-/// pixels, and the zoom is divided by the stretch, so a page comes out as
-/// big as on a game that isn't stretched.
-fn unstretched(zoom: f64, stretch: f64) -> f64 {
-    let stretch = if stretch.is_finite() && stretch >= 1.0 { stretch } else { 1.0 };
-    (zoom / stretch).clamp(0.25, 5.0)
-}
-
-/// How much Windows stretches `stretch_of`'s sizes: on-screen over own.
-pub fn stretch_of(screen: (i32, i32), own: (i32, i32)) -> f64 {
-    if own.0 <= 0 || screen.0 <= 0 {
-        return 1.0;
-    }
-    let s = f64::from(screen.0) / f64::from(own.0);
-    // Rounding in either size: under 1% is no stretch.
-    if s < 1.01 { 1.0 } else { s }
-}
-
-/// The game's client area as it is on the screen (this thread is
-/// per-monitor aware) and in the window's own pixels (its own DPI mode),
-/// which differ when Windows stretches it.
-#[cfg(windows)]
-pub fn client_sizes(game: windows_sys::Win32::Foundation::HWND) -> Option<((i32, i32), (i32, i32))> {
-    use windows_sys::Win32::{
-        Foundation::RECT,
-        UI::{
-            HiDpi::{GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext},
-            WindowsAndMessaging::GetClientRect,
-        },
-    };
-    let mut screen = RECT::default();
-    let mut own = RECT::default();
-    // SAFETY: plain reads of a window's size; the thread's DPI mode is put back.
-    unsafe {
-        if GetClientRect(game, &mut screen) == 0 {
-            return None;
-        }
-        let context = GetWindowDpiAwarenessContext(game);
-        let old = if context.is_null() { std::ptr::null_mut() } else { SetThreadDpiAwarenessContext(context) };
-        let ok = GetClientRect(game, &mut own) != 0;
-        if !old.is_null() {
-            SetThreadDpiAwarenessContext(old);
-        }
-        if !ok || old.is_null() {
-            own = screen;
-        }
-    }
-    Some(((screen.right, screen.bottom), (own.right, own.bottom)))
 }
 
 /// SixM's data folder, where `ui-scale.txt` lives.
@@ -156,9 +181,9 @@ impl MenuScale {
         })
     }
 
-    /// `client`: the game's client area on the screen; `stretch`: how much
-    /// Windows stretches it (`stretch_of`), 1 when it doesn't.
-    pub fn update(&mut self, client: (i32, i32), stretch: f64) {
+    /// `client`: the game's client area, in the game window's own pixels
+    /// (this thread shares its DPI mode: `bind_surface_thread`).
+    pub fn update(&mut self, client: (i32, i32)) {
         if self.read.is_none_or(|at| at.elapsed() >= REREAD) {
             self.size = player_size();
             self.read = Some(std::time::Instant::now());
@@ -175,10 +200,10 @@ impl MenuScale {
                     resource_zoom(client, raster)
                 }
             {
-                let zoom = unstretched(with_player_size(zoom, self.size), stretch);
+                let zoom = with_player_size(zoom, self.size);
                 if self.last != Some(zoom) && self.controller.SetZoomFactor(zoom).is_ok() {
                     self.last = Some(zoom);
-                    self.note(client, raster, zoom, stretch);
+                    self.note(client, raster, zoom);
                 }
             }
         }
@@ -187,7 +212,7 @@ impl MenuScale {
     /// Writes what was chosen once, for working out a wrong size
     /// (`nui-scale.txt` for SixM's pages, `nui-scale-resource.txt` for a
     /// resource's, beside `ui-scale.txt`).
-    fn note(&mut self, client: (i32, i32), raster: f64, zoom: f64, stretch: f64) {
+    fn note(&mut self, client: (i32, i32), raster: f64, zoom: f64) {
         if self.noted {
             return;
         }
@@ -197,11 +222,11 @@ impl MenuScale {
             let _ = std::fs::write(
                 dir.join(file),
                 format!(
-                    "client {}x{}, windows scale {raster}, stretched by Windows {stretch}, zoom {zoom}, ui size {:?}, so 1 css px = {} screen px\n",
+                    "client {}x{}, windows scale {raster}, zoom {zoom}, ui size {:?}, so 1 css px = {} window px\n",
                     client.0,
                     client.1,
                     self.size,
-                    raster * zoom * stretch
+                    raster * zoom
                 ),
             );
         }
@@ -210,21 +235,7 @@ impl MenuScale {
 
 #[cfg(test)]
 mod tests {
-    use super::{menu_zoom, resource_zoom, stretch_of, unstretched};
-
-    #[test]
-    fn a_stretched_game_gets_the_same_css_size() {
-        // 2560x1440 on the screen, 1707x960 in a DPI-unaware window at 150%.
-        let s = stretch_of((2560, 1440), (1707, 960));
-        assert!((s - 1.4997).abs() < 0.001);
-        let zoom = unstretched(resource_zoom((2560, 1440), 1.0).unwrap(), s);
-        // The page is laid out 1920 css px wide, as on an unstretched 1440p game.
-        assert!((1707.0 / zoom - 1920.0).abs() < 2.0);
-        assert_eq!(stretch_of((2560, 1440), (2560, 1440)), 1.0);
-        assert_eq!(stretch_of((2560, 1440), (0, 0)), 1.0);
-        assert_eq!(unstretched(1.5, 1.0), 1.5);
-        assert_eq!(unstretched(1.5, f64::NAN), 1.5);
-    }
+    use super::{client_extent, inside, menu_zoom, resource_zoom};
 
     #[test]
     fn resource_pages_scale_from_1080p_like_sixms() {
@@ -236,6 +247,32 @@ mod tests {
         assert_eq!(resource_zoom((2560, 1440), 1.5), Some(1.0));
         assert_eq!(resource_zoom((1280, 720), 1.0), Some(1.0));
         assert_eq!(resource_zoom((0, 0), 1.0), None);
+    }
+
+    #[test]
+    fn moving_between_monitors_keeps_surface_and_hit_test_in_window_units() {
+        // Independent reference values for a 3840x2160 physical client.
+        // Inputs are native Win32 units. This tests the downstream math,
+        // not the OS's choice of awareness (covered by the Windows fixture).
+        for (size, raster, last, zoom) in [
+            ((3840, 2160), 1.0, (3839, 2159), 2.0), // PM at 100%
+            ((3840, 2160), 1.25, (3839, 2159), 1.6),
+            ((3840, 2160), 1.5, (3839, 2159), 4.0 / 3.0),
+            ((3840, 2160), 2.25, (3839, 2159), 1.0),
+            ((3072, 1728), 1.0, (3071, 1727), 1.6), // unaware at 125%
+            ((2560, 1440), 1.0, (2559, 1439), 4.0 / 3.0),
+            ((1707, 960), 1.0, (1706, 959), 1.0),
+            ((2560, 1440), 1.5, (2559, 1439), 1.0), // system 150%, monitor 225%
+        ] {
+            let client = client_extent((0, 0), size);
+            assert!(inside(client, last));
+            assert!(!inside(client, (last.0 + 1, last.1)));
+            assert!(!inside(client, (last.0, last.1 + 1)));
+            assert!(!inside(client, (-1, 0)));
+            for overlay in [true, false] {
+                assert_eq!(menu_zoom(client, raster, overlay), Some(zoom));
+            }
+        }
     }
 
     #[test]

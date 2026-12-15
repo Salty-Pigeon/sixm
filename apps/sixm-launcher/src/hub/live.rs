@@ -181,6 +181,7 @@ mod tests {
             port: 30121,
             players: (0..players).map(|i| format!("p{i}")).collect(),
             max_players: 32,
+            player_count: None,
             fingerprint: "b".repeat(64),
             version: 6,
         };

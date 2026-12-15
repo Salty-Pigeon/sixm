@@ -20,13 +20,9 @@ use webview2_com::{
 };
 use windows::core::{Interface, PCWSTR, PWSTR, w};
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, RECT},
+    Foundation::{HWND, LPARAM},
     System::LibraryLoader::GetModuleHandleW,
     UI::{
-        HiDpi::{
-            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DPI_HOSTING_BEHAVIOR_MIXED,
-            SetThreadDpiAwarenessContext, SetThreadDpiHostingBehavior,
-        },
         Input::KeyboardAndMouse::{
             EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_F8, VK_SHIFT,
         },
@@ -200,7 +196,8 @@ struct Page {
     visible: bool,
     shown: bool,
     top_console: bool,
-    sz: ((i32, i32), (i32, i32)), // the pane on the screen, the browser in the game's own pixels
+    position: crate::scale::ParentPosition,
+    sz: Option<(i32, i32)>,
 }
 fn harden(
     view: &WebView,
@@ -290,6 +287,9 @@ fn harden(
     };
     guard().map_err(|e| e.to_string())
 }
+/// A page has no network: what is not answered in this process (its files and
+/// callbacks are) goes to a proxy that isn't there.
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI --disable-background-networking --autoplay-policy=no-user-gesture-required --force-webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=http://127.0.0.1:1 --proxy-bypass-list=<-loopback>";
 fn make_page(
     parent: HWND,
     class: &[u16],
@@ -343,7 +343,7 @@ fn make_page(
         .join("browser-profile")
         .join(format!("r-{epoch}"));
     let mut context = WebContext::new(Some(context_dir));
-    let view=WebViewBuilder::with_web_context(&mut context).with_incognito(true).with_transparent(true).with_background_color((0,0,0,0)).with_visible(false).with_focused(false).with_autoplay(true).with_devtools(false).with_clipboard(false).with_hotkeys_zoom(false).with_https_scheme(true).with_additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI --disable-background-networking --autoplay-policy=no-user-gesture-required --force-webrtc-ip-handling-policy=disable_non_proxied_udp")
+    let view=WebViewBuilder::with_web_context(&mut context).with_incognito(true).with_transparent(true).with_background_color((0,0,0,0)).with_visible(false).with_focused(false).with_autoplay(true).with_devtools(false).with_clipboard(false).with_hotkeys_zoom(false).with_https_scheme(true).with_additional_browser_args(BROWSER_ARGS)
  .with_drag_drop_handler(|_|true).with_new_window_req_handler(|_|false).with_download_started_handler(|_,_|false)
  .with_navigation_handler(move|u|u==nav).with_custom_protocol("sixmnui".into(),move|_,req|asset(req,&domain,&files))
  .with_initialization_script_for_main_only(&bootstrap,true).with_ipc_handler(move|req|{
@@ -359,7 +359,8 @@ fn make_page(
         scale: if menu_page(&name) {
             MenuScale::new(&view.controller(), name != DIRECTORY_PANE)
         } else {
-            // GameRoo fork: resource pages follow the player's `ui size` too.
+            // GameRoo fork: resource pages scale from 1080p and follow the
+            // player's `ui size` too.
             MenuScale::resource(&view.controller())
         },
         view,
@@ -371,72 +372,51 @@ fn make_page(
         visible: v["hidden"] != true,
         shown: false,
         top_console: name == CONSOLE_PANE,
-        sz: ((-1, -1), (-1, -1)),
+        position: Default::default(),
+        sz: None,
     })
 }
-/// GameRoo fork: in a stretched game, wry's window and WebView2's host
-/// window under it take the browser's size as screen pixels, so they cut
-/// the stretched browser off at two thirds (seen in the window list at
-/// 150%: pane and browser 2560x1440, those two 1707x960). They are made to
-/// cover the pane; checked each time, as WebView2 may size its own again.
-fn cover(container: HWND, pane: (i32, i32)) {
-    unsafe {
-        let wry = FindWindowExW(container, null_mut(), w!("WRY_WEBVIEW").as_ptr(), null_mut());
-        if wry.is_null() {
-            return;
-        }
-        let host = FindWindowExW(wry, null_mut(), w!("Chrome_WidgetWin_0").as_ptr(), null_mut());
-        for window in [wry, host] {
-            if window.is_null() {
-                continue;
-            }
-            let mut r = RECT::default();
-            // A pixel either way is rounding, not a cut.
-            if GetClientRect(window, &mut r) != 0
-                && ((r.right - pane.0).abs() > 2 || (r.bottom - pane.1).abs() > 2)
-            {
-                SetWindowPos(window, null_mut(), 0, 0, pane.0, pane.1, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE);
-            }
+fn resize_if_needed(
+    cached: &mut Option<(i32, i32)>,
+    dims: (i32, i32),
+    place: impl FnOnce() -> bool,
+) {
+    if *cached != Some(dims) {
+        // The native pane can move even when the browser resize fails.
+        // Returning to the previous dimensions must retry both operations.
+        *cached = None;
+        if place() {
+            *cached = Some(dims);
         }
     }
 }
 
 fn resize(p: &mut Page, game: HWND, visible: bool) {
-    // GameRoo fork: a DPI-unaware game is drawn at 96 DPI and stretched by
-    // Windows. Mixed hosting keeps the pane itself unstretched (so it is
-    // sized on the screen), but the browser in it is still stretched (so it
-    // is sized in the game window's own pixels, and stretched to fill the
-    // pane). Both at screen size drew the page 1.5 times too big at 150%.
-    let Some((screen, own)) = crate::scale::client_sizes(game) else {
+    let Some((width, height)) = crate::scale::surface_size(game) else {
         return;
     };
-    let stretch = crate::scale::stretch_of(screen, own);
-    let pane = (screen.0.max(1), pane_height(screen.1, p.top_console));
-    let view = (own.0.max(1), pane_height(own.1, p.top_console));
-    if p.sz != (pane, view) {
-        unsafe {
+    let dims = (width.max(1), pane_height(height, p.top_console));
+    resize_if_needed(&mut p.sz, dims, || {
+        let placed = unsafe {
             SetWindowPos(
                 p.container.0.0,
                 null_mut(),
                 0,
                 0,
-                pane.0,
-                pane.1,
+                dims.0,
+                dims.1,
                 SWP_NOACTIVATE | SWP_NOZORDER,
             )
         };
-        let _ = p.view.set_bounds(Rect {
+        placed != 0 && p.view.set_bounds(Rect {
             position: PhysicalPosition::new(0, 0).into(),
-            size: PhysicalSize::new(view.0 as u32, view.1 as u32).into(),
-        });
-        p.sz = (pane, view);
-    }
-    if pane != view {
-        cover(p.container.0.0, pane);
-    }
+            size: PhysicalSize::new(dims.0 as u32, dims.1 as u32).into(),
+        }).is_ok()
+    });
+    p.position.update(game, &p.view.controller());
     if visible && let Some(scale) = &mut p.scale {
         // Even the quarter-height console uses the full game's text scale.
-        scale.update(screen, stretch);
+        scale.update((width, height));
     }
     if visible != p.shown {
         // Remove the native pane from the compositor before asking WebView
@@ -496,15 +476,7 @@ pub fn run() -> Result<(), String> {
             .map_err(|error| error.to_string())?;
         return Ok(());
     }
-    unsafe {
-        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        // GameRoo fork: the panes are children of the game's window, and by
-        // default a child takes its parent's DPI mode. A game Windows scales
-        // for it (DPI-unaware) then had its panes drawn at 96 DPI and
-        // stretched by the display scale (300%: three times, the page cut
-        // off at the right). Mixed hosting keeps the panes per-monitor aware.
-        SetThreadDpiHostingBehavior(DPI_HOSTING_BEHAVIOR_MIXED);
-    }
+    crate::scale::bind_surface_thread(parent)?;
     let class = register_class()?;
     let (tx, rx) = mpsc::sync_channel::<Value>(8);
     thread::spawn(move || {
@@ -656,6 +628,27 @@ pub fn run() -> Result<(), String> {
 #[cfg(test)]
 mod game_window_tests {
     use super::*;
+    #[test]
+    fn returning_to_old_size_retries_after_partial_resize() {
+        let a = (1920, 1080);
+        let b = (1536, 864);
+        let mut cached = Some(a);
+        let mut pane = a;
+        resize_if_needed(&mut cached, b, || {
+            pane = b;
+            false // native placement succeeded, browser bounds failed
+        });
+        assert_eq!(pane, b);
+        assert_eq!(cached, None);
+        resize_if_needed(&mut cached, a, || {
+            pane = a;
+            true
+        });
+        assert_eq!(pane, a);
+        assert_eq!(cached, Some(a));
+        resize_if_needed(&mut cached, a, || panic!("redundant placement"));
+    }
+
     #[test]
     fn only_the_stock_menus_follow_the_game_and_only_console_is_short() {
         for page in ["sixm-system-browser", CONSOLE_PANE, "peds", "chat", "roster"] {

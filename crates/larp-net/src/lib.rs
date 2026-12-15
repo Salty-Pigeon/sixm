@@ -15,7 +15,10 @@
 #[allow(dead_code)]
 mod ambient_registry;
 pub mod client;
+mod compact_pose;
+mod compact_state;
 mod feed;
+pub mod fluxer;
 pub mod game_api;
 pub mod identity;
 mod keyfile;
@@ -29,13 +32,14 @@ pub mod portmap;
 pub mod probe;
 pub mod socket;
 pub mod proto;
+pub mod world;
 pub mod server;
 pub mod update;
 pub mod tls;
 
 /// The SixM build shipped with this server and its bot, not the wire version.
 /// Keep in step with the mod's update::BUILD (checked by the mod's tests).
-pub const BUILD: u32 = 188;
+pub const BUILD: u32 = 191;
 
 pub use client::{Client, Event, Farewell, HISTORY, View};
 pub use identity::Identity;
@@ -45,6 +49,8 @@ pub use proto::{Bundle, DriverInputs, EntityRef, Impact, ImpactKind, MAX_POSE, M
 pub enum Error {
     #[error("{0}")]
     Io(String),
+    #[error("This system's network refused SixM's socket: {0}")]
+    SocketSetup(#[source] std::io::Error),
     #[error("tls: {0}")]
     Tls(String),
     #[error("key: {0}")]
@@ -71,6 +77,15 @@ mod tests {
                 return v;
             }
             std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Waits until `ok`, 10 s at most.
+    fn until(mut ok: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !ok() {
+            assert!(Instant::now() < end, "never happened");
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -187,6 +202,119 @@ mod tests {
         assert!(wait_for(&a, |v| v.players.is_empty()).players.is_empty(), "a saw b leave");
         drop(a);
         drop(server);
+    }
+
+    #[test]
+    fn a_server_that_needs_fluxer_takes_only_passes_it_trusts() {
+        let _offer = fluxer::TEST_OFFER.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let issuer = Identity::generate().unwrap();
+        let stranger = Identity::generate().unwrap();
+        let options = server::ServerOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            fluxer: Some(server::FluxerOptions { trust: vec![issuer.public_hex()], required: true }),
+            ..Default::default()
+        };
+        let server = rt.block_on(server::start(options, |_| {})).unwrap();
+        let addr = server.addr.to_string();
+        let account = fluxer::Account { id: "42".into(), username: "sam".into(), global_name: None, avatar: None };
+        let refused = |c: &Client| {
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(reason) = c.events().into_iter().find_map(|e| if let Event::Refused(r) = e { Some(r) } else { None }) {
+                    assert!(reason.starts_with("Fluxer sign-in required:"), "{reason}");
+                    break;
+                }
+                assert!(Instant::now() < until, "expected a refusal");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let join = |player| Client::connect_listed(&addr, "Sam", player, Some(&server.fingerprint), None, true).unwrap();
+        // No pass: refused.
+        fluxer::offer(None);
+        refused(&join(Identity::generate().unwrap()));
+        // A pass from a signer it does not trust: refused.
+        let player = Identity::generate().unwrap();
+        let pass = fluxer::Pass::issue(&stranger, account.clone(), &player.public_hex(), fluxer::now());
+        fluxer::offer(Some(pass));
+        refused(&join(Identity::from_pkcs8(player.pkcs8()).unwrap()));
+        // A trusted pass, for another player's key: refused.
+        let pass = fluxer::Pass::issue(&issuer, account.clone(), &stranger.public_hex(), fluxer::now());
+        fluxer::offer(Some(pass));
+        refused(&join(Identity::from_pkcs8(player.pkcs8()).unwrap()));
+        // A trusted pass for this key: in.
+        let pass = fluxer::Pass::issue(&issuer, account, &player.public_hex(), fluxer::now());
+        fluxer::offer(Some(pass));
+        refused(&Client::connect(&addr, "Sam", Identity::from_pkcs8(player.pkcs8()).unwrap()).unwrap());
+        let ok = join(player);
+        assert!(wait_for(&ok, |v| v.id.is_some()).id.is_some(), "the pass let the player in");
+        fluxer::offer(None);
+    }
+
+    #[test]
+    fn a_server_that_needs_fluxer_names_players_by_their_fluxer_account() {
+        let _offer = fluxer::TEST_OFFER.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let issuer = Identity::generate().unwrap();
+        let options = server::ServerOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            fluxer: Some(server::FluxerOptions { trust: vec![issuer.public_hex()], required: true }),
+            ..Default::default()
+        };
+        let server = rt.block_on(server::start(options, |_| {})).unwrap();
+        let addr = server.addr.to_string();
+        // Each joins with a pass for its own key, under a name of its own.
+        let join = |typed: &str, shown: Option<&str>, username: &str| {
+            let player = Identity::generate().unwrap();
+            let account = fluxer::Account { id: "42".into(), username: username.into(), global_name: shown.map(Into::into), avatar: None };
+            fluxer::offer(Some(fluxer::Pass::issue(&issuer, account, &player.public_hex(), fluxer::now())));
+            let c = Client::connect_listed(&addr, typed, player, Some(&server.fingerprint), None, true).unwrap();
+            assert!(wait_for(&c, |v| v.id.is_some()).id.is_some(), "{typed:?} got in");
+            c
+        };
+        let named = |v: &View, name: &str| v.players.values().any(|p| p.name == name);
+        // The display name, not the name the game typed.
+        let sam = join("Custom Name", Some("Sam the Great"), "sam");
+        // No display name: the username. No name typed at all is fine here.
+        let riley = join("", None, "riley");
+        assert!(named(&wait_for(&riley, |v| named(v, "Sam the Great")), "Sam the Great"));
+        let seen = wait_for(&sam, |v| named(v, "riley"));
+        assert!(named(&seen, "riley") && !named(&seen, "Custom Name"));
+        // Each sees the other's account, for a link to their profile.
+        assert!(seen.players.values().all(|p| p.fluxer.as_deref() == Some("42")), "{:?}", seen.players);
+        fluxer::offer(None);
+    }
+
+    #[test]
+    fn a_fluxer_account_is_an_admin_only_where_fluxer_is_required() {
+        let _offer = fluxer::TEST_OFFER.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let issuer = Identity::generate().unwrap();
+        let admins: std::collections::HashSet<String> = [server::fluxer_admin("42")].into();
+        // Joins `required` or open server with a pass for account `id`; says
+        // whether the server counts them as one of `admins`.
+        let admin_after_joining = |required: bool, id: &str| {
+            let options = server::ServerOptions {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                fluxer: required.then(|| server::FluxerOptions { trust: vec![issuer.public_hex()], required: true }),
+                ..Default::default()
+            };
+            let server = rt.block_on(server::start(options, |_| {})).unwrap();
+            let player = Identity::generate().unwrap();
+            let key = player.public_hex();
+            let account = fluxer::Account { id: id.into(), username: "sam".into(), global_name: None, avatar: None };
+            fluxer::offer(Some(fluxer::Pass::issue(&issuer, account, &key, fluxer::now())));
+            let c = Client::connect_listed(&server.addr.to_string(), "Sam", player, Some(&server.fingerprint), None, true).unwrap();
+            let me = wait_for(&c, |v| v.id.is_some()).id.expect("joined");
+            // What other players are told about them: the account only where checked.
+            let told = server.players().into_iter().find(|p| p.id == me).and_then(|p| p.fluxer);
+            assert_eq!(told.is_some(), required, "{told:?}");
+            server::is_admin(&admins, &key, server.handle().fluxer(me).as_ref())
+        };
+        assert!(admin_after_joining(true, "42"), "the listed account, signed in where Fluxer is required");
+        assert!(!admin_after_joining(true, "43"), "another account");
+        assert!(!admin_after_joining(false, "42"), "an open server never checks the account, so it can't count");
+        fluxer::offer(None);
     }
 
     #[test]
@@ -348,13 +476,26 @@ mod tests {
     fn voice_channels_route_by_who_hears() {
         use server::VoiceRoute;
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let options = server::ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
-        let server = rt.block_on(server::start(options, |l| eprintln!("server: {l}"))).unwrap();
+        let options = server::ServerOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            max_players: 8,
+            ..Default::default()
+        };
+        let server = rt
+            .block_on(server::start(options, |l| eprintln!("server: {l}")))
+            .unwrap();
         let addr = server.addr.to_string();
         let join = |name: &str, x: f32| {
             let c = Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
-            assert!(wait_for(&c, |v| v.id.is_some()).id.is_some(), "{name} got in");
-            c.send_state(PlayerState { seq: 1, pos: [x, 0.0, 0.0], ..PlayerState::default() });
+            assert!(
+                wait_for(&c, |v| v.id.is_some()).id.is_some(),
+                "{name} got in"
+            );
+            c.send_state(PlayerState {
+                seq: 1,
+                pos: [x, 0.0, 0.0],
+                ..PlayerState::default()
+            });
             c
         };
         let (alive, other, dead) = (join("alive", 0.0), join("other", 500.0), join("dead", 5.0));
@@ -374,17 +515,43 @@ mod tests {
             seq += 1;
             c.send_voice(seq, vec![1, 2, 3]);
         };
-        assert!(!handle.set_voice_route(id_of(&alive), Some(VoiceRoute::default())), "no relay, no routes");
+        assert!(
+            !handle.set_voice_route(id_of(&alive), Some(VoiceRoute::default())),
+            "no relay, no routes"
+        );
         handle.set_voice_policy(server::VoicePolicy::new(8.0, 30.0, 60.0).map(|p| p.global()));
         say(&alive);
         heard(&other, &alive, "global reaches 500 m");
         heard(&dead, &alive, "and 5 m");
         // The living talk on 1 and hear 1; the dead talk on 2 and hear both.
-        let living = || Some(VoiceRoute { talk: Some(1), hears: vec![1], ..Default::default() });
+        let living = || {
+            Some(VoiceRoute {
+                talk: Some(1),
+                hears: vec![1],
+                ..Default::default()
+            })
+        };
         assert!(handle.set_voice_route(id_of(&alive), living()));
         assert!(handle.set_voice_route(id_of(&other), living()));
-        assert!(handle.set_voice_route(id_of(&dead), Some(VoiceRoute { talk: Some(2), hears: vec![2, 1, 1], ..Default::default() })));
-        assert!(!handle.set_voice_route(id_of(&dead), Some(VoiceRoute { talk: Some(2), hears: (0..17).collect(), ..Default::default() })), "too many channels");
+        assert!(handle.set_voice_route(
+            id_of(&dead),
+            Some(VoiceRoute {
+                talk: Some(2),
+                hears: vec![2, 1, 1],
+                ..Default::default()
+            })
+        ));
+        assert!(
+            !handle.set_voice_route(
+                id_of(&dead),
+                Some(VoiceRoute {
+                    talk: Some(2),
+                    hears: (0..17).collect(),
+                    ..Default::default()
+                })
+            ),
+            "too many channels"
+        );
         say(&alive);
         heard(&other, &alive, "a channel reaches 500 m");
         heard(&dead, &alive, "the dead hear the living");
@@ -397,15 +564,36 @@ mod tests {
         quiet(&alive, "the living don't hear the dead");
         quiet(&other, "nor far away");
         // Listen-only: hears, says nothing.
-        assert!(handle.set_voice_route(id_of(&dead), Some(VoiceRoute { talk: None, hears: vec![1], ..Default::default() })));
+        assert!(handle.set_voice_route(
+            id_of(&dead),
+            Some(VoiceRoute {
+                talk: None,
+                hears: vec![1],
+                ..Default::default()
+            })
+        ));
         say(&dead);
         quiet(&alive, "a listener talks to no one");
         // Proximity among the living (30 m), the dead hearing them anywhere;
         // the team key reaches the team at any distance, and no one else.
-        let near_team = || Some(VoiceRoute { talk: Some(1), hears: vec![5], near: vec![1], team: Some(5) });
+        let near_team = || {
+            Some(VoiceRoute {
+                talk: Some(1),
+                hears: vec![5],
+                near: vec![1],
+                team: Some(5),
+            })
+        };
         assert!(handle.set_voice_route(id_of(&alive), near_team()));
         assert!(handle.set_voice_route(id_of(&other), near_team()));
-        assert!(handle.set_voice_route(id_of(&dead), Some(VoiceRoute { talk: Some(2), hears: vec![2, 1], ..Default::default() })));
+        assert!(handle.set_voice_route(
+            id_of(&dead),
+            Some(VoiceRoute {
+                talk: Some(2),
+                hears: vec![2, 1],
+                ..Default::default()
+            })
+        ));
         say(&other);
         heard(&dead, &other, "the dead hear the living 495 m off");
         quiet(&alive, "500 m is out of the living's range");
@@ -418,8 +606,22 @@ mod tests {
         dead.send_team_voice(9001, vec![1, 2, 3]);
         quiet(&alive, "no team channel: the team key says nothing");
         quiet(&other, "to anyone");
-        assert!(handle.set_voice_route(id_of(&other), Some(VoiceRoute { talk: Some(1), hears: vec![1], ..Default::default() })));
-        assert!(handle.set_voice_route(id_of(&alive), Some(VoiceRoute { talk: Some(1), hears: vec![1], ..Default::default() })));
+        assert!(handle.set_voice_route(
+            id_of(&other),
+            Some(VoiceRoute {
+                talk: Some(1),
+                hears: vec![1],
+                ..Default::default()
+            })
+        ));
+        assert!(handle.set_voice_route(
+            id_of(&alive),
+            Some(VoiceRoute {
+                talk: Some(1),
+                hears: vec![1],
+                ..Default::default()
+            })
+        ));
         // Back to the default: global again.
         assert!(handle.set_voice_route(id_of(&dead), None));
         say(&dead);
@@ -434,6 +636,130 @@ mod tests {
         say(&dead);
         heard(&alive, &dead, "5 m is near");
         drop(server);
+    }
+
+    /// Voice channels carry a talker to their members in the zone whatever
+    /// the distance, once each, and to no one else.
+    #[test]
+    fn voice_channels_reach_far_members_of_the_zone() {
+        let (_rt, server, addr) = serve();
+        let handle = server.handle();
+        let join = |name: &str, x: Option<f32>| {
+            let c = Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+            let id = id_of(&c);
+            if let Some(x) = x {
+                c.send_state(PlayerState {
+                    seq: 1,
+                    pos: [x, 0.0, 0.0],
+                    ..PlayerState::default()
+                });
+                until(|| handle.player(id).is_some_and(|p| p.1.is_some()));
+            }
+            (c, id)
+        };
+        // Waits for `n` voice frames at `c` and gives them, 10 s at most.
+        let hear = |c: &Client, n: usize| {
+            let mut got = Vec::new();
+            until(|| {
+                got.extend(c.take_voice());
+                got.len() >= n
+            });
+            got
+        };
+        let ((talker, a), (near, n), (far, f)) = (
+            join("a", Some(0.0)),
+            join("near", Some(10.0)),
+            join("far", Some(100.0)),
+        );
+        let ((other_zone, z), (unplaced, u), (stranger, s)) = (
+            join("zoned", Some(5.0)),
+            join("unplaced", None),
+            join("stranger", Some(100.0)),
+        );
+        assert!(
+            !handle.join_voice_channel(a, 1),
+            "no voice policy, no channels"
+        );
+        handle.set_voice_policy(server::VoicePolicy::new(8.0, 30.0, 60.0));
+        until(|| handle.set_zone(z, 5));
+        other_zone.send_state(PlayerState {
+            seq: 2,
+            pos: [5.0, 0.0, 0.0],
+            ..PlayerState::default()
+        });
+        until(|| handle.zone(z) == Some(5) && handle.player(z).is_some_and(|p| p.1.is_some()));
+        assert!(
+            !handle.join_voice_channel(404, 1),
+            "a player who is not here cannot join"
+        );
+        for id in [a, f, z, u] {
+            assert!(handle.join_voice_channel(id, 1));
+        }
+        assert!(handle.join_voice_channel(a, 1), "joining again is a no-op");
+
+        // Nobody has said where `mute` is: they reach no one, channel or not.
+        let (mute, m) = join("mute", None);
+        assert!(handle.join_voice_channel(m, 1));
+        mute.send_voice(1, vec![1]);
+        talker.send_voice(2, vec![2]);
+        let heard = hear(&far, 1);
+        assert_eq!(
+            (heard.len(), heard[0].0, heard[0].1),
+            (1, a, 2),
+            "only the talker with a place is heard"
+        );
+
+        // The channel reaches the far member and the near one (in range, not on it) alike.
+        let heard = hear(&near, 1);
+        assert_eq!((heard[0].0, heard[0].1), (a, 2));
+        // The member in range who is on it too hears a frame once, not twice.
+        assert!(handle.join_voice_channel(n, 1));
+        talker.send_voice(3, vec![3]);
+        talker.send_voice(4, vec![4]);
+        assert_eq!(
+            hear(&far, 2).iter().map(|v| v.1).collect::<Vec<_>>(),
+            [3, 4]
+        );
+        assert_eq!(
+            hear(&near, 2).iter().map(|v| v.1).collect::<Vec<_>>(),
+            [3, 4]
+        );
+        // The other zone, the player with no place, the stranger off the channel and the talker hear nothing.
+        assert!(other_zone.take_voice().is_empty() && unplaced.take_voice().is_empty());
+        assert!(stranger.take_voice().is_empty() && talker.take_voice().is_empty());
+
+        // Their range mode makes no difference to the channel.
+        assert_eq!(handle.set_voice_mode(a, 0), Some(8.0));
+        talker.send_voice(5, vec![5]);
+        assert_eq!(hear(&far, 1)[0].1, 5);
+        assert_eq!(
+            hear(&near, 1)[0].1,
+            5,
+            "10 m is out of whisper range, but they share the channel"
+        );
+
+        // Leaving ends it, for that player only.
+        assert!(handle.leave_voice_channel(f, 1) && !handle.leave_voice_channel(f, 1));
+        assert!(!handle.leave_voice_channel(404, 1));
+        talker.send_voice(6, vec![6]);
+        assert_eq!(hear(&near, 1)[0].1, 6);
+        assert!(far.take_voice().is_empty());
+        assert!(handle.join_voice_channel(f, 1));
+
+        // A player is on 8 channels at most; joining one they are on still works.
+        for channel in 10..17 {
+            assert!(handle.join_voice_channel(f, channel));
+        }
+        assert!(!handle.join_voice_channel(f, 17) && handle.join_voice_channel(f, 10));
+
+        // Stopping or restarting voice clears every channel.
+        handle.set_voice_policy(server::VoicePolicy::new(8.0, 30.0, 60.0));
+        assert_eq!(handle.set_voice_mode(a, 1), Some(30.0));
+        talker.send_voice(7, vec![7]);
+        assert_eq!(hear(&near, 1)[0].1, 7);
+        assert!(far.take_voice().is_empty(), "the channel was cleared");
+        assert!(!handle.leave_voice_channel(f, 1));
+        drop((mute, stranger, s));
     }
 
     /// Reliable messages stay whole while datagrams pour in both ways: the
@@ -716,7 +1042,7 @@ mod tests {
         let about = nearby::About::default();
         about.set(&[(list::Listing { name: "mine".into(), fingerprint: server.fingerprint.clone(), ..Default::default() }, "k".into())], port);
         about.known_as("192.0.2.50:30120");
-        assert!(rt.block_on(nearby::answer([0, 0, 0, 0].into(), about)));
+        assert!(rt.block_on(nearby::answer(std::net::Ipv4Addr::LOCALHOST.into(), about)));
         // 192.0.2.0/24 is for documentation: no one is ever there.
         let began = Instant::now();
         let listed = Client::connect_pinned("192.0.2.50:30120", "host", Identity::generate().unwrap(), Some(&server.fingerprint)).unwrap();
@@ -795,6 +1121,100 @@ mod tests {
         assert!(!rest.iter().any(|e| matches!(e, Event::Impact { .. })), "c was not hit");
         assert!(!a.events().iter().any(|e| matches!(e, Event::Melee { .. })), "a doesn't get its own swings");
         drop((a, b, c, server));
+    }
+
+    /// The server's resources hear of every death and respawn, the dead player's
+    /// own included. The killer is only who is in and not the player themselves.
+    #[test]
+    fn resources_hear_of_deaths_and_respawns() {
+        #[derive(Default)]
+        struct Graves(std::sync::Mutex<Vec<String>>);
+        impl server::Scripts for Graves {
+            fn joined(&self, _: &PlayerInfo) {}
+            fn left(&self, _: &PlayerInfo) {}
+            fn event(&self, _: u32, _: String, _: Vec<serde_json::Value>) {}
+            fn command(&self, _: u32, _: String) {}
+            fn died(&self, player: &PlayerInfo, killer: Option<u32>, weapon: u64) {
+                self.0.lock().unwrap().push(format!("died {} {killer:?} {weapon}", player.id));
+            }
+            fn respawned(&self, player: &PlayerInfo) {
+                self.0.lock().unwrap().push(format!("respawned {}", player.id));
+            }
+        }
+        // What the scripts were told, once `n` things were.
+        let told = |g: &Graves, n: usize| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while g.0.lock().unwrap().len() < n && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            g.0.lock().unwrap().clone()
+        };
+        let (_rt, server, addr) = serve();
+        let graves = std::sync::Arc::new(Graves::default());
+        server.set_scripts(graves.clone());
+        let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "b", Identity::generate().unwrap()).unwrap();
+        let c = Client::connect(&addr, "c", Identity::generate().unwrap()).unwrap();
+        let (ia, ib) = (wait_for(&a, |v| v.players.len() == 2).id.unwrap(), wait_for(&b, |v| v.players.len() == 2).id.unwrap());
+        let ic = wait_for(&c, |v| v.players.len() == 2).id.unwrap();
+        b.died(Some(ia), 7);
+        b.respawned();
+        b.died(Some(ib), 0);
+        b.respawned();
+        b.died(Some(999), 0);
+        b.respawned();
+        // c leaves: a later report naming c as the killer names no one.
+        c.close();
+        event(&a, |e| matches!(e, Event::Left(id) if *id == ic)).expect("c left");
+        b.died(Some(ic), 9);
+        let all = [
+            format!("died {ib} Some({ia}) 7"), format!("respawned {ib}"),
+            format!("died {ib} None 0"), format!("respawned {ib}"),
+            format!("died {ib} None 0"), format!("respawned {ib}"),
+            format!("died {ib} None 9"),
+        ];
+        assert_eq!(told(&graves, all.len()), all);
+    }
+
+    /// Resources are told only of a change of state: a death while dead, and a
+    /// respawn when not dead, pass to the other players but not to them. A death
+    /// they were told of always gets its respawn.
+    #[test]
+    fn resources_hear_only_of_changes_of_state() {
+        #[derive(Default)]
+        struct Graves(std::sync::Mutex<Vec<String>>);
+        impl server::Scripts for Graves {
+            fn joined(&self, _: &PlayerInfo) {}
+            fn left(&self, _: &PlayerInfo) {}
+            fn event(&self, _: u32, _: String, _: Vec<serde_json::Value>) {}
+            fn command(&self, _: u32, _: String) {}
+            fn died(&self, _: &PlayerInfo, _: Option<u32>, weapon: u64) {
+                self.0.lock().unwrap().push(format!("died {weapon}"));
+            }
+            fn respawned(&self, _: &PlayerInfo) {
+                self.0.lock().unwrap().push("respawned".to_owned());
+            }
+        }
+        let (_rt, server, addr) = serve();
+        let graves = std::sync::Arc::new(Graves::default());
+        server.set_scripts(graves.clone());
+        let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "b", Identity::generate().unwrap()).unwrap();
+        wait_for(&a, |v| v.players.len() == 1);
+        wait_for(&b, |v| v.players.len() == 1);
+        // A respawn with no death, then a flood of the same death and the same respawn.
+        b.respawned();
+        for _ in 0..20 { b.died(None, 1); }
+        for _ in 0..20 { b.respawned(); }
+        b.died(None, 2);
+        b.respawned();
+        let all = ["died 1", "respawned", "died 2", "respawned"];
+        let until = Instant::now() + Duration::from_secs(10);
+        while graves.0.lock().unwrap().len() < all.len() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Anything extra would sit before the last pair, so the whole list is the check.
+        assert_eq!(*graves.0.lock().unwrap(), all);
     }
 
     /// Impacts go to the owner of what was hit (a player's ped, an object's
@@ -888,6 +1308,40 @@ mod tests {
         assert!(wait_for(&near, |v| v.states.contains_key(&ia)).states.contains_key(&ia), "near gets a's states");
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(far.view().states.get(&ia).map(|(s, _)| s.seq), Some(1), "far only gets one a second");
+    }
+
+    /// Connections that never join don't keep anybody out, nor stay for ever:
+    /// the longest waiting make way. Who is in stays in.
+    #[test]
+    fn who_never_joins_makes_way() {
+        let (rt, server, addr) = serve();
+        let before = Client::connect(&addr, "before", Identity::generate().unwrap()).unwrap();
+        let first = id_of(&before);
+        let mut endpoint = {
+            let _in = rt.enter();
+            quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap()
+        };
+        endpoint.set_default_client_config(crate::tls::client_config_pinned(None).unwrap());
+        let to: std::net::SocketAddr = addr.parse().unwrap();
+        let silent: Vec<quinn::Connection> = rt.block_on(async {
+            let mut all = Vec::new();
+            for _ in 0..300 {
+                all.push(endpoint.connect(to, "sixm").unwrap().await.unwrap());
+            }
+            all
+        });
+        let after = Client::connect(&addr, "after", Identity::generate().unwrap()).unwrap();
+        let second = id_of(&after);
+        let gone = || silent.iter().filter(|c| c.close_reason().is_some()).count();
+        let until = Instant::now() + Duration::from_secs(10);
+        while gone() < 40 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!((40..=60).contains(&gone()), "{} of 300 made way", gone());
+        assert!(silent[0].close_reason().is_some() && silent[299].close_reason().is_none(), "the longest waiting first");
+        assert!(wait_for(&before, |v| v.players.contains_key(&second)).players.contains_key(&second));
+        assert!(wait_for(&after, |v| v.players.contains_key(&first)).players.contains_key(&first));
+        drop((before, after, silent, server));
     }
 
     /// Players get the world on joining, with its clock run on, and every
@@ -1050,7 +1504,7 @@ mod tests {
         let id = wait_for(&a, |v| v.id.is_some()).id.unwrap();
         let b = join("Observer");
         wait_for(&a, |v| v.players.len() == 1);
-        let v = |tag| LookVariants { model: 0x2_0000_0042, pairs: vec![(27, tag)], preset: None };
+        let v = |tag| LookVariants { knocked_off: vec![], model: 0x2_0000_0042, pairs: vec![(27, tag)], preset: None };
         a.look_with_variants(vec![27], Some(v(31)));
         assert_eq!(wait_for(&b, |x| x.look_variants.get(&id) == Some(&v(31))).look_variants[&id], v(31));
         a.look_with_variants(vec![27], Some(v(32)));
@@ -1059,18 +1513,52 @@ mod tests {
         let snapshot = wait_for(&later, |x| x.look_variants.contains_key(&id));
         assert_eq!(snapshot.look_variants[&id], v(32));
         assert_eq!(snapshot.looks[&id], vec![27]);
-        a.look_with_variants(vec![27], Some(LookVariants { model: v(32).model, pairs: vec![(29, 33)], preset: None }));
+        a.look_with_variants(vec![27], Some(LookVariants { knocked_off: vec![], model: v(32).model, pairs: vec![(29, 33)], preset: None }));
         let fallback = wait_for(&later, |x| !x.look_variants.contains_key(&id));
         assert!(!fallback.look_variants.contains_key(&id));
         assert_eq!(fallback.looks[&id], vec![27]);
-        let only_preset = LookVariants { model: v(32).model, pairs: Vec::new(), preset: Some(0x71) };
+        let only_preset = LookVariants { knocked_off: vec![], model: v(32).model, pairs: Vec::new(), preset: Some(0x71) };
         a.look_with_variants(Vec::new(), Some(only_preset.clone()));
         let read = wait_for(&later, |x| x.look_variants.get(&id) == Some(&only_preset));
         assert_eq!(read.look_variants[&id], only_preset);
         assert!(read.looks[&id].is_empty());
-        a.look_with_variants(Vec::new(), Some(LookVariants { model: v(32).model, pairs: Vec::new(), preset: Some(0) }));
+        a.look_with_variants(Vec::new(), Some(LookVariants { knocked_off: vec![], model: v(32).model, pairs: Vec::new(), preset: Some(0) }));
         let read = wait_for(&later, |x| !x.look_variants.contains_key(&id));
         assert!(!read.look_variants.contains_key(&id));
+    }
+
+    #[test]
+    fn hat_snapshot_off_late_join_and_back_on() {
+        use crate::proto::LookVariants;
+        let cap = 0x79b7ed01;
+        let mut look = LookVariants { model: 0xa5624d7f943bf2d0, pairs: vec![], preset: None, knocked_off: vec![] };
+        let old = serde_json::to_string(&look).unwrap();
+        assert!(!old.contains("knocked_off"));
+        assert_eq!(serde_json::from_str::<LookVariants>(&old).unwrap(), look);
+        let (_rt, _server, addr) = serve();
+        let join = |name| Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+        let a = join("Sender");
+        let id = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        let b = join("Receiver");
+        wait_for(&a, |v| v.players.len() == 1);
+        a.look_with_variants(vec![cap], None);
+        wait_for(&b, |v| v.looks.get(&id) == Some(&vec![cap]));
+        look.knocked_off.push(cap);
+        #[derive(serde::Deserialize)]
+        struct OldLook { model: u64, pairs: Vec<(u32, u32)>, preset: Option<u32> }
+        let legacy: OldLook = serde_json::from_str(&serde_json::to_string(&look).unwrap()).unwrap();
+        assert_eq!((legacy.model, legacy.pairs, legacy.preset), (look.model, vec![], None));
+        assert!(look.clone().checked(&[cap]).is_none());
+        a.look_with_variants(vec![], Some(look.clone()));
+        let bare = |v: &crate::client::View| v.look_variants.get(&id) == Some(&look);
+        assert!(wait_for(&b, bare).looks[&id].is_empty());
+        let late = join("Late");
+        assert!(wait_for(&late, bare).looks[&id].is_empty());
+        a.look_with_variants(vec![cap], None);
+        for peer in [&b, &late] {
+            let v = wait_for(peer, |v| v.looks.get(&id) == Some(&vec![cap]));
+            assert!(!v.look_variants.contains_key(&id));
+        }
     }
 
     #[test]
@@ -1848,5 +2336,37 @@ mod tests {
         assert!(!near.view().player_radios.contains_key(&ia), "passenger cannot publish player radio");
 
         drop((a, near, far, server));
+    }
+
+    #[test]
+    fn only_a_held_peer_keeps_the_zone() {
+        let (_rt, server, addr) = serve();
+        let h = server.handle();
+        let key = Identity::generate().unwrap();
+        let join = || Client::connect(&addr, "returning", Identity::from_pkcs8(key.pkcs8()).unwrap()).unwrap();
+        let mut a = join();
+        let id = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        for zone in [1000 + id, 5] {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !h.set_zone(id, zone) {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            a.close_for_now();
+            let b = join();
+            assert_eq!(wait_for(&b, |v| v.id.is_some()).id, Some(id));
+            assert_eq!(h.zone(id), Some(zone));
+            b.close();
+            let end = std::time::Instant::now() + Duration::from_secs(5);
+            while h.zone(id).is_some() {
+                assert!(std::time::Instant::now() < end);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let c = join();
+            assert_eq!(wait_for(&c, |v| v.id.is_some()).id, Some(id));
+            assert_eq!(h.zone(id), Some(0));
+            a = c;
+        }
+        drop(a);
     }
 }

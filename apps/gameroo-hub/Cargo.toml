@@ -22,7 +22,7 @@ ring = "0.17.14"
 # publish and show: blocking requests, as larp-net makes them.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 # Accounts: SQLite built in (no system library needed), argon2id password hashes.
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 argon2 = "0.5"
 
 [lints]

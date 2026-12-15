@@ -45,7 +45,6 @@ mod runtime {
             GetModuleHandleExW,
         },
         UI::{
-            HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
             WindowsAndMessaging::*,
         },
@@ -296,24 +295,16 @@ mod runtime {
             &mut self,
             hwnd: HWND,
             size: (i32, i32),
-            stretch: f64,
             surface: &Surface,
         ) -> windows::core::Result<()> {
             let mut pos = windows_sys::Win32::Foundation::POINT::default();
             let left = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0 };
             if unsafe { GetCursorPos(&mut pos) == 0 || ScreenToClient(hwnd.0, &mut pos) == 0 }
-                || pos.x < 0
-                || pos.y < 0
-                || pos.x >= size.0
-                || pos.y >= size.1
+                || !super::scale::inside(size, (pos.x, pos.y))
             {
                 return self.clear(surface);
             }
-            // The cursor is in screen pixels, the page in the window's own.
-            let pos = POINT {
-                x: (f64::from(pos.x) / stretch) as i32,
-                y: (f64::from(pos.y) / stretch) as i32,
-            };
+            let pos = POINT { x: pos.x, y: pos.y };
             if !left {
                 self.armed = true;
             }
@@ -344,12 +335,10 @@ mod runtime {
         requests: Receiver<Value>,
         events: &SyncSender<Value>,
     ) -> Result<(), String> {
+        super::scale::bind_surface_thread(hwnd.0)?;
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() }
             .map_err(|e| e.to_string())?;
         let _apartment = Apartment;
-        unsafe {
-            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        }
         let profile = tempfile::Builder::new()
             .prefix("sixm-composition-")
             .tempdir()
@@ -527,9 +516,8 @@ mod runtime {
                 let mut suspended = false;
                 let mut pointer = Pointer::default();
                 let mut focused = false;
+                let mut position = super::scale::ParentPosition::default();
                 let mut size = (0, 0);
-                let mut screen = (0, 0);
-                let mut stretch = 1.0;
                 let mut scale = super::scale::MenuScale::new(&surface.controller, false);
                 let created = Instant::now();
                 loop {
@@ -601,16 +589,13 @@ mod runtime {
                     let minimized = IsIconic(hwnd.0) != 0;
                     let active =
                         !minimized && GetAncestor(GetForegroundWindow(), GA_ROOT) == hwnd.0;
-                    // GameRoo fork: in the window's own pixels (Windows
-                    // stretches a DPI-unaware game's, ours with it).
-                    if let Some((on_screen, own)) = super::scale::client_sizes(hwnd.0)
-                        && (on_screen, own) != (screen, size)
+                    if let Some(client) = super::scale::surface_size(hwnd.0)
+                        && client != size
                     {
-                        screen = on_screen;
-                        stretch = super::scale::stretch_of(screen, own);
-                        size = own;
+                        size = client;
                         surface.size(size.0, size.1)?;
                     }
+                    position.update(hwnd.0, &surface.controller);
                     let show = visible
                         && !suspended
                         && ready.load(Ordering::Acquire)
@@ -618,7 +603,7 @@ mod runtime {
                         && size.0 > 0
                         && size.1 > 0;
                     if show && let Some(scale) = &mut scale {
-                        scale.update(screen, stretch);
+                        scale.update(size);
                     }
                     let input = show && active;
                     accepting.store(input, Ordering::Release);
@@ -627,7 +612,7 @@ mod runtime {
                         shown = show;
                     }
                     if input {
-                        pointer.sample(hwnd, screen, stretch, &surface)?;
+                        pointer.sample(hwnd, size, &surface)?;
                     } else {
                         // Drop any mouse-down state on blur. The menu still
                         // tracks the host z-order without stealing focus.

@@ -20,10 +20,10 @@ mod policy;
 /// The upstream SixM build this fork is based on. It is sent to servers on
 /// joining (for their oldest-build check), so it stays upstream's number:
 /// kept equal to `larp_net::BUILD`.
-pub const BUILD: u32 = 188;
+pub const BUILD: u32 = 191;
 /// This fork's releases on that base: raised for every fork release, and set
 /// back to 1 when `BUILD` moves to a newer upstream base.
-pub const FORK_RELEASE: u32 = 16;
+pub const FORK_RELEASE: u32 = 1;
 /// What self-updates compare, and what a release's `update.json` holds as
 /// its `build`: only a higher one replaces this.
 pub const RELEASE: u32 = BUILD * 100 + FORK_RELEASE;

@@ -1,6 +1,7 @@
 //! The settings, in categories listed down the left: General (your name,
 //! the interface, joining, the game mode and updates), Players (on a
-//! server: who is on it and talking, their ping, muting them), Voice chat,
+//! server: who is on it and talking, their ping, muting them, their IDs in
+//! chat), Voice chat,
 //! and Keybinds (what each key and pad button does). A key is chosen by clicking its binding and pressing the key; a
 //! pad button from a list. Changes are saved at once (`keys`, `voice`).
 
@@ -13,6 +14,7 @@ use sixm_egui::egui::{self, RichText};
 use super::browser::{self, DIM, GOOD, PINK, RED, WARN, panel, region};
 use super::store;
 use crate::keys::Setting;
+use crate::microphones::{Microphone, matching};
 use crate::voice::{LEVEL_STEP, MIC_LEVELS, OUTPUT_LEVELS, Preferences};
 
 /// What `menu` knows this frame.
@@ -38,6 +40,8 @@ pub struct View<'a> {
     pub general: General<'a>,
     /// Everyone on the server joined, this player first; none off a server.
     pub players: Option<&'a [Player]>,
+    /// Text chat shows each player's ID by their name.
+    pub chat_ids: bool,
 }
 
 /// General's settings as they are now.
@@ -53,6 +57,8 @@ pub struct General<'a> {
     pub update_note: &'a str,
     /// Other players' names are drawn over their heads.
     pub nameplates: bool,
+    /// How far away, in metres.
+    pub nameplate_range: u32,
     /// The game is in story mode; a switch is under way.
     pub story: bool,
     pub switching: bool,
@@ -61,6 +67,7 @@ pub struct General<'a> {
 /// Someone on the server joined, for the Players list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Player {
+    /// The server's number for them; 0 while not known yet (servers start at 1).
     pub id: u32,
     pub name: String,
     /// This player.
@@ -70,6 +77,9 @@ pub struct Player {
     /// Heard talking a moment ago.
     pub talking: bool,
     pub muted: bool,
+    /// Their Fluxer profile's page, where the server passed their account on
+    /// (one that requires Fluxer): their name opens it.
+    pub fluxer: Option<String>,
 }
 
 /// The settings' categories, in the order listed.
@@ -80,6 +90,7 @@ pub enum Category {
     Players,
     Voice,
     Keybinds,
+    Wheel,
 }
 
 /// The categories listed: Players only on a server.
@@ -89,6 +100,7 @@ fn categories(on_server: bool) -> Vec<Category> {
         Category::Players,
         Category::Voice,
         Category::Keybinds,
+        Category::Wheel,
     ]
     .into_iter()
     .filter(|&c| on_server || c != Category::Players)
@@ -102,6 +114,7 @@ impl Category {
             Category::Players => "Players",
             Category::Voice => "Voice chat",
             Category::Keybinds => "Keybinds",
+            Category::Wheel => "Wheel setup",
         }
     }
 
@@ -109,9 +122,10 @@ impl Category {
         match self {
             Category::General => "Your name, how SixM looks, joining, game mode and updates.",
             Category::Players => {
-                "Everyone on this server: who is talking, their ping, and muting them."
+                "Everyone on this server: who is talking, their ping, muting them, and their IDs in chat."
             }
             Category::Voice => "Talking to players near you on servers that run voice chat.",
+            Category::Wheel => "Preview controllers and calibrate separate pedals.",
             Category::Keybinds => "The keys and controller buttons for SixM's shortcuts and menus.",
         }
     }
@@ -123,6 +137,10 @@ pub struct Voice {
     pub defaults: Preferences,
     /// Whether the server joined runs voice chat.
     pub running: bool,
+    /// The microphone chosen (none: Windows' default), and those connected
+    /// (none: not looked up yet).
+    pub microphone: Option<Microphone>,
+    pub microphones: Option<Vec<Microphone>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -137,6 +155,8 @@ pub enum Action {
     Reset,
     /// Voice chat's settings changed to these.
     Voice(Preferences),
+    /// Talk through this microphone, or Windows' default.
+    Microphone(Option<Microphone>),
     /// The name prompt, to change the name.
     Rename,
     /// The last server joined at start, or not.
@@ -148,16 +168,23 @@ pub enum Action {
     CheckUpdates,
     /// Other players' names shown, or not.
     Nameplates(bool),
+    /// How far away other players' names show, in metres.
+    NameplateRange(u32),
+    /// Players' IDs shown by their names in text chat, or not.
+    ChatIds(bool),
     /// Switch to story mode (`true`) or online: the last save loads.
     Mode { story: bool },
     /// Stop hearing player `id` (`mute`), or hear them again.
     Mute { id: u32, mute: bool },
+    /// Open a player's Fluxer profile (this page) in the browser.
+    FluxerProfile(String),
     /// Back to the server browser.
     Back,
 }
 
 #[derive(Default)]
 pub struct State {
+    wheel: crate::rig::setup::Setup,
     /// The action waiting for a key, and when the wait began.
     waiting: Option<(&'static str, f64)>,
     /// The last key pressed for it cannot be used: it waits for another.
@@ -170,6 +197,8 @@ pub struct State {
     mode_armed: bool,
     /// Voice levels while a slider is being dragged: saved once let go.
     voice: Option<Preferences>,
+    /// The name range while its slider is being dragged: saved once let go.
+    nameplate_range: Option<u32>,
     /// The category shown.
     category: Category,
     /// Shown since it was last closed.
@@ -194,6 +223,50 @@ fn level(
         (r.changed(), r.drag_stopped() || r.changed() && !r.dragged())
     })
     .inner
+}
+
+const DEFAULT_MICROPHONE: &str = "Windows' default";
+
+/// The microphone to talk through, from those connected.
+fn microphones(ui: &mut egui::Ui, voice: &Voice, on: bool, actions: &mut Vec<Action>) {
+    let chosen = voice.microphone.as_ref();
+    let found = voice.microphones.as_deref().unwrap_or_default();
+    let at = chosen.and_then(|c| matching(c, found));
+    let shown = match (chosen, at) {
+        (None, _) => DEFAULT_MICROPHONE,
+        (Some(_), Some(i)) => &found[i].name,
+        (Some(c), None) => &c.name,
+    };
+    ui.horizontal(|ui| {
+        ui.add_sized([110.0, 18.0], egui::Label::new("Input device"));
+        ui.add_enabled_ui(on, |ui| {
+            egui::ComboBox::from_id_salt("microphone")
+                .width(360.0)
+                .truncate()
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(chosen.is_none(), DEFAULT_MICROPHONE).clicked() && chosen.is_some() {
+                        actions.push(Action::Microphone(None));
+                    }
+                    for (i, m) in found.iter().enumerate() {
+                        if ui.selectable_label(at == Some(i), &m.name).clicked() && at != Some(i) {
+                            actions.push(Action::Microphone(Some(m.clone())));
+                        }
+                    }
+                });
+        });
+    });
+    // Nothing is said before the first look.
+    if voice.microphones.is_some() {
+        let said = if found.is_empty() {
+            "No microphone is connected, or Windows doesn't let apps use it."
+        } else if chosen.is_some() && at.is_none() {
+            "It isn't connected: Windows' default is used until it's back."
+        } else {
+            return;
+        };
+        ui.label(RichText::new(said).small().color(WARN));
+    }
 }
 
 /// Mouse buttons and Escape never become a binding from a press here:
@@ -223,12 +296,22 @@ impl State {
         self.waiting.map(|(id, _)| id)
     }
 
+    pub(super) fn load(dir: &Path) -> Self {
+        Self { wheel: crate::rig::setup::Setup::load_settings(dir), ..Self::default() }
+    }
+
+    pub(super) fn unload(&mut self) {
+        self.wheel.unload();
+    }
+
     pub fn cancel(&mut self) {
+        self.wheel.close();
         self.waiting = None;
         self.refused = false;
         self.confirm_reset = false;
         self.mode_asked = None;
         self.voice = None;
+        self.nameplate_range = None;
         self.opened = false;
     }
 
@@ -241,6 +324,7 @@ impl State {
     /// Shows `to`; a key choice or reset asked for elsewhere is left.
     fn turn_to(&mut self, to: Category) {
         if to != self.category {
+            self.wheel.close();
             self.category = to;
             self.waiting = None;
             self.refused = false;
@@ -295,7 +379,32 @@ impl State {
         {
             actions.push(Action::Nameplates(names));
         }
-        hint(ui, "The names over other players' heads.");
+        let mut range = self.nameplate_range.unwrap_or(g.nameplate_range);
+        let (moved, done) = ui
+            .horizontal(|ui| {
+                ui.add_sized([110.0, 18.0], egui::Label::new("Name distance"));
+                let slider = egui::Slider::new(&mut range, crate::nameplates::RANGES)
+                    .step_by(f64::from(crate::nameplates::RANGE_STEP))
+                    .suffix(" m");
+                let r = ui.add_enabled(g.nameplates, slider);
+                (r.changed(), r.drag_stopped() || r.changed() && !r.dragged())
+            })
+            .inner;
+        if done {
+            self.nameplate_range = None;
+            if range != g.nameplate_range {
+                actions.push(Action::NameplateRange(range));
+            }
+        } else if moved {
+            self.nameplate_range = Some(range);
+        }
+        hint(
+            ui,
+            &format!(
+                "The names over other players' heads, and how far away they show (default {} m).",
+                crate::nameplates::DEFAULT_RANGE
+            ),
+        );
 
         group(ui, "Online", false);
         if let Some(mut on) = g.discord && ui.checkbox(&mut on, "Show SixM on Discord").changed() {
@@ -376,8 +485,8 @@ impl State {
         }
     }
 
-    /// Voice chat: on or off, noise suppression, and the microphone's and
-    /// headphones' levels.
+    /// Voice chat: on or off, noise suppression, the microphone used, and
+    /// its and the headphones' levels.
     fn voice(
         &mut self,
         ui: &mut egui::Ui,
@@ -386,6 +495,7 @@ impl State {
         actions: &mut Vec<Action>,
     ) {
         let mut p = self.voice.unwrap_or(voice.now);
+        p.hot_mic = voice.now.hot_mic; // Never restore an old toggle from a slider drag.
         let (mut moved, mut done) = (false, false);
         ui.horizontal(|ui| {
             done |= ui.checkbox(&mut p.enabled, "Voice chat on").changed();
@@ -401,6 +511,9 @@ impl State {
                 done = true;
             }
         });
+        done |= ui.add_enabled(p.enabled,
+            egui::Checkbox::new(&mut p.hot_mic, "Hot mic (talk without a key)")).changed();
+        microphones(ui, voice, p.enabled, actions);
         for (label, value, levels) in [
             ("Microphone", &mut p.mic, MIC_LEVELS),
             ("Headphones", &mut p.output, OUTPUT_LEVELS),
@@ -409,6 +522,8 @@ impl State {
             (moved, done) = (moved || m, done || d);
         }
         let said = match (voice.running, talk) {
+            _ if p.enabled && p.hot_mic =>
+                "Hot mic is on: players near you hear you when you speak.".to_owned(),
             (false, _) => {
                 "This server has no voice chat. These settings are kept for servers that do."
                     .to_owned()
@@ -581,6 +696,7 @@ impl State {
                                     ui,
                                     view.players.unwrap_or_default(),
                                     view.voice.running,
+                                    view.chat_ids,
                                     actions,
                                 ),
                                 Category::Voice => {
@@ -591,6 +707,7 @@ impl State {
                                         .map(|r| r.key.as_str());
                                     self.voice(ui, &view.voice, talk, actions);
                                 }
+                                Category::Wheel => self.wheel.show(ui, dir),
                                 Category::Keybinds => self.keybinds(ui, view, now, actions),
                             });
                     });
@@ -756,9 +873,21 @@ fn ping_colour(ms: u32) -> egui::Color32 {
     }
 }
 
-/// Everyone on the server: a dot lit while they talk, their ping, and a
-/// button to mute them (or hear them again).
-fn players(ui: &mut egui::Ui, list: &[Player], voice: bool, actions: &mut Vec<Action>) {
+/// A player's ID as the list shows it: `#7`; none while not known yet.
+fn shown_id(id: u32) -> Option<String> {
+    (id != 0).then(|| format!("#{id}"))
+}
+
+/// Everyone on the server: their ID by their name (as `/tp` and `voice
+/// mute` take it), a dot lit while they talk, their ping, and a button to
+/// mute them (or hear them again). Then whether chat shows those IDs.
+fn players(
+    ui: &mut egui::Ui,
+    list: &[Player],
+    voice: bool,
+    chat_ids: bool,
+    actions: &mut Vec<Action>,
+) {
     let count = match list.len() {
         1 => "Only you are on this server.".to_owned(),
         n => format!("{n} players on this server."),
@@ -769,6 +898,9 @@ fn players(ui: &mut egui::Ui, list: &[Player], voice: bool, actions: &mut Vec<Ac
             ui,
             "This server has no voice chat: nobody can be heard or muted.",
         );
+    }
+    if list.iter().any(|p| !p.me && p.fluxer.is_some()) {
+        hint(ui, "Click a name to open their Fluxer profile.");
     }
     ui.add_space(6.0);
     egui::Grid::new("players")
@@ -782,7 +914,22 @@ fn players(ui: &mut egui::Ui, list: &[Player], voice: bool, actions: &mut Vec<Ac
             ui.end_row();
             for p in list {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&p.name).size(15.0));
+                    match p.fluxer.as_ref().filter(|_| !p.me) {
+                        Some(page) => {
+                            let name = ui
+                                .link(RichText::new(&p.name).size(15.0))
+                                .on_hover_text("Open their Fluxer profile");
+                            if name.clicked() {
+                                actions.push(Action::FluxerProfile(page.clone()));
+                            }
+                        }
+                        None => {
+                            ui.label(RichText::new(&p.name).size(15.0));
+                        }
+                    }
+                    if let Some(id) = shown_id(p.id) {
+                        ui.label(RichText::new(id).monospace().color(DIM));
+                    }
                     if p.me {
                         ui.label(RichText::new("(you)").color(DIM));
                     }
@@ -819,6 +966,16 @@ fn players(ui: &mut egui::Ui, list: &[Player], voice: bool, actions: &mut Vec<Ac
                 ui.end_row();
             }
         });
+
+    group(ui, "Text chat", false);
+    let mut ids = chat_ids;
+    if ui.checkbox(&mut ids, "Show player IDs in chat").changed() {
+        actions.push(Action::ChatIds(ids));
+    }
+    hint(
+        ui,
+        "Each name in chat gets the player's ID, as in Ann #5: hello. It is the ID /tp and /w take.",
+    );
 }
 
 #[cfg(test)]
@@ -838,6 +995,9 @@ mod tests {
         time: f64,
         /// The voice settings saved, as `menu` hands them back.
         voice: Option<Preferences>,
+        /// The microphone chosen, and those connected.
+        microphone: Option<Microphone>,
+        microphones: Vec<Microphone>,
         /// The pad's category turn next frame, and opened for the keys.
         tab: i32,
         keys_first: bool,
@@ -850,6 +1010,8 @@ mod tests {
         accept_held: bool,
         /// The server's players, on one.
         players: Option<Vec<Player>>,
+        /// Chat shows players' IDs, as `menu` hands it back.
+        chat_ids: bool,
     }
 
     impl Page {
@@ -861,6 +1023,8 @@ mod tests {
                 sizes: browser::State::default(),
                 time: 1.0,
                 voice: None,
+                microphone: None,
+                microphones: ["Headset", "Webcam"].map(|n| Microphone { id: n.to_lowercase(), name: n.into() }).into(),
                 tab: 0,
                 keys_first: false,
                 updates: true,
@@ -869,6 +1033,7 @@ mod tests {
                 accept: false,
                 accept_held: false,
                 players: None,
+                chat_ids: false,
             }
         }
 
@@ -893,13 +1058,13 @@ mod tests {
 
         fn frame(&mut self, events: Vec<egui::Event>, pressed: Option<u32>, step: f64) -> (Vec<Action>, egui::FullOutput) {
             self.time += step;
-            let rows: Vec<Setting> = ["menu", "console", "ride", "spawn", "chat", "command_chat", "roster", "talk", "up", "down", "left", "right", "accept", "back", "secondary", "tertiary", "page_up", "page_down"]
-                .into_iter().enumerate().map(|(i, id)| { let mut r = row(id, if id == "chat" { "T" } else { "Some key" }); r.menu_control = i > 7; r }).collect();
+            let rows: Vec<Setting> = ["menu", "console", "ride", "spawn", "chat", "command_chat", "roster", "talk", "up", "down", "left", "right", "accept", "back", "secondary", "tertiary", "page_up", "page_down", "hotmic", "voicemap"]
+                .into_iter().enumerate().map(|(i, id)| { let mut r = row(id, if id == "chat" { "T" } else { "Some key" }); r.menu_control = (8..18).contains(&i); r }).collect();
             let pads = crate::keys::pad_choices();
-            let on = Preferences { enabled: true, noise_suppression: true, mic: 250, output: 150 };
-            let voice = Voice { now: self.voice.unwrap_or(on), defaults: on, running: true };
-            let general = General { discord: None, name: "Player", autojoin: true, updates: self.updates, build: 184, update_note: "", nameplates: true, story: self.story, switching: false };
-            let view = View { rows: &rows, pads: &pads, note: None, back: false, tab: std::mem::take(&mut self.tab), tab_buttons: "LB / RB", keys_first: self.keys_first, voice, general, step: std::mem::take(&mut self.step), accept: std::mem::take(&mut self.accept), accept_held: self.accept_held, players: self.players.as_deref() };
+            let on = Preferences { enabled: true, hot_mic: false, noise_suppression: true, mic: 250, output: 150 };
+            let voice = Voice { now: self.voice.unwrap_or(on), defaults: on, running: true, microphone: self.microphone.clone(), microphones: Some(self.microphones.clone()) };
+            let general = General { discord: None, name: "Player", autojoin: true, updates: self.updates, build: 184, update_note: "", nameplates: true, nameplate_range: crate::nameplates::DEFAULT_RANGE, story: self.story, switching: false };
+            let view = View { rows: &rows, pads: &pads, note: None, back: false, tab: std::mem::take(&mut self.tab), tab_buttons: "LB / RB", keys_first: self.keys_first, voice, general, step: std::mem::take(&mut self.step), accept: std::mem::take(&mut self.accept), accept_held: self.accept_held, players: self.players.as_deref(), chat_ids: self.chat_ids };
             let mut actions = Vec::new();
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0))),
@@ -959,7 +1124,7 @@ mod tests {
         }
         let on = Preferences {
             enabled: true,
-            noise_suppression: true,
+            hot_mic: false, noise_suppression: true,
             mic: 250,
             output: 150,
         };
@@ -968,10 +1133,39 @@ mod tests {
             ..on
         };
         page.click("Voice chat");
+        let label = "Hot mic (talk without a key)";
+        assert_eq!(page.click(label), [Action::Voice(Preferences { hot_mic:true, ..on })]);
         assert_eq!(page.click("Voice chat on"), [Action::Voice(off)]);
         page.voice = Some(off);
+        assert!(page.click(label).is_empty());
         // Off is not the default: the page offers it back.
         assert_eq!(page.click("Defaults"), [Action::Voice(on)]);
+    }
+
+    #[test]
+    fn a_microphone_is_chosen_and_a_missing_one_is_said() {
+        let mut page = Page::new();
+        for _ in 0..3 {
+            page.frame(vec![], None, 0.02);
+        }
+        page.click("Voice chat");
+        assert!(page.click(DEFAULT_MICROPHONE).is_empty(), "only opens the list");
+        page.frame(vec![], None, 0.02);
+        let webcam = page.microphones[1].clone();
+        assert_eq!(page.click("Webcam"), [Action::Microphone(Some(webcam.clone()))]);
+        let gone = "It isn't connected: Windows' default is used until it's back.";
+        let says = |page: &mut Page| {
+            let (_, out) = page.frame(vec![], None, 0.02);
+            out.shapes.iter().any(|s| find_text(&s.shape, gone).is_some())
+        };
+        page.microphone = Some(webcam);
+        assert!(!says(&mut page));
+        // Unplugged: its name stays, and the default is one click away.
+        page.microphones.pop();
+        assert!(says(&mut page));
+        assert!(page.click("Webcam").is_empty());
+        page.frame(vec![], None, 0.02);
+        assert_eq!(page.click(DEFAULT_MICROPHONE), [Action::Microphone(None)]);
     }
 
     #[test]
@@ -1006,7 +1200,9 @@ mod tests {
         for (turn, to) in [
             (1, Category::Voice),
             (1, Category::Keybinds),
+            (1, Category::Wheel),
             (1, Category::General),
+            (-1, Category::Wheel),
             (-1, Category::Keybinds),
         ] {
             page.tab = turn;
@@ -1150,6 +1346,28 @@ mod tests {
     }
 
     #[test]
+    fn the_name_distance_slider_moves_a_step_at_a_time() {
+        let mut page = Page::new();
+        page.frame(vec![], None, 0.02);
+        assert!(page.step_to("Show other players' names"));
+        // On to the slider (egui moves it the frame after), then right.
+        page.step = 1;
+        page.frame(vec![], None, 0.02);
+        page.frame(vec![], None, 0.02);
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::ArrowRight,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let mut actions = page.frame(vec![key(true)], None, 0.02).0;
+        actions.extend(page.frame(vec![key(false)], None, 0.02).0);
+        let next = crate::nameplates::DEFAULT_RANGE + crate::nameplates::RANGE_STEP;
+        assert_eq!(actions, [Action::NameplateRange(next)]);
+    }
+
+    #[test]
     fn a_controller_steps_back_and_leaving_drops_the_question() {
         let mut page = Page::new();
         page.frame(vec![], None, 0.02);
@@ -1173,12 +1391,19 @@ mod tests {
             ping,
             talking,
             muted,
+            fluxer: None,
         };
         vec![
             player(1, "Player", true, Some(40), false, false),
             player(7, "Ann", false, Some(120), true, false),
             player(9, "Bo", false, None, false, true),
         ]
+    }
+
+    #[test]
+    fn a_players_id_shows_once_the_server_gave_it() {
+        assert_eq!(shown_id(7).as_deref(), Some("#7"));
+        assert_eq!(shown_id(0), None, "this player before the server says");
     }
 
     #[test]
@@ -1205,6 +1430,9 @@ mod tests {
             "40 ms",
             "120 ms",
             "Unmute",
+            "#1",
+            "#7",
+            "#9",
         ] {
             assert!(says(&out, text), "{text}");
         }
@@ -1218,6 +1446,9 @@ mod tests {
         );
         assert_eq!(page.click("Mute"), [Action::Mute { id: 7, mute: true }]);
         assert_eq!(page.click("Unmute"), [Action::Mute { id: 9, mute: false }]);
+        // No Fluxer accounts passed on: names are only names.
+        assert!(!says(&out, "Click a name to open their Fluxer profile."));
+        assert_eq!(page.click("Ann"), []);
         // A controller mutes too.
         assert!(page.step_to("Mute"));
         assert_eq!(page.accept(true), [Action::Mute { id: 7, mute: true }]);
@@ -1232,5 +1463,49 @@ mod tests {
         page.players = None;
         page.frame(vec![], None, 0.02);
         assert_eq!(page.state.category(), Category::General);
+    }
+
+    #[test]
+    fn players_ids_in_chat_are_off_at_first_and_turned_on_from_players() {
+        let mut page = Page::new();
+        page.frame(vec![], None, 0.02);
+        let listed = |page: &mut Page| {
+            let (_, out) = page.frame(vec![], None, 0.02);
+            out.shapes
+                .iter()
+                .any(|s| find_text(&s.shape, "Show player IDs in chat").is_some())
+        };
+        assert!(!listed(&mut page), "off a server: chat is not there either");
+        page.players = Some(on_a_server());
+        page.click("Players");
+        assert!(listed(&mut page));
+        assert_eq!(
+            page.click("Show player IDs in chat"),
+            [Action::ChatIds(true)]
+        );
+        page.chat_ids = true;
+        assert_eq!(
+            page.click("Show player IDs in chat"),
+            [Action::ChatIds(false)]
+        );
+    }
+
+    #[test]
+    fn on_a_fluxer_server_a_name_opens_that_players_fluxer_profile() {
+        let mut page = Page::new();
+        page.frame(vec![], None, 0.02);
+        let mut players = on_a_server();
+        let profile = "https://fluxer.com/users/42".to_owned();
+        players[1].fluxer = Some(profile.clone());
+        // One's own name is no link, even with an account.
+        players[0].fluxer = Some("https://fluxer.com/users/1".to_owned());
+        page.players = Some(players);
+        page.click("Players");
+        let (_, out) = page.frame(vec![], None, 0.02);
+        assert!(out.shapes.iter().any(|s| find_text(&s.shape, "Click a name to open their Fluxer profile.").is_some()));
+        assert_eq!(page.click("Ann"), [Action::FluxerProfile(profile)]);
+        assert_eq!(page.click("Player"), []);
+        // Bo has none passed on.
+        assert_eq!(page.click("Bo"), []);
     }
 }

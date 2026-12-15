@@ -18,7 +18,10 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use quinn::udp::{RecvMeta, Transmit};
-use quinn::{AsyncUdpSocket, Runtime, UdpPoller};
+use quinn::{AsyncUdpSocket, UdpPoller};
+#[path = "udp_transport.rs"]
+mod transport;
+pub(crate) use transport::refused;
 use tokio::sync::broadcast;
 
 const COOKIE: [u8; 4] = [0x21, 0x12, 0xa4, 0x42];
@@ -46,8 +49,13 @@ impl Shared {
     /// Takes `socket` over (within a Tokio runtime). `router`: behave as if
     /// behind one (see the field).
     pub fn new(socket: std::net::UdpSocket, router: bool) -> io::Result<Arc<Shared>> {
-        let raw = socket.try_clone()?;
-        let quic = quinn::TokioRuntime.wrap_udp_socket(socket)?;
+        let force = std::env::var_os("SIXM_PLAIN_UDP").as_deref() == Some(std::ffi::OsStr::new("1"));
+        Self::open(socket, router, force)
+    }
+
+    fn open(socket: std::net::UdpSocket, router: bool, force: bool) -> io::Result<Arc<Shared>> {
+        let (quic, raw) = transport::Transport::open(socket, force, |s| quinn::udp::UdpSocketState::new(s.into()))?;
+        let quic = Arc::new(quic);
         Ok(Arc::new(Shared { quic, raw, heard: broadcast::channel(64).0, router: router.then(Mutex::default) }))
     }
 
@@ -232,6 +240,27 @@ mod tests {
         for cut in 0..d.len() {
             assert!(answer(&d[..cut]).is_none());
         }
+    }
+
+    /// What `restart` needs: the port is free once we let go of it, though a
+    /// program we started still runs.
+    #[tokio::test]
+    async fn a_program_we_start_does_not_keep_the_port() {
+        let s = Shared::new(std::net::UdpSocket::bind("127.0.0.1:0").unwrap(), false).unwrap();
+        let at = s.local_addr().unwrap();
+        // Waits for input that doesn't come.
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "cat" })
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        drop(s);
+        let again = std::net::UdpSocket::bind(at);
+        let running = child.try_wait().unwrap().is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(running, "it has to run while the port is tried");
+        assert!(again.is_ok(), "{again:?}");
     }
 
     #[tokio::test]

@@ -8,6 +8,7 @@
 //!   the clock; mlua's `require` (which reads files), `loadstring`,
 //!   `getfenv`/`setfenv`, `collectgarbage` and the `debug` library are
 //!   taken out;
+//! - scripts are read as source text ([`text`]);
 //! - the built-in libraries are read-only (`luaL_sandbox`); a resource's
 //!   globals are its own table;
 //! - a memory limit ([`Limits::memory`]) and a time limit on every call
@@ -65,6 +66,81 @@ pub struct CommandInfo {
     pub help: String,
     /// Only the server's console and its admins may run it (on the server).
     pub restricted: bool,
+    /// How it is typed, as `/tp [name or #id]`, for `/help <command>`.
+    pub usage: String,
+    /// What each of its values means, a line each, for `/help <command>`.
+    pub details: Vec<String>,
+    /// The words Tab offers for each of its values in turn (the first
+    /// list for the first value), as weather names for `/weather`.
+    pub complete: Vec<Vec<String>>,
+}
+
+/// The longest `usage` and detail line kept, and the most detail lines.
+const USAGE_MAX: usize = 120;
+const DETAIL_MAX: usize = 160;
+const DETAILS_MAX: usize = 12;
+/// The most values `complete` lists words for, words for each, and letters
+/// in a word.
+const COMPLETE_ARGS: usize = 8;
+const COMPLETE_WORDS: usize = 128;
+const WORD_MAX: usize = 32;
+
+/// `complete`'s words: a list of lists, one for each value, or one list of
+/// words for the first. A word is one word, kept as it is; anything else
+/// is left out.
+fn complete_words(list: &Table) -> Vec<Vec<String>> {
+    let word = |v: &mlua::Value| match v {
+        mlua::Value::String(s) => s.to_str().ok().map(|s| s.to_string()).filter(|w| {
+            !w.is_empty() && w.chars().count() <= WORD_MAX && !w.contains(char::is_whitespace)
+        }),
+        _ => None,
+    };
+    let words = |t: &Table| -> Vec<String> {
+        t.clone()
+            .sequence_values::<mlua::Value>()
+            .flatten()
+            .filter_map(|v| word(&v))
+            .take(COMPLETE_WORDS)
+            .collect()
+    };
+    let first: Vec<mlua::Value> = list
+        .clone()
+        .sequence_values::<mlua::Value>()
+        .flatten()
+        .collect();
+    if matches!(first.first(), Some(mlua::Value::String(_))) {
+        return vec![words(list)];
+    }
+    first
+        .iter()
+        .take(COMPLETE_ARGS)
+        .map(|v| {
+            if let mlua::Value::Table(t) = v {
+                words(t)
+            } else {
+                Vec::new()
+            }
+        })
+        .collect()
+}
+
+/// [`complete_words`] as the table a script reads back.
+fn complete_table(lua: &Lua, lists: &[Vec<String>]) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    for words in lists {
+        out.raw_push(lua.create_sequence_from(words.iter().cloned())?)?;
+    }
+    Ok(out)
+}
+
+/// `s` cut to at most `max` characters.
+fn clip(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+/// `source` as a chunk of source text. Every script is loaded through here.
+pub(crate) fn text<'a>(lua: &Lua, source: &'a str) -> mlua::chunk::Chunk<'a> {
+    lua.load(source).set_mode(mlua::chunk::ChunkMode::Text)
 }
 
 /// One resource's scripts.
@@ -242,6 +318,18 @@ impl Vm {
                 c.raw_set("fn", f)?;
                 c.raw_set("help", opts.as_ref().and_then(|o| o.raw_get::<Option<String>>("help").ok().flatten()).unwrap_or_default())?;
                 c.raw_set("restricted", opts.as_ref().and_then(|o| o.raw_get::<Option<bool>>("restricted").ok().flatten()).unwrap_or(false))?;
+                // Help text only: a wrong type is left out, not an error.
+                let usage = opts.as_ref().and_then(|o| o.raw_get::<Option<String>>("usage").ok().flatten()).unwrap_or_default();
+                c.raw_set("usage", clip(&usage, USAGE_MAX))?;
+                let details = lua.create_table()?;
+                if let Some(list) = opts.as_ref().and_then(|o| o.raw_get::<Option<Table>>("details").ok().flatten()) {
+                    for line in list.sequence_values::<String>().flatten().take(DETAILS_MAX) {
+                        details.raw_push(clip(&line, DETAIL_MAX))?;
+                    }
+                }
+                c.raw_set("details", details)?;
+                let complete = opts.as_ref().and_then(|o| o.raw_get::<Option<Table>>("complete").ok().flatten());
+                c.raw_set("complete", complete_table(lua, &complete.as_ref().map(complete_words).unwrap_or_default())?)?;
                 commands.raw_set(name, c)
             })?,
         )?;
@@ -286,7 +374,28 @@ impl Vm {
     }
 
     /// Runs `f` with the time limit armed.
-    fn guarded<R>(&self, f: impl FnOnce() -> mlua::Result<R>) -> Result<R, String> {
+    /// Capture only the unused portion of this turn. A continuation may shorten,
+    /// but never extend, the deadline of its callback.
+    pub fn database_budget(&self) -> Result<(), String> {
+        let deadline = self.deadline.clone();
+        let no_turn = || mlua::Error::runtime("outside VM turn");
+        let budget = self
+            .lua
+            .create_function(move |lua, (): ()| {
+                let left = deadline.get().ok_or_else(no_turn)?.saturating_duration_since(Instant::now());
+                let deadline = deadline.clone();
+                lua.create_function(move |_, (): ()| {
+                    let outer = deadline.get().ok_or_else(no_turn)?;
+                    deadline.set(Some(outer.min(Instant::now() + left)));
+                    Ok(())
+                })
+            })
+            .map_err(err)?;
+        // Not for scripts: database.luau takes it and removes it before any of them runs.
+        self.api("db").raw_set("_budget", budget).map_err(err)
+    }
+
+    pub fn guarded<R>(&self, f: impl FnOnce() -> mlua::Result<R>) -> Result<R, String> {
         // Nested calls (an event fired from a script) keep the outer limit.
         let outer = self.deadline.get();
         if outer.is_none() {
@@ -365,13 +474,13 @@ impl Vm {
 
     /// Runs a script file of the resource (`chunk` names it in errors).
     pub fn load(&self, chunk: &str, source: &str) -> Result<(), String> {
-        self.guarded(|| self.lua.load(source).set_name(format!("@{}/{chunk}", self.name)).set_environment(self.env.clone()).exec())
+        self.guarded(|| text(&self.lua, source).set_name(format!("@{}/{chunk}", self.name)).set_environment(self.env.clone()).exec())
     }
 
     /// Runs `source` and returns its value as JSON (tests, the console).
     pub fn eval(&self, source: &str) -> Result<Json, String> {
         self.guarded(|| {
-            let v: Value = self.lua.load(source).set_name(format!("={}", self.name)).set_environment(self.env.clone()).eval()?;
+            let v: Value = text(&self.lua, source).set_name(format!("={}", self.name)).set_environment(self.env.clone()).eval()?;
             self.lua.from_value(v)
         })
     }
@@ -382,6 +491,16 @@ impl Vm {
             out.push_back(to_lua(&self.lua, a).map_err(err)?);
         }
         Ok(out)
+    }
+
+    /// Separate from script emit/net events. Host supplies only committed crossings.
+    pub fn dispatch_place(&self, kind: &str, args: &[Json]) -> Result<(), String> {
+        let a = self.args(None, args)?;
+        self.guarded(|| {
+            let f: Option<Function> = self.lua.named_registry_value(kind)?;
+            if let Some(f) = f { f.call::<()>(a)?; }
+            Ok(())
+        })
     }
 
     /// Fires local event `event` with `args`. Returns the handlers' errors.
@@ -441,7 +560,23 @@ impl Vm {
     pub fn commands(&self) -> Vec<CommandInfo> {
         let mut out = Vec::new();
         for (name, c) in self.commands.clone().pairs::<String, Table>().flatten() {
-            out.push(CommandInfo { name, help: c.raw_get("help").unwrap_or_default(), restricted: c.raw_get("restricted").unwrap_or(false) });
+            let details = c.raw_get::<Table>("details").map(|t| t.sequence_values::<String>().flatten().collect()).unwrap_or_default();
+            out.push(CommandInfo {
+                name,
+                help: c.raw_get("help").unwrap_or_default(),
+                restricted: c.raw_get("restricted").unwrap_or(false),
+                usage: c.raw_get("usage").unwrap_or_default(),
+                details,
+                complete: c
+                    .raw_get::<Table>("complete")
+                    .map(|t| {
+                        t.sequence_values::<Table>()
+                            .flatten()
+                            .map(|w| w.sequence_values::<String>().flatten().collect())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            });
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out

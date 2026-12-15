@@ -13,6 +13,25 @@ fn vm() -> (Vm, Rc<RefCell<Vec<String>>>) {
 }
 
 #[test]
+fn scripts_are_source_text() {
+    let code = mlua::chunk::Compiler::new().compile("reached = 7").unwrap();
+    let code = std::str::from_utf8(&code).unwrap().to_owned();
+    let (vm, _) = vm();
+    assert!(vm.lua().load(&code).set_mode(mlua::chunk::ChunkMode::Binary).into_function().is_ok(), "it is whole");
+    assert!(vm.load("t", &code).is_err());
+    assert!(vm.eval(&code).is_err());
+    assert!(vm.load_fivem("t", &code).is_err());
+    assert!(fivem::Manifest::read(&code).is_err());
+    assert_eq!(vm.eval("return reached == nil").unwrap(), json!(true));
+    // Its source runs as ever, also after a tab or with a comment first.
+    for (i, source) in ["reached = 7", "\treached = 7", "-- note\nreached = 7", "--!strict\nreached = 7"].iter().enumerate() {
+        vm.load(&i.to_string(), source).unwrap();
+        assert_eq!(vm.eval("return reached").unwrap(), json!(7));
+        vm.load("again", "reached = nil").unwrap();
+    }
+}
+
+#[test]
 fn the_sandbox_has_no_way_out() {
     let (vm, _) = vm();
     for gone in ["require", "loadstring", "getfenv", "setfenv", "io", "debug", "collectgarbage", "dofile", "load"] {
@@ -90,12 +109,98 @@ fn commands_run_with_their_arguments() {
          register_command('me', function(src, args, raw) print('me', raw) end)",
     )
     .unwrap();
-    assert_eq!(vm.command_info("kick"), Some(CommandInfo { name: "kick".into(), help: "kicks".into(), restricted: true }));
+    assert_eq!(
+        vm.command_info("kick"),
+        Some(CommandInfo {
+            name: "kick".into(),
+            help: "kicks".into(),
+            restricted: true,
+            usage: String::new(),
+            details: vec![],
+            complete: vec![]
+        })
+    );
     assert_eq!(vm.commands().len(), 2);
     assert_eq!(vm.command("kick", 3, &["4".into(), "bye".into()], "kick 4 bye"), Some(Ok(())));
     assert_eq!(vm.command("nope", 0, &[], "nope"), None);
     assert_eq!(*printed.borrow(), vec!["[test] 3 2 4 kick 4 bye"]);
     assert!(vm.load("t", "register_command('two words', function() end)").is_err());
+}
+
+#[test]
+fn a_command_says_how_it_is_typed_and_what_its_values_mean() {
+    let (vm, _) = vm();
+    vm.load(
+        "t",
+        "register_command('tp', function() end, {help = 'go', usage = '/tp [name]', details = {'name: a player', 'none: your waypoint'}})
+         register_command('odd', function() end, {usage = 5, details = 'not a list'})
+         register_command('mixed', function() end, {details = {'one', 2, 'three'}})",
+    )
+    .unwrap();
+    let tp = vm.command_info("tp").unwrap();
+    assert_eq!(
+        (tp.usage.as_str(), tp.details),
+        (
+            "/tp [name]",
+            vec![
+                "name: a player".to_owned(),
+                "none: your waypoint".to_owned()
+            ]
+        )
+    );
+    // A number is taken as text; any other wrong type is left out, not an error.
+    let odd = vm.command_info("odd").unwrap();
+    assert_eq!((odd.usage.as_str(), odd.details.len()), ("5", 0));
+    assert_eq!(
+        vm.command_info("mixed").unwrap().details,
+        ["one", "2", "three"]
+    );
+    // Kept short.
+    vm.load("long", "register_command('long', function() end, {usage = string.rep('x', 500), details = table.create(40, string.rep('y', 500))})").unwrap();
+    let long = vm.command_info("long").unwrap();
+    assert_eq!(
+        (
+            long.usage.chars().count(),
+            long.details.len(),
+            long.details[0].chars().count()
+        ),
+        (120, 12, 160)
+    );
+}
+
+#[test]
+fn a_command_lists_the_words_tab_offers_for_its_values() {
+    let (vm, _) = vm();
+    vm.load(
+        "t",
+        "register_command('weather', function() end, {complete = {{'rain', 'sunny'}, {'now'}}})
+         register_command('blips', function() end, {complete = {'on', 'off'}})
+         register_command('odd', function() end, {complete = {{'two words', '', 5, 'ok'}, 'not a list', {'fine'}}})
+         register_command('bad', function() end, {complete = 'rain'})",
+    )
+    .unwrap();
+    let words = |name: &str| vm.command_info(name).unwrap().complete;
+    assert_eq!(words("weather"), [vec!["rain", "sunny"], vec!["now"]]);
+    assert_eq!(
+        words("blips"),
+        [vec!["on", "off"]],
+        "one list: the first value's"
+    );
+    // Only single words; a list that isn't one stands for no words there.
+    assert_eq!(
+        words("odd"),
+        [vec!["ok".to_owned()], vec![], vec!["fine".to_owned()]]
+    );
+    assert!(words("bad").is_empty());
+    vm.load(
+        "long",
+        "register_command('long', function() end, {complete = {table.create(200, 'w'), {string.rep('x', 40), 'y'}}})",
+    )
+    .unwrap();
+    assert_eq!(
+        words("long").iter().map(Vec::len).collect::<Vec<_>>(),
+        [128, 1]
+    );
 }
 
 #[test]
@@ -164,4 +269,33 @@ fn a_handler_may_say_no() {
     vm.load("u", "on('impact', function() error('oops') end)").unwrap();
     let (yes, errors) = vm.ask("impact", &[serde_json::json!(5)]);
     assert!(yes && errors.len() == 1, "an error doesn't cancel");
+}
+
+/// Every script in the repository is source text that loads.
+#[test]
+fn every_script_we_ship_loads() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for f in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = f.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "luau" || e == "lua") {
+                out.push(path);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut all = Vec::new();
+    for dir in ["apps/sixm-server/resources", "examples"] {
+        walk(&root.join(dir), &mut all);
+    }
+    assert!(all.len() > 20, "{}", all.len());
+    let (vm, _) = vm();
+    for path in all {
+        let source = std::fs::read_to_string(&path).unwrap();
+        let source = if path.extension().is_some_and(|e| e == "lua") { fivem::translate(&source).0 } else { source };
+        if let Err(e) = text(vm.lua(), &source).into_function() {
+            panic!("{}: {e}", path.display());
+        }
+    }
 }

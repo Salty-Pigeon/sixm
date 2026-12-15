@@ -7,7 +7,7 @@ import { createPublicKey, verify } from "node:crypto";
 import { clientAddress, readLimits } from "./limits.js";
 
 /** How long a server stays listed after its last heartbeat (s). */
-export const KEEP_FOR = 120;
+export const KEEP_FOR = 180;
 /** Heartbeats closer together than this are refused (s). */
 export const BEAT_AT_MOST_EVERY = 10;
 /** How far a heartbeat's clock may be from ours (s). */
@@ -57,7 +57,21 @@ export function listingOf(p, from) {
   const host = address || from;
   if (!host) return "no address, and none seen";
   const tags = Array.isArray(p.tags) ? p.tags.map((t) => text(t, 20).toLowerCase()).filter(Boolean).slice(0, 8) : [];
-  const players = Array.isArray(p.players) ? p.players.map((n) => text(n, 32)).filter(Boolean).slice(0, 256) : [];
+  // Older servers can send the whole roster. A newer one may send fewer
+  // names and a total. In both cases keep at most 256 names.
+  const players = [];
+  let count = 0;
+  if (Array.isArray(p.players)) {
+    for (const raw of p.players) {
+      const player = text(raw, 32);
+      if (!player) continue;
+      if (players.length < 256) players.push(player);
+      if (++count === max_players) break;
+    }
+  }
+  if (Number.isInteger(p.player_count)) {
+    count = Math.max(count, Math.min(max_players, p.player_count));
+  }
   return {
     name,
     description: text(p.description, 300),
@@ -65,6 +79,7 @@ export function listingOf(p, from) {
     address,
     port,
     players,
+    ...(count > players.length ? { player_count: count } : {}),
     max_players,
     fingerprint: p.fingerprint.toLowerCase(),
     version,

@@ -33,10 +33,12 @@ pub enum Action {
     Tertiary,
     PageUp,
     PageDown,
+    HotMic,
+    VoiceMap,
 }
 use Action::*;
 
-const N: usize = 19;
+const N: usize = 21;
 const ACTIONS: [(Action, &str, &str, u32, u32); N] = [
     (
         Menu,
@@ -93,6 +95,8 @@ const ACTIONS: [(Action, &str, &str, u32, u32); N] = [
     (Tertiary, "tertiary", "Third action", b'M' as u32, pad::Y),
     (PageUp, "page_up", "Previous page / tab", vk::PAGE_UP, pad::LEFT_SHOULDER),
     (PageDown, "page_down", "Next page / tab", vk::PAGE_DOWN, pad::RIGHT_SHOULDER),
+    (HotMic, "hotmic", "Hot mic on / off", 0, 0),
+    (VoiceMap, "voicemap", "Voice range map", vk::F11, 0),
 ];
 const KEYS: &[(&str, u32)] = &[
     ("Enter", vk::ENTER),
@@ -226,7 +230,7 @@ fn index(id: &str) -> Option<Action> {
     ACTIONS.iter().find(|r| r.1 == id).map(|r| r.0)
 }
 fn modal(action: Action) -> bool {
-    action as usize >= Up as usize
+    (Up as usize..=PageDown as usize).contains(&(action as usize))
 }
 
 fn code(name: &str) -> Option<u32> {
@@ -463,6 +467,11 @@ pub fn pad_pressed(m: &Mod, a: Action) -> bool {
         && crate::controller::foreground()
         && crate::pad_source::sample(m).is_some_and(|p| pad_edge_matches(p.buttons, b, primary))
 }
+/// The fixed console recovery gesture takes priority even when the player
+/// gave F8 to another action (ride runs before the console sees that press).
+fn reserved(key: u32, down: impl Fn(u32) -> bool) -> bool {
+    key == vk::F8 && down(vk::CTRL) && down(vk::SHIFT)
+}
 /// Whether the pad's button for `a` is held down now.
 pub fn pad_held(m: &Mod, a: Action) -> bool {
     let primary = pad_primary(pad_bits(m, a));
@@ -472,25 +481,45 @@ pub fn pad_held(m: &Mod, a: Action) -> bool {
 }
 pub fn pressed(m: &Mod, a: Action) -> bool {
     let k = of(m, a);
-    k != 0 && m.key_pressed(k) || pad_pressed(m, a)
+    (k != 0 && m.key_pressed(k) && !reserved(k, |key| m.key_down(key))) || pad_pressed(m, a)
+}
+/// Ignore repeats, UI dismissal, and keys already held on focus or join.
+pub fn hot_toggle(m: &Mod, allowed: bool) -> bool {
+    static READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !allowed {
+        READY.store(false, Ordering::Relaxed);
+        return false;
+    }
+    let b = all(m)[HotMic as usize];
+    let held = b.key != 0 && down(m, b.key) || pad_held(m, HotMic);
+    let edge = pressed(m, HotMic);
+    READY.swap(!held, Ordering::Relaxed) && edge
 }
 /// Whether the talk key or button is held. `was`: it was last time, so letting
 /// go of nothing but pressing LB or RB too does not cut a sentence off.
 pub fn talk_held(m: &Mod, was: bool) -> bool {
-    down(m, Talk, was)
+    action_held(m, Talk, was)
 }
 /// The same, for the team talk key.
 pub fn team_talk_held(m: &Mod, was: bool) -> bool {
-    down(m, TeamTalk, was)
+    action_held(m, TeamTalk, was)
 }
-fn down(m: &Mod, a: Action, was: bool) -> bool {
+fn action_held(m: &Mod, a: Action, was: bool) -> bool {
     let b = all(m)[a as usize];
-    let key = b.key != 0 && if b.key < 0x08 { mouse_down(b.key) } else { m.key_down(b.key) };
+    let key = b.key != 0 && down(m, b.key);
     key || b.pad != 0
-        && crate::pad_source::sample(m).is_some_and(|p| pad_matches(p.buttons, b.pad) || was && p.buttons & b.pad == b.pad)
+        && crate::pad_source::sample(m)
+            .is_some_and(|p| pad_matches(p.buttons, b.pad) || was && p.buttons & b.pad == b.pad)
 }
-/// Whether mouse button `k` (a virtual key below 8) is down, from Windows:
-/// larp reports no mouse buttons.
+/// Whether a key or a mouse button is down: the host follows no mouse buttons
+/// (it begins at virtual key 8), so they are asked for from Windows.
+pub(crate) fn down(m: &Mod, k: u32) -> bool {
+    if k < 0x08 {
+        mouse_down(k)
+    } else {
+        m.key_down(k)
+    }
+}
 #[cfg(windows)]
 pub(crate) fn mouse_down(k: u32) -> bool {
     // SAFETY: a plain query.
@@ -548,7 +577,8 @@ pub fn types_nothing(m: &Mod, id: &str, pad: bool) -> bool {
 pub fn pressed_past_box(m: &Mod, id: &str) -> bool {
     index(id).is_some_and(|a| {
         let b = all(m)[a as usize];
-        reaches(b.key, b.pad, || m.key_pressed(b.key), || pad_pressed(m, a))
+        let key_hit = || m.key_pressed(b.key) && !reserved(b.key, |key| m.key_down(key));
+        reaches(b.key, b.pad, key_hit, || pad_pressed(m, a))
     })
 }
 fn reaches(key: u32, pad: u32, key_hit: impl Fn() -> bool, pad_hit: impl Fn() -> bool) -> bool {
@@ -653,14 +683,25 @@ fn moved(saved_layout: u64, mut p: Profile) -> Profile {
 }
 
 fn parse_saved(mut body: Value) -> Result<Profile, String> {
+    if let Some(rows) = body["rows"].as_array_mut()
+        && !rows.iter().any(|r| r["id"] == "hotmic")
+    {
+        rows.push(json!({"id":"hotmic","key":0,"pad":0}));
+    }
     if let Some(rows) = body["rows"].as_array_mut() {
-        // Actions added since (talk in 169, team talk in 18815): their
-        // defaults, or unbound where the player gave that key to another.
+        // Actions added since (talk in 169, the voice map, team talk in
+        // 18815): their defaults, or unbound where the player gave that key
+        // to another.
         for (a, id, _, key, pad) in ACTIONS {
             if rows.iter().any(|r| r["id"] == id) {
                 continue;
             }
-            let other = |r: &Value| r["id"].as_str().and_then(index).is_some_and(|b| clash(a, b));
+            let other = |r: &Value| {
+                r["id"]
+                    .as_str()
+                    .and_then(index)
+                    .is_some_and(|b| clash(a, b))
+            };
             let key_taken = rows.iter().any(|r| r["key"] == key && other(r));
             let pad_taken = pad != 0 && rows.iter().any(|r| r["pad"] == pad && other(r));
             rows.push(json!({"id":id,"key":if key_taken { 0 } else { key },"pad":if pad_taken { 0 } else { pad }}));
@@ -828,6 +869,17 @@ pub fn command(m: &Mod, action: Option<&str>, key: Option<&str>) -> Result<Strin
 mod tests {
     use super::*;
     #[test]
+    fn recovery_wins_over_rebound_ride_but_plain_f8_still_works() {
+        let mut p = defaults();
+        p[Menu as usize].key = vk::HOME;
+        p[Ride as usize].key = vk::F8;
+        assert!(validate(&p).is_ok());
+        assert!(reserved(p[Ride as usize].key, |_| true));
+        assert!(!reserved(vk::F8, |k| k == vk::CTRL));
+        assert!(!reserved(vk::F8, |_| false));
+        assert!(!reserved(vk::F9, |_| true));
+    }
+    #[test]
     fn a_box_lets_the_key_and_the_controller_past_apart() {
         let (f3, j, chord) = (vk::F1 + 2, u32::from(b'J'), pad::LEFT_SHOULDER | pad::LEFT);
         // Spawn's key and button, and which of them was hit.
@@ -981,6 +1033,14 @@ mod tests {
         assert!(parse_rows(&malformed).is_err());
     }
     #[test]
+    fn old_profile_has_no_hot_mic_binding() {
+        let rows: Vec<_> = ACTIONS.iter().filter(|r| r.0 != HotMic)
+            .map(|r| json!({"id":r.1,"key":r.3,"pad":r.4})).collect();
+        let p = parse_saved(json!({"layout":3,"rows":rows})).unwrap();
+        let b = p[HotMic as usize];
+        assert_eq!((b.key,b.pad,p[Talk as usize].key),(0,0,b'N' as u32));
+    }
+    #[test]
     fn bindings_from_before_the_talk_key_are_kept() {
         let old = |edit: &[(Action, u32)]| {
             let rows = ACTIONS
@@ -1008,11 +1068,47 @@ mod tests {
         };
         assert_eq!(old(&[])[TeamTalk as usize].key, b'U' as u32);
         let p = old(&[(Chat, b'U' as u32)]);
-        assert_eq!((p[Chat as usize].key, p[TeamTalk as usize].key), (b'U' as u32, 0), "U was theirs");
+        assert_eq!(
+            (p[Chat as usize].key, p[TeamTalk as usize].key),
+            (b'U' as u32, 0),
+            "U was theirs"
+        );
         // A hold key works for it too.
         let mut p = defaults();
         p[TeamTalk as usize].key = 0x05;
         assert!(validate(&p).is_ok());
+    }
+    #[test]
+    fn bindings_from_before_the_voice_map_are_kept() {
+        let old = |without: &[Action], edit: &[(Action, u32)]| {
+            let rows = ACTIONS
+                .iter()
+                .filter(|r| !without.contains(&r.0))
+                .map(|(a, id, _, key, pad)| json!({"id":id,"key":edit.iter().find(|e| e.0 == *a).map_or(*key, |e| e.1),"pad":pad}))
+                .collect::<Vec<_>>();
+            parse_saved(json!({"rows":rows})).unwrap()
+        };
+        let p = old(&[VoiceMap], &[(Chat, b'J' as u32)]);
+        assert_eq!(
+            (p[Chat as usize].key, p[VoiceMap as usize].key),
+            (b'J' as u32, vk::F11)
+        );
+        // F11 was given to another shortcut: theirs stays, the map waits for a key.
+        let p = old(&[VoiceMap], &[(Spawn, vk::F11)]);
+        assert_eq!(
+            (p[Spawn as usize].key, p[VoiceMap as usize].key),
+            (vk::F11, 0)
+        );
+        // From before both: each gets its default.
+        let p = old(&[Talk, VoiceMap], &[(Chat, b'J' as u32)]);
+        assert_eq!(
+            (
+                p[Chat as usize].key,
+                p[Talk as usize].key,
+                p[VoiceMap as usize].key
+            ),
+            (b'J' as u32, b'N' as u32, vk::F11)
+        );
     }
     #[test]
     fn only_talking_takes_the_hold_keys() {

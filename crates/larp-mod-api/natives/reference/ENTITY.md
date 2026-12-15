@@ -73,7 +73,7 @@
 | ECDA45FE2912BC38 |  | slots `v` -> `v` |  | title+0x3c09920 |
 | 562E4C2A72A20A2F |  | slots `v` -> `v` |  | title+0x3c09990 |
 | 191D55E268D66BAE |  | slots `q q` -> `q` |  | title+0x3c09a00 |
-| 75A99B7EA928EC77 | GET_ENTITY_ATTACHED_TO | Entity GET_ENTITY_ATTACHED_TO(Entity p0) | db | title+0x3c09a90 |
+| 75A99B7EA928EC77 | GET_ENTITY_ATTACHED_TO | Entity GET_ENTITY_ATTACHED_TO(Entity entity) | untested | Static only, title+0x3C09A90. Direct parent, not ownership. |
 | 3893EDB145357016 | GET_ENTITY_BONE_INDEX_BY_NAME | int GET_ENTITY_BONE_INDEX_BY_NAME(Entity p0, int p1) | db | title+0x3c09b00 |
 | 0D0FFA028A20618C | _GET_ENTITY_CAN_BE_DAMAGED | bool _GET_ENTITY_CAN_BE_DAMAGED(Entity p0) | db | title+0x3c09b60 |
 | 87A9219D7F7F889B | _GET_ENTITY_CARRYING_FLAG | bool _GET_ENTITY_CARRYING_FLAG(Entity p0, Any p1) | db | title+0x3c09bc0 |
@@ -96,7 +96,7 @@
 | D56B797C20DBF2F3 | GET_ENTITY_LOD_DIST | int GET_ENTITY_LOD_DIST(Entity p0) | db | title+0x3c0a310 |
 | A558E927B96DD88C |  | slots `v` -> `f` |  | title+0x3c0a370 |
 | 92E8F3C3EA28A89F | GET_ENTITY_MAX_HEALTH | int GET_ENTITY_MAX_HEALTH(Entity p0, Any p1) | db | title+0x3c0a3e0 |
-| 6DEF2C9A2589560C | GET_ENTITY_MODEL | Any GET_ENTITY_MODEL(Entity p0) | db | title+0x3c0a460 |
+| 6DEF2C9A2589560C | GET_ENTITY_MODEL | Any GET_ENTITY_MODEL(Entity entity) | untested | Static only, title+0x3C0A460. Whole model word. Zero is unresolved. |
 | E956E86716429496 |  | slots `v` -> `v` |  | title+0x3c0a4c0 |
 | 2C729AAE36200A80 |  | slots `v q` -> `q` |  | title+0x3c0a530 |
 | 492847A4521D779D | GET_ENTITY_POPULATION_TYPE | Any GET_ENTITY_POPULATION_TYPE(Entity p0) | db | title+0x3c0a5a0 |
@@ -220,7 +220,7 @@
 | 7B9BA9DBEBFE7717 | IS_ENTITY_OCCLUDED | bool IS_ENTITY_OCCLUDED(Entity p0) | db | title+0x3c0e260 |
 | 272487E09EC3EA2A | IS_ENTITY_ON_SCREEN | bool IS_ENTITY_ON_SCREEN(Entity p0) | db | title+0x3c0e320 |
 | 4B42F2AA7A8534F5 | _IS_ENTITY_ON_TRAIN_TRACK | bool _IS_ENTITY_ON_TRAIN_TRACK(Entity p0) | db | title+0x3c0e380 |
-| 593B6EB7211B62A3 | IS_ENTITY_PLAYING_ANIM | bool IS_ENTITY_PLAYING_ANIM(Entity p0, int p1, int p2, int p3) | db | title+0x3c0e3e0 |
+| 593B6EB7211B62A3 | IS_ENTITY_PLAYING_ANIM | bool IS_ENTITY_PLAYING_ANIM(Entity entity, int dict, int clip, int p3) | ours | Live 2026-12-14: dict and clip as joaat of their names, p3 1; true while a clip started with PLAY_ENTITY_SCRIPTED_ANIM plays, false once it ended or was stopped. |
 | 5F09479E79B97520 | IS_ENTITY_STATIC | bool IS_ENTITY_STATIC(Entity p0) | db | title+0x3c0e4c0 |
 | 633C38B091D470EE |  | slots `v` -> `q` |  | title+0x3c0e540 |
 | B3C37BDC65DCFB59 | IS_ENTITY_TOUCHING_ENTITY | bool IS_ENTITY_TOUCHING_ENTITY(Entity p0, Entity p1) | db | title+0x3c0e5a0 |

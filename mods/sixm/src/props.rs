@@ -494,7 +494,11 @@ fn delete(m: &Mod, g: Guid, kind: Kind, dead: &mut Vec<(Guid, Instant)>) {
     guids(|map| map.remove(&g));
     let gone = match kind {
         Kind::Vehicle => world::try_delete(m, g, true) == Some(true),
-        Kind::Object => world::delete_object(m, g),
+        // The game clears the id even when it refuses: asked is all we know.
+        Kind::Object => {
+            world::delete_object(m, g);
+            true
+        }
     };
     if !gone {
         m.call(n::SET_ENTITY_VISIBLE, &Args::new().guid(g).bool(false));

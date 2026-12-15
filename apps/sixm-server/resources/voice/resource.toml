@@ -1,8 +1,10 @@
-description = "Optional voice: proximity (whisper, normal, shout) or global, with channels for gamemodes"
-version = "1.3"
+description = "Optional voice: proximity (whisper, normal, shout) or global, channels for gamemodes, and a range map"
+version = "1.4"
 autostart = true
 server_scripts = ["server.luau"]
 client_scripts = ["client.luau"]
+ui_page = "ui/index.html"
+files = ["ui/index.html", "ui/voicemap.css", "ui/voicemap.js"]
 
 [voice]
 whisper_m = 8.0

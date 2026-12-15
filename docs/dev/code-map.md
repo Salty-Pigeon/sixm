@@ -44,12 +44,14 @@ Start with [architecture](architecture.md) for the runtime path. Paths below are
 - `peds/peds.txt`: Model list data.
 - `peds/ui/`: Browser menu.
 - `playerblips/`: Map markers.
+- `race/`: Car races ([design](races.md)).
 - `roster/`: Player list scripts.
 - `roster/ui/`: Roster page and assets.
 - `save/`: Player save scripts.
 - `stats/`: Client statistics receiver.
 - `traffic/`: Traffic event on mode announcement.
 - `voice/`: Voice resource scripts.
+- `world/`: Admin commands for the time and weather.
 
 ## crates
 
@@ -130,14 +132,20 @@ Start with [architecture](architecture.md) for the runtime path. Paths below are
 - `nui.rs`: Browser resource lifetimes and focus.
 - `objects.rs`: Shared object lifecycle.
 - `outfit.rs`: Clothing synchronisation.
+- `barber.rs` keeps visible hair and facial hair in large outfit updates.
 - `outfit_queue.rs`: Queued clothing application.
 - `pool.rs`: Local character pool reads.
 - `pose.rs`: Remote body poses.
 - `puppets.rs`: Remote character creation and updates.
+- `race.rs`: The game's race checkpoints and map markers for races.
 - `radio.rs`: Radio playback synchronisation.
 - `resources.rs`: Client resource execution.
 - `ride.rs`: Passenger entry.
 - `sdl_pad.rs`: Controller state through SDL.
+- `game_interaction.rs`: The game's own interactions on a person (its world prompt), with a mod's words.
+- `game_prompt.rs`: The game's own button prompts with a mod's words.
+- `list_menu.rs`: The game's own list menu with a mod's words (lent labels in the game's text table) and the `listmenu` test command.
+- `script_markers.rs`: The game's script markers (race checkpoints) and the `marker` test command.
 - `takeoff.rs`: Airborne movement and send timing.
 - `testdata/`: Recorded driving trace fixture.
 - `tp.rs`: Teleport staging and visible state.

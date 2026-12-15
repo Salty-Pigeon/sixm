@@ -20,6 +20,8 @@ client change from an ordinary pickup, nor revoke it.
 Type these in the **server window**, without a slash. Use lower case and a
 space before arguments. A player made admin gets restricted script commands,
 not access to the server window. Use Ctrl+C to shut down; `stop` is for a resource.
+`restart` on its own restarts the whole server, with an update if there is one;
+`restart <name>` restarts one resource.
 
 ## Visibility and people
 
@@ -30,8 +32,22 @@ not access to the server window. Use Ctrl+C to shut down; `stop` is for a resour
 | `invite` | none, or `address` | In friends or everyone mode, show joining instructions. The optional argument also shows a known external address. A configured public address appears even without it. Keep this off streams. |
 | `introducing` | none | Show how many servers have signed in for introductions, or say the feature is off. |
 | `players` | none | Count, IDs, names and shortened public keys. |
-| `admin` | none or `list`; `add <player>`; `remove <player or full public key>` | Show admin count, file and online admins; grant to an online player; or revoke, including offline by key. |
+| `admin` | none or `list`; `add <player or fluxer:id>`; `remove <player, full public key or fluxer:id>` | Show admin count, file and online admins; grant to an online player or a Fluxer account; or revoke, including offline by key or account. |
 | `admins` | same as `admin` | Alias for all three operations. |
+
+### Machine-readable status
+
+For a local supervisor, type `players --json` or `resources --json` in the
+server window. After the usual time prefix, each reply is one JSON object
+with `sixm_status` set to `1` and either a `players` or a `resources` array.
+Player rows contain numeric `id`, `name` and the same short public `key`
+shown by `players`. Resource rows contain `name`, `running`, `version` and
+`kib` (Luau memory in KiB). Stopped resources have an empty version and
+null memory. Ignore unknown fields. Neither command opens a network port.
+Older builds may reply in plain text. Treat names as untrusted display
+text and short keys as hints, never as proof of identity.
+
+### Choosing an admin
 
 Use `players` first. Match by numeric ID (with or without #), then by exact
 name ignoring ASCII case. Prefer an ID: for example, `admin add #7`, then
@@ -42,6 +58,19 @@ key per line, ignoring text from # onwards. The console updates the file.
 If removal fails to save, it still takes effect until shutdown. A repeated
 `--admin` launch option adds grants on every start; remove the corresponding
 option too if revoking permanently.
+
+### Admins by Fluxer account
+
+A public key belongs to one PC: an admin on another PC isn't one, and anyone
+using an admin's PC is. On a server that requires Fluxer (`fluxer.required`),
+an admin can be a Fluxer account instead, which counts on whichever PC they
+sign in. There, `admin add <player>` for a player signed in with Fluxer saves
+their account as `fluxer:<id>` rather than their key. `admin add fluxer:<id>`
+adds an account by its ID, for someone not in the server, and
+`admin remove <player>` removes the player's key and account, whichever is
+listed. A `fluxer:<id>` line counts only while the server requires Fluxer,
+because only then does the server check the account. With Fluxer not
+required, such lines are kept but give nobody admin.
 
 ## What the F3 menu shows
 
@@ -60,16 +89,43 @@ continues unchanged. Missing browser support removes the scale option.
 
 ### Shared controls stay at the server console
 
-Install the complete matching peds resource: init keeps old files and
-will not overwrite local customisations. No F3 switch grants world
+Install the complete matching peds resource. A newer build updates it
+unless you changed it, and then puts the new version in `resources/.new/`
+([default resources](updates.md#the-default-resources)). No F3 switch grants world
 changes. Use the host console commands below; the chat admin role does
 not expose the console. A future menu bridge needs a live connection
 check at the point a change is applied. A player ID and admin key may
 survive a reconnect. Never use a local menu receipt as that check.
 
+## Restart and update
+
+| Server command | Arguments | Result |
+| --- | --- | --- |
+| `restart` | none (in 30 seconds), `now`, seconds such as `90`, minutes such as `5m` (an hour at most), or `cancel` | Tell everyone, then stop cleanly and start again, on the latest release when it is a newer build. While the countdown runs, `restart now` skips the rest and `restart cancel` calls it off. |
+
+Only the server window takes it: chat admins and **F3 → Admin** can't restart
+the server, as they can't reach any other command here. Players get a private
+message when the countdown starts and again at 10, 5 and 2 minutes and 60, 30, 10, 5, 3 and 1 seconds left;
+their game reconnects by itself once the server is back. The server list
+shows a `restarting` tag during the countdown and is told the server is gone
+when it stops, as with Ctrl+C.
+
+The update is looked for while the countdown runs. Nothing is replaced unless
+the release key signed the newer build number and the program's hash, and
+the downloaded program matches that hash and runs. Otherwise the server
+restarts on the build it has, and says why. [Updating a server](updates.md#restart-from-the-console)
+covers where the new program goes, Docker, and going back by hand.
+
+A folder in `resources/` named `now`, `cancel` or a number keeps
+`restart <that name>` for the resource.
+
 ## Kick, ban and announce
 
 These work in the server window, and with a leading slash for admins in chat.
+Admins don't wait between these, or between `/car`, `/bug`, `/fix`, `/flip`,
+`/meet`, `/goto`, `/bring` and `/zone`; players still do. Everyone keeps the
+limit on chat lines, the one-second limit on `/tp` and `/meet` requests, and
+the three-second `/weapon` limit.
 
 | Command | Arguments | Result |
 | --- | --- | --- |
@@ -78,7 +134,7 @@ These work in the server window, and with a leading slash for admins in chat.
 | `whitelist` | `[on/off/add/remove/refused/after number]` | Manage invitations privately. |
 | `bans` | `[after number]` | Five bans at a time: number, name, day, who and why. |
 | `unban` | `number` | Lift a ban by its number in `bans`, not by player ID. |
-| `announce` | `message` | A public message in everyone's chat, up to 160 characters, at most one every five seconds. |
+| `announce` | `message` | A public message in everyone's chat, up to 160 characters. |
 
 For example `kick #7 Please reconnect` and `announce Restart in ten minutes`.
 Admins also have **F3 → Admin**, with a list of up to 99 players and a second
@@ -120,6 +176,16 @@ private beside the settings. Back them up together. If enabled and the list is
 missing or unreadable, or the switch is damaged, only admins get in. Restore
 both while stopped and restart. Losing **both** looks like a fresh open server.
 
+## Visiting and inviting
+
+Use chat in main Free Roam with one admin and one non-admin, both alive.
+An admin can visit with `/goto #3` or invite with `/bring #3`. Only the latest
+invitation works, for 30 seconds, within the same connections and lives.
+Host scripts can already move players and could accept on a player's behalf.
+Passengers must exit; drivers must be alone. Old clients or missing updates
+can prevent travel. Retry with a new invite. Normal teleport recovery applies.
+Stop moderation to disable these commands and other moderation tools.
+
 ## World
 
 | Server command | Arguments | Result |
@@ -129,25 +195,45 @@ both while stopped and restart. Losing **both** looks like a fresh open server.
 | `time` | `HH:MM` | Set the clock to 00:00–23:59, resetting seconds. |
 | `weather` | none; `cycle`; or optional `instant` followed by a name, `0x` hash or `none` | Report the weather cycle, resume it, or stop it and request a fixed type or local weather. A normal change may wait for the current blend. Use `weather instant rain` for an immediate change. |
 | `ambient` | `on` or `off` | Enable or disable game traffic and pedestrians. |
+| `traffic` | `0` to `1` | Change the free roam traffic cap until restart, e.g. `traffic 0.5`. Existing cars stay until the game removes them. |
+| `people` | `0` to `1` | Change the free roam pedestrian cap until restart. `world` shows both settings. `ambient off` overrides both. |
 | `objects` | none | Show shared object IDs, kinds, models, owners and positions. |
 | `remove` | decimal object ID | Remove the matching shared object, not a player. Check `objects` first. |
 
 These changes don't rewrite the startup world settings.
 
+Admins can do the same from inside the game with `/time 21:30`,
+`/time freeze`, `/time run`, `/weather rain`, `/weather rain now` and
+`/weather cycle`. The [world](../../apps/sixm-server/resources/world/server.luau)
+resource adds them. It comes with every new server; on an older one, copy its
+folder from a fresh `init`. The change is for everyone on the server.
+
 ## Fix and flip cars
 
 `ACCESS` at the top of the `car-tools` resource's `server.luau` decides who may
 use `/fix` and `/flip`: `"admin"` (default), `"all"` or `"off"`. Run
-`restart car-tools` after a change. Each player can use one every five seconds.
+`restart car-tools` after a change. Each player can use one every five seconds; admins don't wait.
+
+## God mode
+
+An admin types `/god` in chat to switch god mode on or off for their own
+character, or `/god on` and `/god off`. While it is on, their character can't
+be hurt, by the world or by other players. Chat says whether it is on once
+their game confirms it. Only admins can use it: the server checks, not the
+game. It goes off when the admin leaves, when they are no longer an admin
+(within a second of `admin remove`) and when the `god` resource stops. Stop
+`god` to turn the command off for everyone. A game too old for it says to
+update SixM.
 
 ## Resources
 
 | Server command | Arguments | Result |
 | --- | --- | --- |
+| `db` | list, backup, restore, import, export | Local stdin only. See [database commands and precautions](../modding/database.md#local-owner-console-only). |
 | `resources` | none | Show discovered resources and status; running entries include version and memory. |
 | `refresh` | none | Scan and list names only. Does not reload scripts. |
 | `start` | resource name | Start unless already running. |
-| `restart` | resource name | Load again, or start if stopped. |
+| `restart` | resource name | Load again, or start if stopped. Without a name it restarts the server (above). |
 | `ensure` | resource name | Same as restart, including reloading a running resource. |
 | `stop` | resource name | Stop that resource and notify clients if it had client content. |
 
@@ -165,11 +251,40 @@ restricted commands below also work for admins in chat with a leading slash.
 ## Map markers and meetings
 
 The `waypoint` resource comes with every new server; on an older one, copy its
-folder from a fresh `init`. It adds `/tpwp`, `/meet` and a page in F3. At the
-top of its `server.luau`, `travel` (going to a marker, or accepting an
-invitation) and `share` (inviting) each take `"all"` (default), `"admin"` or
-`"off"`. This doesn't limit the ordinary `/tp`. Run `restart waypoint` after a
-change; open invitations end with it.
+folder from a fresh `init`. It gives `/tp` its meaning on your server (`/tp`
+alone goes to your marker, `/tp <name>` to a player), and adds `/meet` and a
+page in F3. Run `restart waypoint` after a change; open invitations end with it.
+
+### Teleporting
+
+Each kind of teleport can be on for everyone, for admins only, or off:
+
+| Setting | Where | Values | What it allows |
+| --- | --- | --- | --- |
+| `travel` | `access` at the top of `resources/waypoint/server.luau` | `"all"` (default), `"admin"`, `"off"` | `/tp` alone, to your marker; accepting a `/meet` invitation |
+| `share` | the same | `"all"` (default), `"admin"`, `"off"` | `/meet`, inviting others to your marker |
+| `player` | the same | `"all"` (default), `"admin"`, `"off"` | `/tp <name or #id>`, `/tp @p`, `/tp @r` |
+| `moves` | top of `resources/moderation/server.luau` | `"admin"` (default), `"off"` | admins moving other players: `/tp <who> <to>` and `@a` |
+
+Set all four to `"off"`, then `restart waypoint` and `restart moderation`
+to disable these commands. The server checks travel, sharing and forced
+moves. `player` is a client command setting, not a server admission check;
+older clients may ignore it. None of these switches controls admin visits
+(`/goto`) or invitations via `/bring`.
+
+Admin moves need two explicit values, each a `#id`, `@p` (nearest, possibly
+you) or `@r` (random other player). Only the first may be `@a` (group);
+only the second may be `@s` (you). For example, `/tp @a @s` requests moves
+to you without asking for consent. A name, even two words, is a visit,
+as is `/tp player #5`. Admins aren't moved by other
+admins unless the command ends in `--force` (`/tp @a @s --force`,
+`/tp #5 @s --force`), and both players must be alive in main free roam. A player on an older
+SixM isn't moved. A moved player in a car gets out and goes on foot; the car
+stays. A group goes on while the admin and the destination stay connected in
+main free roam: it lands around where the destination was when it began, even
+if they move (up to 500 m) in the meantime. A group takes up to 250 players,
+16 every half second after a 1 s wait, in rings 5 m apart from 16 m out. The admin commands, `/time` and `/weather` included, show up
+in an admin's chat suggestions, Tab and `/help`.
 
 Only players in free roam in the main zone take part. A friend who accepts
 gets the sender's number, name and the place. The server checks that the

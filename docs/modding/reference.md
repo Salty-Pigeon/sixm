@@ -39,7 +39,7 @@ Use at most 512 distinct browser assets including the entry. Paths up to 240 byt
 | `on` | `name, fn` | Void. Adds local handler `fn(...)`, not a network listener. | `on("ready", print)` |
 | `emit` | `name, ...` | Void. Client calls this VM's listeners immediately; server queues JSON arguments for all resources, including itself. | `emit("ready", 1)` |
 | `net.on` | `name, fn` | Void. Server callback `fn(sender, ...)`, client `fn(...)`. Only registered events dispatch. | `net.on("demo:count", print)` |
-| `register_command` | `name, fn, options?` | Void. One word, leading slashes removed, lowercased. Replaces same VM registration. Options `help` (empty), `restricted` (false; enforced server-side only). | `register_command("count", fn, {help="Show count"})` |
+| `register_command` | `name, fn, options?` | Void. One word, leading slashes removed, lowercased. Replaces same VM registration. Options `help` (empty), `restricted` (false; enforced server-side only), `usage` (how it is typed, up to 120 characters) and `details` (a list of up to 12 lines, one for each value), both for the chat's `/help <command>`, and `complete`: the words Tab offers for each value, a list of lists (`{{"rain", "sunny"}, {"now"}}`), or one list for the first value; single words only, up to 8 values of 128 words. | `register_command("count", fn, {help="Show count", usage="/count [n]", details={"n: how many"}, complete={{"all"}}})` |
 | `set_timeout` | `ms, fn` | Timer ID. Calls `fn()` once on a due timer pass. Negative delays become zero. | `set_timeout(500, fn)` |
 | `set_interval` | `ms, fn` | Timer ID. Repeats `fn()` at most once per pass; repeat minimum 1 ms. | `set_interval(1000, fn)` |
 | `clear_timer` | `timerId` | Void. A call already collected for this pass may still run. | `clear_timer(timerId)` |
@@ -50,7 +50,12 @@ Commands call `fn(source, args, raw)`. Console source is 0; client uses its own 
 
 ## Server
 
-A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}`. Keep the key private. IDs and zone numbers are unsigned 32-bit integers. Use the server's own checks for permissions and zone policy, not client UI.
+Moderation also uses `moderate` for goto, bring and acceptbring (code in reason)
+from a live player command, and for admin moves: `tp` (the destination's id in
+reason, `"<id> force"` to move an admin too) and `tp_group` (`"force"` in
+reason for the same). Reserve `moderation:move` for server replies.
+
+A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` and `car`: `{object, driver}` for the shared car their game says they are in (`driver` true while they drive it), or false for none. `car` is nil on older servers and in `player_joined`/`player_left`. Keep the key private. IDs and zone numbers are unsigned 32-bit integers. Use the server's own checks for permissions and zone policy, not client UI.
 
 | Function | Arguments | Result and limits | Example |
 |---|---|---|---|
@@ -59,9 +64,10 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}`. 
 | `net.emit` | `target, name, ...` | Void. One player, or all for negative targets (use -1). No delivery receipt. | `net.emit(id, "demo:count", 2)` |
 | `notice` | `id, text` | Void. Server notice to one player. | `notice(id, "Saved")` |
 | `moderate` | `src, action, id, reason, ticket?` | Only in moderation. Session-checked kick, list, confirm, ban, bans, unban or whitelist (id 0, arguments in reason). Returns reply text. | `moderate(src, "kick", id, "Session ended")` |
+| `step_move_group` | `enabled` | Only in moderation. Advances a queued group move if it is time and the admin and destination are still eligible. Returns whether there are more requests to process. | `step_move_group(moves == "admin")` |
 | `kick` | `id, reason?` | Boolean success. Default reason `kicked`. | `kick(id, "Session ended")` |
 | `is_admin` | `id` | Boolean: console or current player's key in the admin set. | `is_admin(id)` |
-| `commands` | none | List of resource command records `{name, help, restricted, resource}`. | `commands()` |
+| `commands` | none | List of resource command records `{name, help, restricted, resource, usage, details, complete}`. | `commands()` |
 | `execute` | `line` | Void. Queues a resource console line as source 0. Never forward untrusted text. | `execute("resources")` |
 | `store.get` | `key` | Stored JSON value or nil. String key local to this resource. | `store.get("count")` |
 | `store.set` | `key, value` | Void. Rewrites `store.json`; nil removes. Serialized map over 4 MiB or write error raises; memory may already have changed. | `store.set("count", 2)` |
@@ -77,11 +83,19 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}`. 
 | `data.exists` | `path` | GameRoo fork. Boolean. `""` is the root. | `data.exists("settings.json")` |
 | `give_weapon` | `id, name` | Void. Queue a server-only request for the optional weapons resource. Same recipient permissions, rate and matching as /weapon. No delivery receipt. | `give_weapon(id, "pistol")` |
 | `spawn_car` | `id, model` | Shared object ID or nil. Hex string up to 64 bits without prefix. Needs player position; requests a car 5 m ahead. Server cap 16 non-ambient objects per owner. | `spawn_car(id, "3d45e1e69ec09232")` |
-| `spawn_car` (opt in) | `id, model, {handoff=true}` | Same return. Replaces this resource's empty cars for the holder only on success. Leave, reconnect or zone change transfers to a connected exact rider in the old zone (accepted state <=2 s, driver then seat then ID); otherwise deletes. Seat reports are not independent proof. Stop/reload clears even inherited cars. Do not also delete on leave. | |
+| `spawn_car` (opt in) | `id, model, {handoff=true, at?, heading?}` | Same return. `at={x,y,z}` with `heading` in degrees places it there instead, within 30 m of the player (nil if farther). Replaces this resource's empty cars for the holder only on success. Leave, reconnect or zone change transfers to a connected exact rider in the old zone (accepted state <=2 s, driver then seat then ID); otherwise deletes. Seat reports are not independent proof. Stop/reload clears even inherited cars. Do not also delete on leave. | |
 | `remove_held_car` | `id` | Boolean. Deletes one opt-in car held in this resource instance, seated car first then newest ID, even if occupied. No effect on ordinary spawns. | |
 | `remove_object` | `obj` | Boolean success; takes an object ID, not a model. | `remove_object(obj)` |
 | `set_zone` | `id, zone` | Boolean success, including unchanged; false for absent or unannounced player. Not the chat command's range check. | `set_zone(id, 0)` |
+| `world.get` | none | `{hour, minute, minute_ms, weather, cycle}`. `weather` is a name, `none`, or a `0x` hash set in the server window. `cycle`: it changes by itself. | `world.get().weather` |
+| `world.set_time` | `"HH:MM"` | `true`, or `false` and why. For every player on the server, in every zone. Each change is sent to everyone, so change it when something happens, not every tick. | `world.set_time("21:30")` |
+| `world.set_minute_ms` | `ms` | `true`, or `false` and why. Real milliseconds a game minute: a whole number from 100 to 3600000, 0 stops the clock. | `world.set_minute_ms(0)` |
+| `world.set_traffic` | `number` | How much traffic free roam has, from 0 (no new cars) to 1 (the game's normal amount). Returns true, or false and why. `world.get()` has it as `traffic`. | `world.set_traffic(0.5)` |
+| `world.set_people` | `number` | The same for people on foot. `world.get()` has it as `people`. | `world.set_people(0.8)` |
+| `world.set_weather` | `name, instant?` | `true` (and `"queued"` while another change runs), or `false` and why. `sunny`, `clear`, `clouds`, `overcast`, `fog`, `drizzle`, `rain`, `thunder`, `hurricane`, `none` (each player's own) or `cycle`. Normally blends for 30 seconds. | `world.set_weather("thunder", true)` |
 | `voice.set_mode` | `id, mode` | Only `voice`. Returns metres or nil for missing player, policy or mode. Byte 0 whisper, 1 normal, 2 shout. | `voice.set_mode(id, 1)` |
+| `voice.join` | `id, channel` | Only `voice`. Puts the player on voice channel `channel`, a whole number from 0. Returns true, also if they already were on it; false for a missing player, no voice policy, or 8 channels already. Players on a channel hear one another's talking in the same zone however far apart, within the usual limit of 8 talkers heard at once. See the [voice resource](../../apps/sixm-server/resources/voice/README.md). | `voice.join(id, 3)` |
+| `voice.leave` | `id, channel` | Only `voice`. Takes the player off the channel. Returns true if they were on it. Stopping or restarting `voice` and a player leaving do this for you. | `voice.leave(id, 3)` |
 
 ## Client
 
@@ -89,15 +103,19 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}`. 
 |---|---|---|---|
 | `me` | none | Local `{id,name}` or nil. | `me()` |
 | `players` | none | List of `{id,name}` only: self when available plus players in view. | `players()` |
-| `player` | `id` | Record or nil. Adds `pos={x,y,z}` when known. | `player(id)` |
+| `player` | `id` | Record or nil. Adds `pos={x,y,z}` when known; your own also `heading`, 0–360 degrees as `GetEntityHeading` gives it. | `player(id)` |
 | `roster_session` | none | Table: `mode` (story/free at VM setup), optional `latency` (round trip ms, capped at 99999). | `roster_session()` |
 | `net.emit` | `name, ...` | Void. Queues an event to server listeners; sender supplied automatically. | `net.emit("demo:count", 2)` |
-| `execute` | `line` | Void. Queues `settings`, `rebinds` or `tp` locally, then for other names tries client commands before server. Not a general F9 console. | `execute("settings")` |
+| `execute` | `line` | Void. Queues `settings` or `rebinds` locally, and `tp` too unless a running resource registers its own `tp` (which then gets every `/tp`, the F9 console's too); other names try client commands before the server. Not a general F9 console. | `execute("settings")` |
+| `commands` | none | The running resources' own commands in this game, `{name, help, usage, details, complete, resource}`, restricted ones left out. | `commands()` |
 | `files.read` | `path` | Exact bundle text key to string or nil; not decoded browser assets. | `files.read("data.json")` |
 | `weapon_step` | `key?` | Weapons resource only. Verified server selection or nil to poll. Returns waiting or a final status. | `weapon_step(nil)` |
 | `skin.set` | `hex` | Void. Request a ped by 64-bit hex string; optional `0x`. Invalid hex raises. | `skin.set(pedHex)` |
 | `skin.reset` | none | Void. Request return to original appearance. | `skin.reset()` |
 | `skin.current` | none | 16-digit hex model string or nil. | `skin.current()` |
+| `anim.play` | `dict, clip, opts?` | True. Plays a clip on your own ped by dictionary and clip name (printable, 1 to 200 characters), loaded first and started within 5 s or dropped. `opts.mode`: `"loop"` (default) runs until stopped or for `opts.duration`; `"once"` needs the clip's length as `opts.duration` and ends after it (without a duration a one-shot holds its last frame). `opts.duration`: whole ms, 1 to 600000. `opts.cancel_on_move`: walking (W, A, S, D or the left stick) ends it. `opts.prop = {model = hex, bone = number}`: that object is in the hand on that bone while the clip plays and goes with it; the others see it when held items are on (client and server). The whole body plays it: the ped does not walk meanwhile. Others see it through the body pose when their copy of you has your model. Replaces what any resource played; bad options raise. | `anim.play(dict, "idle_a", {mode = "loop", duration = 30000, cancel_on_move = true})` |
+| `anim.stop` | `blend?` | Boolean: whether this resource had a clip asked for or running, which then ends (blend 0 to 10, default 1). | `anim.stop()` |
+| `anim.playing` | none | Boolean: this resource's clip is asked for or the game plays it. A stopped resource's clip ends with it. | `anim.playing()` |
 | `waypoint` | none | Three numbers x, y, z or nil if unavailable. Read only; map z is not ground. | `local x,y,z = waypoint()` |
 | `teleport.to` | `x, y, z, ground?` | Void. Request a move. Optional true ignores map height and requires a ground reading from above before landing. Finite numbers with magnitude below 100000 each, otherwise error. | `teleport.to(pos.x, pos.y, pos.z)` |
 | `teleport.busy` | none | Boolean: move pending. | `teleport.busy()` |
@@ -133,11 +151,19 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}`. 
 | `props.water` | `x, y, z` | GameRoo fork, EXPERIMENTAL (`GET_WATER_HEIGHT_NO_WAVES`, else `GET_WATER_HEIGHT`; unverified). The water surface's height there (sea, lakes, rivers, pools), or nil on land. Water above `props.ground` means the place is under water. | `local w = props.water(x, y, 50)` |
 | `props.ground` | `x, y, z` | GameRoo fork, EXPERIMENTAL (`GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD`, unverified). The ground's height under the place, or nil. | `props.ground(x, y, 100)` |
 | `props.probe` | `hex` | GameRoo fork. Diagnostics text: tries making the model 8 m in front of the camera the way a prop is made (`CREATE_OBJECT` is unverified) and reports each step. It takes some seconds: call again for the rest. Also `mod sixm prop <hex>`. | `print(props.probe(hex))` |
+| `teleport.player` | `who` | Void. Go near a player, as `/tp who` does: a name start or `#id`. Errors if empty. | `teleport.player("#5")` |
 | `car_tool` | `action` | Only in car-tools. `fix` or `flip` for the car you drive; the result is shown as a notice. | `car_tool("fix")` |
+| `god` | `on` | Only in god. True makes your own character invincible until false, the resource stops or you leave the server; set again on a new character, and other players' hits aren't applied. Protection the game gave itself is left alone. The server's god resource lets only admins ask. Nil in older games. | `god(true)` |
+| `god_state` | none | Only in god. Boolean: god mode is on now, as the game has done it. Nil while a change asked for is still pending (also an off the game hasn't managed yet). Missing in older games. | `god_state()` |
 | `IsTitleOverlayOpen` | none | Boolean: title map/overlay state. | `IsTitleOverlayOpen()` |
 | `ui.page` | `page?` | Client boolean. [F3 page](menu-pages.md) for this VM; nil removes. Reserved for the menu directory in peds. | `ui.page(nil)` |
 | `ui.show` | `surface, columns, rows` | Boolean success. HUD unavailable while console open. Invalid surface raises. | `ui.show("left", 20, {{spans={{0,"Hi"}}}})` |
 | `ui.hide` | `surface` | Void. Only clears a panel still owned by this resource. | `ui.hide("left")` |
+| `ui.game_notice` | `kind, title, line?, seconds?` | The game's own notice: `big` (the headline in the middle, `line` under it), `toast` (a line on the right), `tip` (a box on the left), `card` (top right, `line` under the title) or `banner`. Posted next frame, in place of this resource's last one of that kind; up to 200 bytes a field, 30 s. True when this build has them; false means use `ui.notify`. An unknown kind raises. | `ui.game_notice("big", "GO!", "airport")` |
+| `map.marks` | `list` or nil | Client. This resource's marks on the map, as `race.marks` takes them: up to 20 `{x,y,z,kind,label?}`; kind `next` or `finish` (each such mark, from any resource, gets its own checkpoint beam with its blip), `after`, `grid`, `start` or `organizer` (blips); label up to 32 characters. Only this player sees them. Nil or an empty list takes them off; they go when the resource stops. All resources share the 20 the game is given, in resource-name order. Boolean: false if unsupported (show the place another way). | `map.marks({{x=1,y=2,z=3,kind="next",label="Pickup"}})` |
+| `health.set` | `n` | Client. Sets this player's own health to `n`, a number from 0 to 100000, capped at the character's maximum. A number above 0 is at least 1, so only `0` kills. Returns the health read back, or false in story mode, during a race, when the character's maximum cannot be read, or on a player who is dead, except `health.set(0)`, which leaves them dead and returns 0 (use `health.revive` to bring them back). `0` kills: the death is reported as any other (the server gets `died`), and the automatic respawn follows unless a resource holds it. A number out of range (negative, NaN, huge) raises. | `health.set(50)` |
+| `health.revive` | `x?, y?, z?` | Client. Brings this player back from a death with full health, where they lie or at `x, y, z` (all three or none, each within 100000 of the origin; a part of a point raises). Seen as a normal respawn: the server gets `respawned` once and no automatic respawn follows. Boolean: false if the player is alive, in story mode or in a race, or the game did not bring them back. | `health.revive()` |
+| `health.hold` | `on` | Client. `true` keeps this player down after a death instead of the automatic respawn after 5 s, until the resource calls `health.hold(false)`. A revive does not end a hold, so a hold not let go keeps the next death down too. Each death is kept down for at most 10 minutes, then the normal respawn comes. The hold goes when the resource stops or fails to start, when the player disconnects, and when the player's ped changes (another character or a model change); one resource letting go leaves another's hold. Boolean: false if there is no player yet. | `health.hold(true)` |
 | `ui.notify` | `text, ms?` | Void. First 300 characters, 500–15000 ms, default 4000. | `ui.notify("Ready", 2000)` |
 
 The `ped` functions exist only on the GameRoo fork's client, which also sets the globals `FORK` (`"gameroo"`) and `FORK_BUILD`; check `type(ped) == "table"` before using them. See [GAMEROO.md](../../GAMEROO.md).
@@ -165,21 +191,44 @@ Key and action presses are hidden by the console, menu, a capturing page or anot
 | `input.action_types_nothing` | `id`, `pad?` | Boolean: the action's key types nothing (F1-F12), or with `pad` true its controller shortcut is held with LB or RB, so it reaches other resources while a box takes the typing; unknown false. | `input.action_types_nothing("spawn", true)` |
 | `input.overlay_busy` | none | Boolean: input held, console/menu open or browser capturing. | `input.overlay_busy()` |
 
-Actions: menu, console, ride, spawn, chat, command_chat, roster, talk, up, down, left, right, accept, back, secondary, tertiary, page_up, page_down.
+Actions: menu, console, ride, spawn, chat, command_chat, roster, talk, up, down, left, right, accept, back, secondary, tertiary, page_up, page_down, hotmic, voicemap.
 Pad: a, b, x, y, up, down, left, right, lb, rb, lb+left, lb+right, rb+up, rb+down.
 Keys (case-insensitive): ASCII letters and digits, f1–f12, enter/return, escape/esc, tab, space, backspace, up/down/left/right, pageup, pagedown, home, end, shift, ctrl, insert, delete, capital/capslock, lalt/alt, rshift, rcontrol, minus, equals, lbracket, rbracket, backslash, semicolon, apostrophe, comma, period, slash or /, grave/backquote or the backtick, numpad0–numpad9 and numpad followed by multiply, add, subtract, decimal or divide; on the GameRoo fork also mouse1–mouse5 (left, right, middle, back, forward), read only while the game is in front.
 
 ### Resource-specific bindings
 
-The first five functions below are limited to the named resources. The rest require a declared page. A Windows client needs the browser helper and WebView2 to display it. Page requests expire after 15 seconds. Use JSON up to 32 KiB, depth at most 32 and up to 8192 nodes. Invalid messages may raise before sending.
+The functions down to `race.world` are limited to the named resources. The rest require a declared page. A Windows client needs the browser helper and WebView2 to display it. Page requests expire after 15 seconds. Use JSON up to 32 KiB, depth at most 32 and up to 8192 nodes. Invalid messages may raise before sending.
 
 | Function | Arguments | Result and limits | Example |
 |---|---|---|---|
 | `voice.wideband` | none | Void. Windows `voice` only; flags wideband support. | `voice.wideband()` |
 | `voice.settings` | none | Void. Windows `voice` only; opens settings. | `voice.settings()` |
+| `voice.talking` | `id?` | Windows `voice` only. Boolean: that player (yourself without `id`) talked a moment ago; false for someone you muted or without voice. | `voice.talking(3)` |
 | `voice.mutes` | none | Windows `roster` only. Sorted muted ID list, nil without voice. | `voice.mutes()` |
 | `voice.mute` | `id, muted` | Windows `roster` only. Boolean success; requires voice and a player in view. Session only. | `voice.mute(id, true)` |
+| `chat.show_ids` | none | Only `chat`. Boolean: the player ticked Settings > Players > Show player IDs in chat. Read it each draw; older games lack it. | `chat.show_ids()` |
 | `playerblips.enable` | `on` | Only `playerblips`. Boolean success; false if unsupported. Nearby players as a group, not custom coordinates. | `playerblips.enable(true)` |
+| `race.marks` | `list` | Only `race`. Replaces its map markers with up to 20 `{x,y,z,kind,label?}`; kind `next` or `finish` (the one beam), `after`, `grid`, `start` or `organizer` (blips; `start` is a saved race's start, marked on the ground too; `organizer` is where a race organizer stands, the blip alone); label up to 32 characters. Boolean: false if unsupported. Bad entries raise. Removed when the resource stops. | `race.marks({{x=1,y=2,z=3,kind="next"}})` |
+| `race.seat` | `object` or nil | Only `race`. Puts the player in the driver's seat of that shared car once it is here (tried for 20 s) and starts its engine; once they have been in it, puts them back whenever they get out. Nil forgets it. True; a host with it draws only `next`/`finish` as beams. | `race.seat(102)` |
+| `race.organizers` | `{ {x,y,z,heading?,model?}, ... }` | Only `race`. A person standing at each place (up to 64), facing `heading` (degrees, 0 north, counter-clockwise), of `model` (a hex hash; a raceway visitor by default). Each game makes its own within 120 m of its player, held still, unhurt and ignoring the world; the list replaces the last. Bad values raise. False where races are not supported; dropped when the resource stops. | `race.organizers({{x=0,y=6,z=30,heading=90}})` |
+| `race.menu` | `{row, ...}, highlight?` or nil | Only `race`. The game's own list menu with these rows (1 to 12, shown in capitals), `highlight` from 1; nil closes it, and it closes when the resource stops. Each row lends a game label the game rarely shows while it is open. False where this build cannot show it, or after an open failed, so the caller draws its own; the resource reads the keys and moves the highlight itself. | `race.menu({"Airport", "Docks"}, 1)` |
+| `race.menu_highlight` | `row` | Only `race`. Moves the open menu's highlight (from 1). False after an open failed. | `race.menu_highlight(2)` |
+| `race.menu_ok` | none | Only `race`. False once an open of the game's menu failed. | `race.menu_ok()` |
+| `race.focused` | none | Only `race`. The organizer the player is focused on now (its place in the `race.organizers` list, from 1: the game's interaction or lock-on target, or free aim at them), or nil. | `race.focused()` |
+| `race.prompt` | `words, button?` or nil | Only `race`. The game's own button prompt with these words, on its use button (`"use"`, the default) or the one that focuses on a person (`"focus"`); nil takes it down, and it goes when the resource stops. False where this build cannot show one. | `race.prompt("Browse races")` |
+| `race.organizer_prompt` | `words` | Only `race`. The game's own interaction on each organizer standing, with these words (up to 60 bytes), shown by the game when the player is near and turned to them; nil takes them off. Made again when the game drops one. Boolean: false where this build cannot make one. | `race.organizer_prompt("Browse races")` |
+| `race.organizer_states` | none | Only `race`. Each organizer in the `race.organizers` list, in order: `"ready"` (standing, with the game's interaction on them where `race.organizer_prompt` asked for one), `"failed"` (the person could not be made, or the interaction could not be put on them), or `"waiting"`. | `race.organizer_states()` |
+| `race.organizer_pressed` | none | Only `race`. The organizer (its place in the `race.organizers` list, from 1) whose interaction was pressed since the last call, or nil. | `race.organizer_pressed()` |
+| `race.prompt_pressed` | none | Only `race`. Whether the prompt's button went down since the last call. | `race.prompt_pressed()` |
+| `race.menu_pressed` | none | Only `race`. The game's menu button pressed since the last call while `race.menu` is open: `"up"`, `"down"`, `"accept"` or `"back"`; else nil. | `race.menu_pressed()` |
+| `race.hold` | `bool` | Only `race`. True: the `race.seat` car is held still. Dropped when the resource stops. | `race.hold(true)` |
+| `race.respawn` | `{x,y,z,heading}` or nil, `now?` | Only `race`. Where a racer who gets out of the `race.seat` car is put back: in it, repaired, still, on its wheels and facing `heading` (degrees, 0 north, counter-clockwise), engine on; not twice within 1.5 s. `now` true puts them there at once. A car past repair leaves them there on foot. Nil: put back in the car where it is. Bad values raise. Dropped when the resource stops. | `race.respawn({x=0,y=100,z=30,heading=90})` |
+| `race.resets` | none | Only `race`. Two numbers: the resets done since the game started, and how many found the car past repair. | `local done, wrecked = race.resets()` |
+| `race.hud` | `{progress, place, racers, ms, running?}` or nil | The race's numbers at the bottom right in the look of the game's race HUD: PROGRESS and its share (`progress`, 0 to 1), the place among the racers in a chequered box, and the clock (`ms`, running on by itself while `running`). Nil takes it away. True when drawn; false where sixm draws no overlay (show them another way). `race` resource only. | `race.hud({progress=0.75, place=1, racers=6, ms=74480})` |
+| `race.lobby` | `{title, racers, ms?, total?}` or nil | Before the start: a box at the top right, under the game's money, in the game's look (a pink bar on its left): the race's title, how many racers are in, and a meter filling to the start `ms` away (of `total` the lobby is open), counting down by itself; no meter without `ms`. Nil takes it away, as `race.hud(nil)` does. True when drawn; false where sixm draws no overlay. `race` resource only. | `race.lobby({title="airport", racers=2, ms=40000, total=60000})` |
+| `race.ghost_only` | `{number}` or nil | Only `race`. The race's cars (shared object ids, up to 64): `race.ghost` makes only these ghosts. Nil: any shared car here, as before. Dropped when the resource stops. | `race.ghost_only({102, 103})` |
+| `race.ghost` | `bool` | Only `race`. True: every other shared car here (or each of `race.ghost_only`) passes through the race's car (or the one the player is in). False: each turns solid once it is 6 m from it. Dropped when the resource stops. | `race.ghost(true)` |
+| `race.world` | `{hour, minute, weather?, traffic?}` or nil | Only `race`. Holds this game's time (stopped), weather and traffic (`traffic=false` clears it, and the game's own vehicles within 300 m) to the race's; nil gives back the server's. Weather is one of the server's names. Bad values raise. Dropped when the resource stops. | `race.world({hour=21, minute=30, weather="rain", traffic=false})` |
 | `IsNuiReady` | none | Boolean: own page ready. | `IsNuiReady()` |
 | `IsNuiFocused` | none | Boolean: own page holds focus. | `IsNuiFocused()` |
 | `SendNUIMessage` | `value` | Success and nil, or false and error. Up to 16 messages queued pending readiness. | `SendNUIMessage({open=true})` |
@@ -194,14 +243,18 @@ Register host events with `on`. Handler results are ignored except for `impact`.
 | Event | Arguments | Result and limits | Example |
 |---|---|---|---|
 | `resource_started` | `name` | Both, only the starting VM after loading. Also on restart. | `on("resource_started", print)` |
-| `resource_stopping` | none | Both, own VM before removal. Clean up here. | `on("resource_stopping", fn)` |
+| `resource_stopping` | none | Both, own VM before removal, including normal whole-server shutdown. Send final saves directly from this handler; do not wait for answers or start a thread. | `on("resource_stopping", fn)` |
 | `player_joined` | `p` | Server player without position; client `{id,name}` entering view. | `on("player_joined", function(p) print(p.id) end)` |
 | `player_left` | `p` | Similar departure record, not a final position. Client visibility changes need not be disconnects. | `on("player_left", function(p) print(p.id) end)` |
 | `player_account` | `id, linked` | Server, accounts on: the hub answered for a player who joined. `linked` is `{account, name}`, or nil for a guest (also when the hub has no accounts). | `on("player_account", function(id, a) end)` |
 | `account_reloaded` | `account, data` | Server: a save was refused because the account changed elsewhere (another server); `data` is the hub's copy, which wins. Use it in place of what you had. | `on("account_reloaded", function(a, d) end)` |
+| `player_died` | `p, death` | Server: any player, when their game says they died. Client: other players only (the server does not send a player their own death). `death` is `{weapon, killer}`: `weapon` a numeric hash or 0 (may lose precision), `killer` the id of another player who is still in, absent otherwise. Notification only. | `on("player_died", function(p, death) print(p.id, death.killer) end)` |
+| `player_respawned` | `p` | Same sides and limits as `player_died`, when their game says they are back on their feet. | `on("player_respawned", function(p) print(p.id) end)` |
 | `tick` | none | Client frames, not a fixed rate. Use timers on the server. | `on("tick", fn)` |
 | `server_notice` | `text` | Client receives a server notice line. | `on("server_notice", print)` |
 | `impact` | `from, hit` | Server before forwarding an impact on another owner's entity. Return false to veto promptly; do not delay. | `on("impact", function(from, hit) if hit.kind=="push" then return false end end)` |
+
+The game of the player who died reports `death.killer` and `death.weapon`, so treat them as a claim, not proof: check them against what the server knows before it counts for anything. A message from a connection the server no longer counts as the player's raises no event. The server passes on only a change of state and limits how often a player's deaths are passed on (a burst of 4, then one every 0.5 s), and a respawn follows every death it passed on while the player stays connected (a player who leaves raises `player_left`; one who reconnects raises `player_joined` again), so a repeated death or a respawn from a player who is not dead raises nothing. `p` is as in `player_joined`.
 
 `hit.target` is `{player=id}` or `{object=obj}`. Fields: `kind`, `damage`, `weapon` (numeric hash or 0, may lose precision), `bone` (unknown −1), `at` and `impulse` (three-number arrays), `ragdoll`. Server range checks by kind: melee/push 12 m, vehicle 40 m, explosion 60 m, bullet/other 300 m. See [protocol](../../crates/larp-net/src/proto.rs) and [server](../../crates/larp-net/src/server.rs).
 
@@ -212,12 +265,14 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | Event | Arguments | Result and limits | Example |
 |---|---|---|---|
 | `chat:add` | `line` | Client. `{kind,text}` plus optional author, author_id, color, to, to_name. Kinds say, near, me, whisper, server, system. Server send shown; local `emit` reaches only the same client VM. | `net.emit(id,"chat:add",{kind="system",text="Hi"})` |
-| `chat:suggestions` | `list` | Client. Array of `{name,help}` for unrestricted commands, refreshed on join or chat start. | `net.on("chat:suggestions", fn)` |
+| `chat:suggestions` | `list` | Client. Array of `{name,help,usage,details,complete}` for the commands that player may use (an admin's include restricted ones), refreshed on join or chat start. | `net.on("chat:suggestions", fn)` |
 | `chat:message` | `src, text` | Server. Cleans UTF-8, caps at 200 characters, five-line burst then one per 1.5 s. | `net.on("chat:message", fn)` |
 | `peds:open` | `src, ticket` | Server. Positive connected source; one decimal ticket string (1-9 digits); one response per 0.5 seconds per player. |
 | `menu_select` | `id` | Client local, only to the page owner. Visibility never authorises gameplay. | `on("menu_select", print)` |
 | `peds:pages` | `ticket, flags` | Client. One matching receipt within 3.5 seconds per open. Boolean true exposes a known local shortcut; `no_characters` takes Characters out. Ignore late or duplicate replies. Never use this as shared authority. |
 | `peds:visibility` | `key, role` | Server, local `emit`. Sets who sees a stock F3 row (`characters`, `looks`, `players`, `cars`, `settings`, `controls`, `scale`) to `all`, `admin` or `hidden`. The peds resource emits `peds:started` when it loads, so say it again then. |
+| `voice:join` | `id, channel` | Server, from another server script's `emit` (handled by `voice`). Same as `voice.join`. A player's client cannot send it: `on` hears server scripts only. | `emit("voice:join", id, 3)` |
+| `voice:leave` | `id, channel` | Server, as above. Same as `voice.leave`. | `emit("voice:leave", id, 3)` |
 | `save:hello` | `src` | Server. Requests free-roam restore, zone 0 only. | `net.on("save:hello", fn)` |
 | `save:restore` | `saved` | Client. `{x,y,z,ped}` (ped optional) or false. | `net.on("save:restore", fn)` |
 | `save:ped` | `src, ped` | Server. Marks ready; up to 16 hex digits or clears saved model. | `net.on("save:ped", fn)` |
@@ -231,6 +286,23 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `sixm:crashack2` | `id, code` | Client. Receipt for new or duplicate report. | `net.on("sixm:crashack2", fn)` |
 | `sixm:fatal1` | `src, id, ts, basis, code, mod, off, client, host` | Server. Exactly eight fields, validated by `crash`. | `net.on("sixm:fatal1", fn)` |
 | `sixm:fatalack1` | `id, code` | Client. Receipt for new or duplicate fatal report. | `net.on("sixm:fatalack1", fn)` |
+| `race:starts` | `list, open` | Client, on joining and when races change. Each saved race's start `{name,x,y,z}`; `open` the name of the race taking racers, or false. | `net.on("race:starts", fn)` |
+| `race:ask` | `src` | Server. Sends the asker `race:starts`; the client script asks when it starts. | `net.emit("race:ask")` |
+| `race:open` | `src, name` | Server. Open the named race (or join it if it is the open one); the sender must be at its start. | `net.emit("race:open", "airport")` |
+| `god:set` | `on` | Client. From the god resource, only to an admin who asked: true or false for `god`. | `net.on("god:set", fn)` |
+| `god:done` | `src, on, could` | Server. The game's answer to `god:set`, once `god_state()` shows it applied: `could` false when it has no `god`. Only says what chat reports; it never turns god mode on. | `net.emit("god:done", true, true)` |
+| `god:hello` | `src` | Server. The game's god script started: an admin with god mode on is sent `god:set` true again. | `net.emit("god:hello")` |
+| `race:car` | `serial, object` | Client, to a racer. The race's car the server made for them on the grid; the client seats them in it. | `net.on("race:car", fn)` |
+| `race:track` | `serial, points, radius, grid, name, world` | Client, to a racer. Points `{x,y,z}` arrays, the first the start line; grid (this racer's own spot) an array or false; `world` `{hour,minute,weather,traffic}`. | `net.on("race:track", fn)` |
+| `race:countdown` | `serial, ms` | Client. The start is `ms` after the server sent it. | `net.on("race:countdown", fn)` |
+| `race:here` | `src, serial` | Server. The racer's game has landed them beside their grid spot: their car is made without waiting for their position. | `net.emit("race:here", serial)` |
+| `race:hit` | `src, serial, index` | Server. A racer's claim to reach point `index` (2 is the first checkpoint); checked against the server's position for them. | `net.emit("race:hit", serial, 2)` |
+| `race:progress` | `serial, next, ok` | Client. The next point to reach; `ok` false when a claim was refused. | `net.on("race:progress", fn)` |
+| `race:back` | `serial, next` | Client, to a racer. The server sent them back (a teleport, or out of the race's car): reset now to the place before point `next`. | `net.on("race:back", fn)` |
+| `race:wrecked` | `src, serial` | Server. The racer's car was past repair at a reset; the server makes a new one at their last checkpoint once they are near it. | `net.emit("race:wrecked", serial)` |
+| `race:standings` | `serial, state, rows` | Client, every second. Rows `{id,name,place,cp,done,ms}`; `ms` false until finished. | `net.on("race:standings", fn)` |
+| `race:finish` | `serial, id, name, place, ms` | Client, to every racer. | `net.on("race:finish", fn)` |
+| `race:end` | `serial, reason` | Client. The race is over or you are out of it. | `net.on("race:end", fn)` |
 
 `sixm:voice:wideband` with no arguments is handled by the network server directly, not a script event. See `voice.wideband()`.
 
@@ -526,3 +598,53 @@ All five shape calls use the same approximate search, **including the radius slo
 | `StartShapeTestRay` | `x1,y1,z1,x2,y2,z2,radius,mask,e?` | Single-use numeric result ID; extra arguments ignored. | `StartShapeTestRay(0,0,0,0,10,0,1,2,e)` |
 | `StartShapeTestLosProbe` | `x1,y1,z1,x2,y2,z2,radius,mask,e?` | Single-use numeric result ID; extra arguments ignored. | `StartShapeTestLosProbe(0,0,0,0,10,0,1,2,e)` |
 | `GetShapeTestResult` | `ray` | Consumes ID. State (2 complete, 0 missing), hit integer 0/1, position vector3, fixed up vector, entity or 0. | `GetShapeTestResult(ray)` |
+
+## Logical areas (native Luau server only)
+
+These do **not** draw anything. A server can count arrivals even for old clients.
+No client event can set membership. A position is not proof of legitimate travel;
+do not grant a reward from this alone. No story-mode interface.
+
+- `world.area(scope, pos, radius, mode)` returns a handle string for this resource load.
+  Scope is exactly one of {all=true}, {zone=0}, {player=id}. A private area expires
+  on leave or change of zone, even on a return trip. Position is {x=...,y=...,z=...}
+  in metres, finite, each within +/-100000. Radius 0.5 to 100 m, three dimensions.
+  Mode is "walk" (on foot), "drive" (accepted driver seat) or "any".
+- world.inside(handle,id) reads sampled membership. Checks run up to five times a
+  second. Enter at radius, exit beyond radius + 0.5 m or when the pose is over
+  two seconds old, no longer visible or in the wrong mode. Dying exits, and coming
+  back inside enters again. Fast crossings between
+  samples may be missed. world.inspect(handle) gives kind, scope, pos, radius,
+  mode, rev and status. world.move(handle,pos) starts a new membership revision.
+  world.remove(handle) revokes it. Both return true on success.
+- world.watch("enter",fn) and world.watch("exit",fn) each return an unsubscribe
+  function. Register before creating areas; no history replay. One handler per
+  event per resource. Exit reason "view_invalidated" is cleanup of an old view:
+  never act on that player number. "outside_or_changed" includes removal or move.
+  Stop/reload drops the whole load without callbacks. A handler error or overflow
+  stops that resource. No emit/net binding to these callbacks.
+- On failure: nil then invalid, missing, stale, forbidden, busy, limit, not_running
+  or unavailable. Limits per resource/server: 32/256 areas, 512/8192 memberships,
+  128/2048 transitions per sample, 128/2048 calls and 32/512 writes per second;
+  1024 watchers across the server. Console command: resources.
+- world.supports(id,"map") is false. world.marker(scope,posOrTarget,{icon="pin",
+  colour="blue",label="Start"}), world.route(id,marker) and world.place(scope,
+  pos,radius,mode) are reserved, returning nil,"unavailable" for well-shaped
+  requests. No ground rings, icons, moving targets or routing yet.
+
+~~~lua
+if not world or not world.area then return end
+local area
+local off = world.watch("enter", function(h, id)
+    if h == area and world.inside(h, id) then print("Arrived") end
+end)
+world.watch("exit", function(h, id, why)
+    if h == area then print(why) end
+end)
+area = world.area({zone=0}, {x=0,y=0,z=0}, 5, "any")
+if area then
+    print(world.inspect(area).status)
+    -- When needed: world.move(area, {x=2,y=0,z=0})
+    -- To finish: world.remove(area); off()
+end
+~~~
