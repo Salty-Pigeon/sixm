@@ -892,15 +892,44 @@ pub fn has_weapon(m: &Mod, ped: Guid, weapon: u64) -> bool {
     m.call(n::HAS_PED_GOT_WEAPON, &Args::new().guid(ped).int(weapon as i32).int(0).bool(false)).is_some_and(|r| r.bool())
 }
 
-/// Takes `weapon` from `ped`: `_REMOVE_WEAPON_FROM_PED_BY_GUID(ped, weapon, 0)`
-/// (slots `v q i`; the weapon as the second slot is a guess). True when the
-/// ped no longer has it, checked after.
-pub fn remove_weapon(m: &Mod, ped: Guid, weapon: u64) -> bool {
+/// The inventory id of the weapon at an attach point (0: the hand), if
+/// any: `GET_PED_WEAPON_GUID_AT_ATTACH_POINT(ped, &id, point, 0)` (slots
+/// `q q q i i`). The id's size isn't known: a roomy zeroed box is passed.
+fn weapon_item_at(m: &Mod, ped: Guid, point: i32) -> Option<[u64; 8]> {
+    let mut id = [0u64; 8];
+    let ok = m.call(n::GET_PED_WEAPON_GUID_AT_ATTACH_POINT, &Args::new().guid(ped).ptr(id.as_mut_ptr()).int(point).int(0))?.bool();
+    (ok && id.iter().any(|&v| v != 0)).then_some(id)
+}
+
+/// Takes `weapon` from `ped` with `_REMOVE_WEAPON_FROM_PED_BY_GUID` (slots
+/// `v q i`). Weapons here are inventory items with ids, so first by the id
+/// of the item in hand (passed by reference, as this engine's ids are),
+/// then by the weapon hash. Checked with HAS_PED_GOT_WEAPON after each.
+/// Returns whether it's gone, and how (or why not), for the caller to show:
+/// how to call it is still being found out in game.
+pub fn remove_weapon(m: &Mod, ped: Guid, weapon: u64) -> (bool, String) {
     if !has_weapon(m, ped, weapon) {
-        return true;
+        return (true, "not held".into());
+    }
+    let mut found = Vec::new();
+    for point in 0..4 {
+        if let Some(mut id) = weapon_item_at(m, ped, point) {
+            found.push(format!("{point}:{:x}.{:x}", id[0], id[1]));
+            m.call(n::_REMOVE_WEAPON_FROM_PED_BY_GUID, &Args::new().guid(ped).ptr(id.as_mut_ptr()).int(0));
+            if !has_weapon(m, ped, weapon) {
+                return (true, format!("by item id at attach point {point}"));
+            }
+        }
     }
     m.call(n::_REMOVE_WEAPON_FROM_PED_BY_GUID, &Args::new().guid(ped).u64(weapon).int(0));
-    !has_weapon(m, ped, weapon)
+    if !has_weapon(m, ped, weapon) {
+        return (true, "by weapon hash".into());
+    }
+    if found.is_empty() {
+        (false, "no item id at attach points 0-3; by hash refused".into())
+    } else {
+        (false, format!("item ids {} tried, and the hash: still held", found.join(" ")))
+    }
 }
 
 /// When polling the same request, never give it a second time.
