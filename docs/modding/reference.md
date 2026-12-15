@@ -40,9 +40,9 @@ Use at most 512 distinct browser assets including the entry. Paths up to 240 byt
 | `emit` | `name, ...` | Void. Client calls this VM's listeners immediately; server queues JSON arguments for all resources, including itself. | `emit("ready", 1)` |
 | `net.on` | `name, fn` | Void. Server callback `fn(sender, ...)`, client `fn(...)`. Only registered events dispatch. | `net.on("demo:count", print)` |
 | `register_command` | `name, fn, options?` | Void. One word, leading slashes removed, lowercased. Replaces same VM registration. Options `help` (empty), `restricted` (false; enforced server-side only), `usage` (how it is typed, up to 120 characters) and `details` (a list of up to 12 lines, one for each value), both for the chat's `/help <command>`, and `complete`: the words Tab offers for each value, a list of lists (`{{"rain", "sunny"}, {"now"}}`), or one list for the first value; single words only, up to 8 values of 128 words. | `register_command("count", fn, {help="Show count", usage="/count [n]", details={"n: how many"}, complete={{"all"}}})` |
-| `set_timeout` | `ms, fn` | Timer ID. Calls `fn()` once on a due timer pass. Negative delays become zero. | `set_timeout(500, fn)` |
-| `set_interval` | `ms, fn` | Timer ID. Repeats `fn()` at most once per pass; repeat minimum 1 ms. | `set_interval(1000, fn)` |
-| `clear_timer` | `timerId` | Void. A call already collected for this pass may still run. | `clear_timer(timerId)` |
+| `set_timeout` | `ms, fn` | Timer ID. Calls `fn()` once on a due timer pass. Negative delays become zero. At most 1,024 timers at once per resource; one more is refused with an error until some have run or are cleared. | `set_timeout(500, fn)` |
+| `set_interval` | `ms, fn` | Timer ID. Repeats `fn()` at most once per pass; repeat minimum 1 ms. Counts towards the same 1,024 as `set_timeout`. | `set_interval(1000, fn)` |
+| `clear_timer` | `timerId` | Void. A call already collected for this pass may still run. Clears its place among the 1,024. | `clear_timer(timerId)` |
 | `json.encode` | `value` | JSON string; unsupported values can raise errors. | `json.encode({count=2})` |
 | `json.decode` | `text` | Luau value; null becomes nil. Invalid JSON raises an error in native resources. | `json.decode("[1,2]")` |
 
@@ -55,6 +55,21 @@ from a live player command, and for admin moves: `tp` (the destination's id in
 reason, `"<id> force"` to move an admin too) and `tp_group` (`"force"` in
 reason for the same). Reserve `moderation:move` for server replies.
 
+A move is only a request: the moved player's own game makes it, or refuses.
+The server tells the admin how each ended, from where it sees the player:
+`Moved #20 to #30.` once they are near the spot (40 m; 80 m from a group's
+centre), `#20 is already at #30.` if they were that near when asked (being
+seen there proves nothing), `#20 didn't arrive.` after 20 seconds,
+`#20 left before arriving.`,
+or `#20 couldn't move: <reason>.` when their game says no with
+`moderation:refused`. A group is told once, as `Moved 18 of 20; 2 didn't
+arrive.` An older game says nothing when it refuses, so the server falls back
+to the position check and the 20 seconds. Reserve `moderation:refused` for the
+game's own refusals: a game sends it with one string (its reason, shown to the
+admin as one short line), and only the player asked can settle their own move:
+the newest one, when they wait on a group's and a single one. Each game's
+first two refusals in a second count; the rest are dropped.
+
 A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` and `car`: `{object, driver}` for the shared car their game says they are in (`driver` true while they drive it), or false for none. `car` is nil on older servers and in `player_joined`/`player_left`. Keep the key private. IDs and zone numbers are unsigned 32-bit integers. Use the server's own checks for permissions and zone policy, not client UI.
 
 | Function | Arguments | Result and limits | Example |
@@ -63,10 +78,12 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `player` | `id` | Player record or nil. | `player(id)` |
 | `net.emit` | `target, name, ...` | Void. One player, or all for negative targets (use -1). No delivery receipt. | `net.emit(id, "demo:count", 2)` |
 | `notice` | `id, text` | Void. Server notice to one player. | `notice(id, "Saved")` |
-| `moderate` | `src, action, id, reason, ticket?` | Only in moderation. Session-checked kick, list, confirm, ban, bans, unban or whitelist (id 0, arguments in reason). Returns reply text. | `moderate(src, "kick", id, "Session ended")` |
-| `step_move_group` | `enabled` | Only in moderation. Advances a queued group move if it is time and the admin and destination are still eligible. Returns whether there are more requests to process. | `step_move_group(moves == "admin")` |
+| `moderate` | `src, action, id, reason, ticket?` | Only in moderation. Session-checked kick, list, confirm, ban, bans, unban or whitelist (id 0, arguments in reason). From the server window (src 0), ban with id 0 and ticket `fluxer:<id>` bans that Fluxer account. Returns reply text. | `moderate(src, "kick", id, "Session ended")` |
+| `step_move_group` | `enabled` | Only in moderation. Advances a queued group move if it is time and the admin and destination are still eligible. Also settles every move asked of a game (arrived, refused, gone or late) and tells the admin. Returns whether anything is still to process. | `step_move_group(moves == "admin")` |
+| `move_refused` | `src, reason` | Only in moderation. A game's refusal of the move it was asked for (`reason` is its own text, shown plainly and shortened). Settles that player's pending move and tells the admin; does nothing when none is pending for `src`. | `move_refused(src, reason)` |
 | `kick` | `id, reason?` | Boolean success. Default reason `kicked`. | `kick(id, "Session ended")` |
 | `is_admin` | `id` | Boolean: console or current player's key in the admin set. | `is_admin(id)` |
+| `chat.admin_tag` | none | Only in chat. `[admin_tag]` from server.toml: `{enabled, text, color={r,g,b}, brackets, bold, colours, length}`, with `colours` the names a tag's colour may be given by and `length` the longest word. | `chat.admin_tag().text` |
 | `commands` | none | List of resource command records `{name, help, restricted, resource, usage, details, complete}`. | `commands()` |
 | `execute` | `line` | Void. Queues a resource console line as source 0. Never forward untrusted text. | `execute("resources")` |
 | `store.get` | `key` | Stored JSON value or nil. String key local to this resource. | `store.get("count")` |
@@ -83,10 +100,11 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `data.exists` | `path` | GameRoo fork. Boolean. `""` is the root. | `data.exists("settings.json")` |
 | `give_weapon` | `id, name` | Void. Queue a server-only request for the optional weapons resource. Same recipient permissions, rate and matching as /weapon. No delivery receipt. | `give_weapon(id, "pistol")` |
 | `spawn_car` | `id, model` | Shared object ID or nil. Hex string up to 64 bits without prefix. Needs player position; requests a car 5 m ahead. Server cap 16 non-ambient objects per owner. | `spawn_car(id, "3d45e1e69ec09232")` |
-| `spawn_car` (opt in) | `id, model, {handoff=true, at?, heading?}` | Same return. `at={x,y,z}` with `heading` in degrees places it there instead, within 30 m of the player (nil if farther). Replaces this resource's empty cars for the holder only on success. Leave, reconnect or zone change transfers to a connected exact rider in the old zone (accepted state <=2 s, driver then seat then ID); otherwise deletes. Seat reports are not independent proof. Stop/reload clears even inherited cars. Do not also delete on leave. | |
+| `spawn_car` (opt in) | `id, model, {handoff=true, at?, heading?}` | Same return. `at={x,y,z}` with `heading` in degrees places it there instead, within 150 m of the player (nil if farther; 30 m on servers before 2026-12-14). Replaces this resource's empty cars for the holder only on success. Leave, reconnect or zone change transfers to a connected exact rider in the old zone (accepted state <=2 s, driver then seat then ID); otherwise deletes. Seat reports are not independent proof. Stop/reload clears even inherited cars. Do not also delete on leave. | |
 | `remove_held_car` | `id` | Boolean. Deletes one opt-in car held in this resource instance, seated car first then newest ID, even if occupied. No effect on ordinary spawns. | |
 | `remove_object` | `obj` | Boolean success; takes an object ID, not a model. | `remove_object(obj)` |
 | `set_zone` | `id, zone` | Boolean success, including unchanged; false for absent or unannounced player. Not the chat command's range check. | `set_zone(id, 0)` |
+| `set_zone_ambient` | `zone, on` | Void. Whether the games in a zone share their own people, traffic and parked cars with each other (on until told otherwise, for every zone). Off: what was shared there is removed, new shares of that kind are refused, and no one there runs a shared population; players' and scripts' cars are shared as anywhere. Kept until turned on again or the server stops. Absent on servers before 2026-12-14: check `if set_zone_ambient then`. | `set_zone_ambient(zone, false)` |
 | `world.get` | none | `{hour, minute, minute_ms, weather, cycle}`. `weather` is a name, `none`, or a `0x` hash set in the server window. `cycle`: it changes by itself. | `world.get().weather` |
 | `world.set_time` | `"HH:MM"` | `true`, or `false` and why. For every player on the server, in every zone. Each change is sent to everyone, so change it when something happens, not every tick. | `world.set_time("21:30")` |
 | `world.set_minute_ms` | `ms` | `true`, or `false` and why. Real milliseconds a game minute: a whole number from 100 to 3600000, 0 stops the clock. | `world.set_minute_ms(0)` |
@@ -153,8 +171,12 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `props.water` | `x, y, z` | GameRoo fork, EXPERIMENTAL (`GET_WATER_HEIGHT_NO_WAVES`, else `GET_WATER_HEIGHT`; unverified). The water surface's height there (sea, lakes, rivers, pools), or nil on land. Water above `props.ground` means the place is under water. | `local w = props.water(x, y, 50)` |
 | `props.ground` | `x, y, z` | GameRoo fork, EXPERIMENTAL (`GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD`, unverified). The ground's height under the place, or nil. | `props.ground(x, y, 100)` |
 | `props.probe` | `hex` | GameRoo fork. Diagnostics text: tries making the model 8 m in front of the camera the way a prop is made (`CREATE_OBJECT` is unverified) and reports each step. It takes some seconds: call again for the rest. Also `mod sixm prop <hex>`. | `print(props.probe(hex))` |
+| `teleport.sky_optional` | `may` | Void. Whether this player may turn the sky camera off with `skycam off` (otherwise it stays on); false again once off the server. The waypoint resource passes whether they are an admin. | `teleport.sky_optional(true)` |
 | `teleport.player` | `who` | Void. Go near a player, as `/tp who` does: a name start or `#id`. Errors if empty. | `teleport.player("#5")` |
 | `car_tool` | `action` | Only in car-tools. `fix` or `flip` for the car you drive; the result is shown as a notice. | `car_tool("fix")` |
+| `car.repair` | none | Boolean, and why when false. Repairs the car you drive: its body, windows and doors. Only from the driver's seat of your own car, standing still, in free roam; otherwise false and a short reason. A car that isn't damaged is not touched (false, "The car is not damaged."): calling it every frame is safe. The body reads full on the next frames; read `car.health()` to see it. Queues nothing, so nothing to give back when the resource stops. | `car.repair()` |
+| `car.flip` | none | Boolean, and why when false. Stands the car you drive back on its wheels, in place. Same rules as `car.repair`, and the car must be on its side or roof with no other player within 3 metres. | `car.flip()` |
+| `car.health` | none | Table `{body, parts}` for the car you are in (any seat), or nil when not in one or it is wrecked. `body` is body health as the game reads it, 0 to 1. `parts` is a whole number of bits: broken windows from bit 0, broken doors from bit 8. Read only: there is no setter for body, engine or tank health, because setting body health again keeps a record in the game for good and engine health does not read back what was set. | `local h = car.health()` |
 | `god` | `on` | Only in god. True makes your own character invincible until false, the resource stops or you leave the server; set again on a new character, and other players' hits aren't applied. Protection the game gave itself is left alone. The server's god resource lets only admins ask. Nil in older games. | `god(true)` |
 | `god_state` | none | Only in god. Boolean: god mode is on now, as the game has done it. Nil while a change asked for is still pending (also an off the game hasn't managed yet). Missing in older games. | `god_state()` |
 | `IsTitleOverlayOpen` | none | Boolean: title map/overlay state. | `IsTitleOverlayOpen()` |
@@ -167,6 +189,25 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `health.revive` | `x?, y?, z?` | Client. Brings this player back from a death with full health, where they lie or at `x, y, z` (all three or none, each within 100000 of the origin; a part of a point raises). Seen as a normal respawn: the server gets `respawned` once and no automatic respawn follows. Boolean: false if the player is alive, in story mode or in a race, or the game did not bring them back. | `health.revive()` |
 | `health.hold` | `on` | Client. `true` keeps this player down after a death instead of the automatic respawn after 5 s, until the resource calls `health.hold(false)`. A revive does not end a hold, so a hold not let go keeps the next death down too. Each death is kept down for at most 10 minutes, then the normal respawn comes. The hold goes when the resource stops or fails to start, when the player disconnects, and when the player's ped changes (another character or a model change); one resource letting go leaves another's hold. Boolean: false if there is no player yet. | `health.hold(true)` |
 | `ui.notify` | `text, ms?` | Void. First 300 characters, 500–15000 ms, default 4000. | `ui.notify("Ready", 2000)` |
+| `phone.available` | none | Boolean: this build's own phone (arrow up) can be changed; check it first. See [Apps in the game's phone](game-phone.md). | `phone.available()` |
+| `phone.app_add` | `name, words, icon?, screen?` | A tile of this resource's in the game's phone: its id (8 hex digits). `icon`: a stock app whose icon it shows. `screen`: the stock app whose screen it opens, filled by the resource; without one a launch comes as a `taken` event. Up to 12 apps; shown from the next time the phone opens. | `phone.app_add("taxi", "Taxi", nil, "a4feb6f7")` |
+| `phone.app_remove` | `name` | Boolean: there was such an app; it goes from the next time the phone opens. | `phone.app_remove("taxi")` |
+| `phone.picture` | `name, base64png` | A picture's key (16 hex digits): a PNG up to 512 × 512 and 1 MB, sent as base64 text in the bundle, in this game's picture store. Up to 16, kept until the game ends. | `phone.picture("logo", files.read("logo.b64"))` |
+| `phone.app_icon` | `name, key` | Void. The app's tile shows that picture as its icon. | `phone.app_icon("taxi", key)` |
+| `phone.screen_texts` | `name, {label = words}` | Void. The words the app's borrowed screen shows while it is open: up to 64 labels (8 hex digits or a name), 256 bytes each. | `phone.screen_texts("taxi", {["0C7108C0"] = "Downtown Cab"})` |
+| `phone.screen_rows` | `name, extra` | Void. Settings screen: how many of its section's extra rows show (0 to 2). | `phone.screen_rows("taxi", 2)` |
+| `phone.screen_list` | `name, rows` | Void. Settings screen: the rows (up to 11, 256 bytes each) of the list page its row 1 opens; an empty table for none. Changes show at once while the page is up. | `phone.screen_list("taxi", {"Airport", "Docks"})` |
+| `phone.screen_gallery` | `name, albums` | Void. Gallery screen: these albums and nothing else, `{ {title, cover?, photos = {key, ...}}, ... }`; up to 3 albums, up to 19 photos shown each. No cover: the first photo. | `phone.screen_gallery("photos", {{title = "Logos", photos = {key}}})` |
+| `phone.screen_picture` | `name, from, to?` | Void. A picture of the borrowed screen (its key in the game) shown as one of this resource's (`to`) while the app is open; nil undoes it. Up to 16. | `phone.screen_picture("photos", "29f3d3ad9ba1947a", key)` |
+| `phone.capture` | `id, on?` | Boolean: changed. Choices in that app (one of this resource's or a stock app) stop reaching the game and come as `select` events only; back and exit still work. | `phone.capture(id)` |
+| `phone.hide` | `id, on?` | Boolean: changed. A stock app's tile is hidden (from the next time the phone opens), or shown again. Up to 16. | `phone.hide("daaf4950")` |
+| `phone.take` | `id, on?` | Boolean: changed. A stock app's launch opens nothing in the game and comes as a `taken` event. | `phone.take("a4feb6f7")` |
+| `phone.events` | none | The phone's events since the last call (up to 64 kept), `{kind, app, index, id, list}`: `focus`, `lost`, `launch`, `taken`, `row`, `select`, `back`, `exit`. | `phone.events()` |
+| `text.set` | `label, words` | Boolean: the label is a text the game has loaded now (false: nothing to change). The game shows these words for that label (8 hex digits or its name) until cleared; one resource per label, all given back when it stops. | `text.set("26806143", "Open rides")` |
+| `text.clear` | `label` | Boolean: the label was this resource's and is the game's again. | `text.clear("26806143")` |
+| `text.get` | `label` | The words the game shows for the label now, or nil. | `text.get("26806143")` |
+| `text.label` | `words` | A new label of this resource's own with these words: its hash (8 hex digits). | `text.label("Open rides")` |
+| `text.hash` | `name` | A label name's hash (8 hex digits), or nil. | `text.hash("SETTINGS")` |
 
 The `ped` functions exist only on the GameRoo fork's client, which also sets the globals `FORK` (`"gameroo"`) and `FORK_BUILD`; check `type(ped) == "table"` before using them. See [GAMEROO.md](../../GAMEROO.md).
 
@@ -192,6 +233,7 @@ Key and action presses are hidden by the console, menu, a capturing page or anot
 | `input.action_key` | `id` | DOM-style key string or nil for unknown action. | `input.action_key("chat")` |
 | `input.action_types_nothing` | `id`, `pad?` | Boolean: the action's key types nothing (F1-F12), or with `pad` true its controller shortcut is held with LB or RB, so it reaches other resources while a box takes the typing; unknown false. | `input.action_types_nothing("spawn", true)` |
 | `input.overlay_busy` | none | Boolean: input held, console/menu open or browser capturing. | `input.overlay_busy()` |
+| `input.hide_pad` | `name, on` | Void. Keeps a gamepad button from the game (true) or gives it back (false), from every pad and the runner's keyboard stand-in alike; sixm's own reads still see it. `a`, `b`, `x`, `y`, `up`, `down`, `left`, `right`, `lb`, `rb`, `ls`, `rs`; unknown raises. Given back when the resource stops. D-pad up is the game's phone. | `input.hide_pad("up", true)` |
 
 Actions: menu, console, ride, spawn, chat, command_chat, roster, talk, up, down, left, right, accept, back, secondary, tertiary, page_up, page_down, hotmic, voicemap.
 Pad: a, b, x, y, up, down, left, right, lb, rb, lb+left, lb+right, rb+up, rb+down.
@@ -209,9 +251,10 @@ The functions down to `race.world` are limited to the named resources. The rest 
 | `voice.mutes` | none | Windows `roster` only. Sorted muted ID list, nil without voice. | `voice.mutes()` |
 | `voice.mute` | `id, muted` | Windows `roster` only. Boolean success; requires voice and a player in view. Session only. | `voice.mute(id, true)` |
 | `chat.show_ids` | none | Only `chat`. Boolean: the player ticked Settings > Players > Show player IDs in chat. Read it each draw; older games lack it. | `chat.show_ids()` |
+| `chat.set_tags` | `list` | Only `chat`. Void. Admins' tags for their nameplates, replacing the last list: up to 64 `{id, name, text, color={r,g,b}, bold}`; text 1-24 characters. A tag shows only while that ID has that name. Bad entries are left out; older games lack it. | `chat.set_tags({{id=5,name="Ann",text="[Admin]",color={230,60,60}}})` |
 | `playerblips.enable` | `on` | Only `playerblips`. Boolean success; false if unsupported. Nearby players as a group, not custom coordinates. | `playerblips.enable(true)` |
 | `race.marks` | `list` | Only `race`. Replaces its map markers with up to 20 `{x,y,z,kind,label?}`; kind `next` or `finish` (the one beam), `after`, `grid`, `start` or `organizer` (blips; `start` is a saved race's start, marked on the ground too; `organizer` is where a race organizer stands, the blip alone); label up to 32 characters. Boolean: false if unsupported. Bad entries raise. Removed when the resource stops. | `race.marks({{x=1,y=2,z=3,kind="next"}})` |
-| `race.seat` | `object` or nil | Only `race`. Puts the player in the driver's seat of that shared car once it is here (tried for 20 s) and starts its engine; once they have been in it, puts them back whenever they get out. Nil forgets it. True; a host with it draws only `next`/`finish` as beams. | `race.seat(102)` |
+| `race.seat` | `object` or nil | Only `race`. Puts the player in the driver's seat of that shared car once it is here (tried for 20 s), after any move under way has landed, and starts its engine; once they have been in it, puts them back whenever they get out. Nil forgets it. True; a host with it draws only `next`/`finish` as beams. | `race.seat(102)` |
 | `race.organizers` | `{ {x,y,z,heading?,model?}, ... }` | Only `race`. A person standing at each place (up to 64), facing `heading` (degrees, 0 north, counter-clockwise), of `model` (a hex hash; a raceway visitor by default). Each game makes its own within 120 m of its player, held still, unhurt and ignoring the world; the list replaces the last. Bad values raise. False where races are not supported; dropped when the resource stops. | `race.organizers({{x=0,y=6,z=30,heading=90}})` |
 | `race.menu` | `{row, ...}, highlight?` or nil | Only `race`. The game's own list menu with these rows (1 to 12, shown in capitals), `highlight` from 1; nil closes it, and it closes when the resource stops. Each row lends a game label the game rarely shows while it is open. False where this build cannot show it, or after an open failed, so the caller draws its own; the resource reads the keys and moves the highlight itself. | `race.menu({"Airport", "Docks"}, 1)` |
 | `race.menu_highlight` | `row` | Only `race`. Moves the open menu's highlight (from 1). False after an open failed. | `race.menu_highlight(2)` |
@@ -231,9 +274,12 @@ The functions down to `race.world` are limited to the named resources. The rest 
 | `race.ghost_only` | `{number}` or nil | Only `race`. The race's cars (shared object ids, up to 64): `race.ghost` makes only these ghosts. Nil: any shared car here, as before. Dropped when the resource stops. | `race.ghost_only({102, 103})` |
 | `race.ghost` | `bool` | Only `race`. True: every other shared car here (or each of `race.ghost_only`) passes through the race's car (or the one the player is in). False: each turns solid once it is 6 m from it. Dropped when the resource stops. | `race.ghost(true)` |
 | `race.world` | `{hour, minute, weather?, traffic?}` or nil | Only `race`. Holds this game's time (stopped), weather and traffic (`traffic=false` clears it, and the game's own vehicles within 300 m) to the race's; nil gives back the server's. Weather is one of the server's names. Bad values raise. Dropped when the resource stops. | `race.world({hour=21, minute=30, weather="rain", traffic=false})` |
-| `IsNuiReady` | none | Boolean: own page ready. | `IsNuiReady()` |
+| `IsNuiReady` | none | Boolean: own page can take messages (loaded, or not loaded yet and loads on use). False while it loads, after a failure and before the browser started. See [NUI](../../NUI.md). | `IsNuiReady()` |
 | `IsNuiFocused` | none | Boolean: own page holds focus. | `IsNuiFocused()` |
-| `SendNUIMessage` | `value` | Success and nil, or false and error. Up to 16 messages queued pending readiness. | `SendNUIMessage({open=true})` |
+| `SendNUIMessage` | `value` | Success and nil, or false and error. Loads the page if needed; up to 64 messages (2 MiB) wait for it. | `SendNUIMessage({open=true})` |
+| `SetNuiVisible` | `visible` | Boolean: applied. False hides the own page without unloading it; true shows (and loads) it. | `SetNuiVisible(false)` |
+| `SetNuiRect` | `left, top, width, height, pinned?` | Boolean: applied. Places the own page in part of the window, fractions 0 to 1; pinned draws it above unpinned pages. No numbers: full-window again. Other numbers: false. | `SetNuiRect(0.75, 0, 0.25, 0.4, true)` |
+| `SetNuiPersistent` | `keep` | Boolean: applied. True keeps the own page loaded (and loads it now); false lets it unload when idle. | `SetNuiPersistent(true)` |
 | `SetNuiFocus` | `keyboard, cursor` | Success and nil, or false and error. Release with both false. | `SetNuiFocus(true, true)` |
 | `SetNuiFocusKeepInput` | `keep` | Success and nil, or false and error. True removes explicit blocking, not keyboard duplication. | `SetNuiFocusKeepInput(false)` |
 | `RegisterNUICallback` | `name, fn` | Void. Up to 128 distinct names; re-register replaces. Use 1–96 ASCII letters, digits, dots, underscores or hyphens, except `.` and `..`. Reply once with `cb(value)`. | `RegisterNUICallback("ok", function(data,cb) cb({ok=true}) end)` |
@@ -254,6 +300,8 @@ Register host events with `on`. Handler results are ignored except for `impact`.
 | `player_respawned` | `p` | Same sides and limits as `player_died`, when their game says they are back on their feet. | `on("player_respawned", function(p) print(p.id) end)` |
 | `tick` | none | Client frames, not a fixed rate. Use timers on the server. | `on("tick", fn)` |
 | `server_notice` | `text` | Client receives a server notice line. | `on("server_notice", print)` |
+| `nui_ready` | `reloaded` | Client, resources with a page: the page has loaded; `reloaded` is true when an earlier copy was unloaded (send its state again). | `on("nui_ready", function(again) end)` |
+| `nui_unloaded` | none | Client: the page was unloaded (idle, or it failed); it loads again on use. | `on("nui_unloaded", fn)` |
 | `impact` | `from, hit` | Server before forwarding an impact on another owner's entity. Return false to veto promptly; do not delay. | `on("impact", function(from, hit) if hit.kind=="push" then return false end end)` |
 
 The game of the player who died reports `death.killer` and `death.weapon`, so treat them as a claim, not proof: check them against what the server knows before it counts for anything. A message from a connection the server no longer counts as the player's raises no event. The server passes on only a change of state and limits how often a player's deaths are passed on (a burst of 4, then one every 0.5 s), and a respawn follows every death it passed on while the player stays connected (a player who leaves raises `player_left`; one who reconnects raises `player_joined` again), so a repeated death or a respawn from a player who is not dead raises nothing. `p` is as in `player_joined`.
@@ -266,8 +314,9 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 
 | Event | Arguments | Result and limits | Example |
 |---|---|---|---|
-| `chat:add` | `line` | Client. `{kind,text}` plus optional author, author_id, color, to, to_name. Kinds say, near, me, whisper, server, system. Server send shown; local `emit` reaches only the same client VM. | `net.emit(id,"chat:add",{kind="system",text="Hi"})` |
-| `chat:suggestions` | `list` | Client. Array of `{name,help,usage,details,complete}` for the commands that player may use (an admin's include restricted ones), refreshed on join or chat start. | `net.on("chat:suggestions", fn)` |
+| `chat:add` | `line` | Client. `{kind,text}` plus optional author, author_id, color, to, to_name, and tag `{text,color={r,g,b},bold}` (an admin's, shown before the name). Kinds say, near, me, whisper, server, system. Server send shown; local `emit` reaches only the same client VM. | `net.emit(id,"chat:add",{kind="system",text="Hi"})` |
+| `chat:tags` | `list` | Client. Every admin's tag here, `{{id,name,text,color={r,g,b},bold}, ...}`, for nameplates: sent on joining and whenever it changes. | `net.on("chat:tags", function(list) end)` |
+| `chat:suggestions` | `list` | Client. Array of `{name,help,usage,details,complete,after}` for the commands that player may use (an admin's include restricted ones), refreshed on join or chat start. Optional `after` maps a first value to Tab's words for the second, as /tag's `{colour={...},bold={"on","off"}}`; optional `player_first` lets the first value be a player's `#id` (Tab lists players after `#`), the words then following it. | `net.on("chat:suggestions", fn)` |
 | `chat:message` | `src, text` | Server. Cleans UTF-8, caps at 200 characters, five-line burst then one per 1.5 s. | `net.on("chat:message", fn)` |
 | `peds:open` | `src, ticket` | Server. Positive connected source; one decimal ticket string (1-9 digits); one response per 0.5 seconds per player. |
 | `menu_select` | `id` | Client local, only to the page owner. Visibility never authorises gameplay. | `on("menu_select", print)` |
@@ -291,6 +340,7 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `race:starts` | `list, open` | Client, on joining and when races change. Each saved race's start `{name,x,y,z}`; `open` the name of the race taking racers, or false. | `net.on("race:starts", fn)` |
 | `race:ask` | `src` | Server. Sends the asker `race:starts`; the client script asks when it starts. | `net.emit("race:ask")` |
 | `race:open` | `src, name` | Server. Open the named race (or join it if it is the open one); the sender must be at its start. | `net.emit("race:open", "airport")` |
+| `race:move` | `serial` | Client, to a racer near the grid. The server could not make their car that far from them (a server program that places a script's car only within 30 m): the client moves them to the grid now. | `net.on("race:move", fn)` |
 | `god:set` | `on` | Client. From the god resource, only to an admin who asked: true or false for `god`. | `net.on("god:set", fn)` |
 | `god:done` | `src, on, could` | Server. The game's answer to `god:set`, once `god_state()` shows it applied: `could` false when it has no `god`. Only says what chat reports; it never turns god mode on. | `net.emit("god:done", true, true)` |
 | `god:hello` | `src` | Server. The game's god script started: an admin with god mode on is sent `god:set` true again. | `net.emit("god:hello")` |
@@ -402,7 +452,7 @@ KVP is separate from `store`. Keep the serialized map within 1 MiB. NoSync names
 | `GetResourceKvpString` | `key` | String or nil. | `GetResourceKvpString("label")` |
 | `GetResourceKvpInt` | `key` | Floored number or 0. | `GetResourceKvpInt("n")` |
 | `GetResourceKvpFloat` | `key` | Number or 0. | `GetResourceKvpFloat("n")` |
-| `SetResourceKvp` | `key, value` | Void. Converts to string. | `SetResourceKvp("label","ok")` |
+| `SetResourceKvp` | `key, value` | Void. Converts to string. Kept for each server apart: a resource of the same name on another server doesn't see it. | `SetResourceKvp("label","ok")` |
 | `SetResourceKvpNoSync` | `key, value` | Void. Converts to string. | `SetResourceKvpNoSync("label","ok")` |
 | `SetResourceKvpInt` | `key, value` | Void. Floors number; fallback 0. | `SetResourceKvpInt("n",2)` |
 | `SetResourceKvpIntNoSync` | `key, value` | Void. Floors number; fallback 0. | `SetResourceKvpIntNoSync("n",2)` |
@@ -577,7 +627,17 @@ Only with the [client game bindings](../../mods/sixm/src/fivem.rs). Use returned
 | `GetVehicleClass` | `v` | List estimate, unknown model 1, no model 0. | `GetVehicleClass(v)` |
 | `GetVehicleNumberPlateText` | `v` | Fixed empty string. | `GetVehicleNumberPlateText(v)` |
 | `GetVehicleNumberPlateTextIndex` | `v` | Fixed 0. | `GetVehicleNumberPlateTextIndex(v)` |
+| `GetVehicleFuelLevel` | `v` | Local resource value for a known car, starts at 100; returns 0 for an invalid handle. Not engine fuel. | `GetVehicleFuelLevel(v)` |
+| `SetVehicleFuelLevel` | `v, level` | Updates this resource's value, clamped to 0-100; no wire update or fuel consumption. | `SetVehicleFuelLevel(v, 42.5)` |
 | `IsVehiclePreviouslyOwnedByPlayer` | `v` | Fixed false. | `IsVehiclePreviouslyOwnedByPlayer(v)` |
+| `AddBlipForCoord` | `x, y, z` | Point marker; returns a resource-local handle or 0. | `AddBlipForCoord(1, 2, 3)` |
+| `AddBlipForRadius` | `x, y, z, radius` | Unsupported filled circle; returns 0, not a point substitute. | `AddBlipForRadius(1, 2, 3, 100)` |
+| `DoesBlipExist` | `id` | Checks a marker owned by this resource. | `DoesBlipExist(id)` |
+| `RemoveBlip` | `id` | Removes this resource's marker. Remaining markers go on stop. | `RemoveBlip(id)` |
+| `SetBlipScale` | `id, scale` | Title point-marker scale, from 0.1 to 4. | `SetBlipScale(id, 0.8)` |
+| `SetBlipSprite` | `id, sprite` | Only the known title race sprite hash is supported; GTA V sprite indices are not translated. | `SetBlipSprite(id, 0x7FEC961B)` |
+| `SetBlipColour` | `id, colour` | Unsupported colour table; no change. | `SetBlipColour(id, 1)` |
+| `SetBlipAlpha` | `id, alpha` | Unsupported transparency; no change. | `SetBlipAlpha(id, 128)` |
 | `IsPauseMenuActive` | none | Boolean title overlay state. | `IsPauseMenuActive()` |
 | `GetGamePool` | `name` | Handle list within 424 m for CVehicle or CPed. CObject and unknown pools empty. | `GetGamePool("CPed")` |
 | `FindFirstVehicle` | none | Snapshot cursor and first handle or 0. Object pool empty. | `FindFirstVehicle()` |

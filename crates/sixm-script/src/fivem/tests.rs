@@ -314,10 +314,75 @@ fn what_is_missing_is_named() {
     assert_eq!(vm.fivem_missing([src].into_iter()), ["DoesNotExist", "SetPedArmour"]);
 }
 
+/// The check runs after the scripts, with no time limit: a resource's own
+/// `__index` on its globals must not run in it. If it does, the thread spins
+/// for the rest of the test run: it is left on purpose, as the timeout is the
+/// only way to see a hang.
+#[test]
+fn what_is_missing_runs_none_of_the_scripts() {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (vm, _) = vm(false, &Info::default());
+        let src = r#"
+            local G = getmetatable(_G).__index
+            setmetatable(_G, { __index = function(_, k) if k == "Zz" then while true do end end return G[k] end })
+            if false then Zz() end
+        "#;
+        vm.load_fivem("a.lua", src).unwrap();
+        let _ = done.send(vm.fivem_missing([src].into_iter()));
+    });
+    let missing = finished.recv_timeout(Duration::from_secs(10)).expect("the check ran the resource's own __index");
+    assert_eq!(missing, ["Zz"]);
+}
+
 #[test]
 fn a_caught_time_limit_gives_no_more_time() {
     let vm = Vm::new("r", Limits { memory: 8 << 20, per_call: Duration::from_millis(30) }, |_| {}).unwrap();
     let start = Instant::now();
     assert!(vm.load("t", "while true do pcall(function() while true do end end) end").is_err());
     assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn cfx_hashes_are_case_insensitive_and_only_translate_complete_literals() {
+    let src = r#"local h = @AdDeR@
+local empty = @@
+local quoted = "'@adder@'" .. '"@adder@"'
+local long = [=[@adder@ "nested 'quote'"]=]
+--[==[@adder@]==]
+-- @adder@
+local interpolation = @{value}@
+local partial = @adder"#.replace('@', "\u{60}");
+    let expected = src.replacen("@AdDeR@".replace('@', "\u{60}").as_str(), "(-1216765807)", 1)
+        .replacen("@@".replace('@', "\u{60}").as_str(), "(0)", 1);
+    assert_eq!(translate(&src).0, expected);
+    for server in [false, true] {
+        let (vm, _) = vm(server, &Info::default());
+        let script = "assert(@ADDER@ == -1216765807); assert(@@ == 0)".replace('@', "\u{60}");
+        vm.load_fivem("hash.lua", &script).unwrap();
+    }
+}
+#[test]
+fn quoted_hash_like_text_survives_lua_newline_escapes() {
+    let bt = '\u{60}';
+    let source = format!(
+        "local a = \"a\\z \r\n \t {bt}adder{bt}\"\r\nlocal b = 'b\\\r\n{bt}adder{bt}'\r\nlocal c = {bt}ADDER{bt}"
+    );
+    let expected = format!(
+        "local a = \"a\\z \r\n \t {bt}adder{bt}\"\r\nlocal b = 'b\\\r\n{bt}adder{bt}'\r\nlocal c = (-1216765807)"
+    );
+    assert_eq!(translate(&source).0, expected);
+    for server in [false, true] {
+        let (vm, _) = vm(server, &Info::default());
+        let assertions = format!("\nassert(a == 'a{bt}adder{bt}' and b == 'b\\n{bt}adder{bt}' and c == -1216765807)");
+        vm.load_fivem("hash.lua", &(source.clone() + &assertions)).unwrap();
+    }
+}
+#[test]
+fn line_comments_end_at_lf_crlf_or_cr() {
+    let bt = '\u{60}';
+    for end in ["\n", "\r\n", "\r"] {
+        let source = format!("-- {bt}in_comment{bt}{end}local h = {bt}adder{bt}");
+        assert_eq!(translate(&source).0, format!("-- {bt}in_comment{bt}{end}local h = (-1216765807)"));
+    }
 }

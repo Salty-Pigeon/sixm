@@ -151,7 +151,7 @@ pub(crate) fn translate(source: &str) -> (String, Names) {
         if c == b'-' && b.get(i + 1) == Some(&b'-') {
             i = match (b.get(i + 2) == Some(&b'[')).then(|| long(i + 2)).flatten() {
                 Some(n) => long_end(i + 4 + n, n),
-                None => b[i..].iter().position(|c| *c == b'\n').map_or(b.len(), |p| i + p),
+                None => b[i..].iter().position(|c| matches!(c, b'\r' | b'\n')).map_or(b.len(), |p| i + p),
             };
             out.extend_from_slice(&b[from..i]);
             continue;
@@ -163,13 +163,36 @@ pub(crate) fn translate(source: &str) -> (String, Names) {
         }
         if c == b'"' || c == b'\'' || c == b'`' {
             i += 1;
-            while i < b.len() && b[i] != c && !(b[i] == b'\n' && c != b'`') {
-                i += if b[i] == b'\\' { 2 } else { 1 };
+            while i < b.len() && b[i] != c {
+                if b[i] == b'\\' {
+                    i += 1;
+                    match b.get(i).copied() {
+                        Some(b'z') if c != b'`' => {
+                            i += 1;
+                            while b.get(i).is_some_and(u8::is_ascii_whitespace) {
+                                i += 1;
+                            }
+                        }
+                        Some(first @ (b'\r' | b'\n')) => {
+                            i += 1;
+                            if b.get(i).is_some_and(|&next| matches!(next, b'\r' | b'\n') && next != first) {
+                                i += 1;
+                            }
+                        }
+                        Some(_) => i += 1,
+                        None => break,
+                    }
+                } else if matches!(b[i], b'\r' | b'\n') && c != b'`' {
+                    break;
+                } else {
+                    i += 1;
+                }
             }
+            let closed = b.get(i) == Some(&c);
             i = (i + 1).min(b.len());
             let inner = &b[from + 1..(i - 1).max(from + 1)];
             // A hash is a plain name: anything else is left to Luau.
-            if c == b'`' && !inner.iter().any(|c| matches!(c, b'{' | b'\n' | b'\\')) {
+            if c == b'`' && closed && !inner.iter().any(|c| matches!(c, b'{' | b'\n' | b'\\')) {
                 out.extend_from_slice(format!("({})", joaat(&String::from_utf8_lossy(inner))).as_bytes());
             } else {
                 out.extend_from_slice(&b[from..i]);
@@ -278,8 +301,34 @@ impl Vm {
         all.called
             .into_iter()
             .filter(|n| !all.made.contains(n) && !WORDS.contains(&n.as_str()))
-            .filter(|n| self.env.get::<Value>(n.as_str()).is_ok_and(|v| v.is_nil()))
+            .filter(|n| !self.has(n))
             .collect()
+    }
+
+    /// Whether the resource or sixm has `name`, by raw lookups only: this runs
+    /// with no time limit, so none of the resource's own code (its `__index`
+    /// on `_G`) may run in it. The built-ins are followed down their own
+    /// `__index` tables, which are sixm's, never a function.
+    fn has(&self, name: &str) -> bool {
+        let found = |t: &Table| t.raw_get::<Value>(name).is_ok_and(|v| !v.is_nil());
+        if found(&self.env) {
+            return true;
+        }
+        // The chain is short: the env's `__index` is these globals, and in
+        // sandbox mode they in turn lead by `__index` to the read-only
+        // built-ins. 8 is only a bound, far past that, so a loop of tables
+        // can't hang it.
+        let mut t = self.lua.globals();
+        for _ in 0..8 {
+            if found(&t) {
+                return true;
+            }
+            match t.metatable().map(|m| m.raw_get::<Value>("__index")) {
+                Some(Ok(Value::Table(next))) => t = next,
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// What the resource keeps between runs (`SetResourceKvp`), in `file`.

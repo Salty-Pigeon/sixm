@@ -119,11 +119,19 @@ pub struct View {
     pub things: BTreeMap<u64,crate::proto::SmallThing>,
     /// What the connection is doing, in words.
     pub status: String,
+    /// The server's certificate fingerprint (hex SHA-256), once connected:
+    /// what tells one server from another, whatever address it was joined at.
+    pub server: Option<String>,
     pub street_session: Option<u64>,
     pub street_denied: Option<u32>,
     /// True when the server advertised full [`crate::VehicleLooks`] support in Welcome.
     pub vehicle_looks: bool,
+    /// The build this server lets in and no other, if it said so in Welcome.
+    pub same_build: Option<u32>,
     pub mod_bits:u32,
+    /// Shared car, other occupant, stars, receipt time. Expires on the client.
+    pub shared_wanted: Option<(u32, u32, u8, Instant)>,
+    pub shove_poses: HashMap<u32,(u32,u32)>,
     pub map_snapshot:crate::world::Mirror,
     pub id: Option<u32>,
     /// Everyone else, by id.
@@ -230,6 +238,7 @@ impl View {
         self.states.remove(&id);
         self.history.remove(&id);
         self.poses.remove(&id);
+        self.shove_poses.remove(&id);
         self.pose_windows.remove(&(false,id));
         self.player_radios.remove(&id);
         self.looks.remove(&id);
@@ -608,6 +617,10 @@ impl Client {
         if lock(&self.view).things_enabled { let _ = self.cmd.send(Cmd::ThingAt(motion)); }
     }
 
+    pub fn shove_pose(&self, to:u32, contact:u32, seq:u32) {
+        let _ = self.cmd.send(Cmd::Msg(ClientMsg::ShovePose { to, contact, seq }));
+    }
+
     /// The body pose of a shared ped we own.
     pub fn send_object_pose(&self, id: u32, seq: u32, pose: Vec<u8>) {
         if pose.len() <= crate::proto::MAX_POSE {
@@ -619,6 +632,13 @@ impl Client {
     /// shared vehicle we own (`EntityRef::Object(id)`).
     pub fn send_radio(&self, target: EntityRef, seq: u32, radio: VehicleRadio) {
         let _ = self.cmd.send(Cmd::Radio(target, seq, radio));
+    }
+
+    /// Only peers that negotiated this feature can decode the message.
+    pub fn report_wanted(&self, object: u32, level: u8) {
+        if level <= 6 && lock(&self.view).mod_bits & crate::world::SHARED_WANTED != 0 {
+            let _ = self.cmd.send(Cmd::Msg(ClientMsg::Wanted { object, level }));
+        }
     }
 
     pub fn send_state(&self, state: PlayerState) {
@@ -672,7 +692,14 @@ impl Client {
 
     /// Asks for a shared object here; it comes back as [`Event::Object`], ours.
     pub fn spawn_object(&self, kind: ObjectKind, model: u64, pos: [f32; 3], heading: f32) {
-        let _ = self.cmd.send(Cmd::Msg(ClientMsg::Spawn { kind, model, pos, heading }));
+        let _ = self.cmd.send(Cmd::Msg(ClientMsg::Spawn { kind, model, pos, heading, auto_place: false }));
+    }
+
+    /// The point ahead is provisional; only the owner knows the loaded dimensions.
+    pub fn spawn_car_ahead(&self, model: u64, pos: [f32; 3], heading: f32) {
+        let _ = self.cmd.send(Cmd::Msg(ClientMsg::Spawn {
+            kind: ObjectKind::Vehicle, model, pos, heading, auto_place: true,
+        }));
     }
 
     /// Shares an entity our game has (an NPC): it comes back as
@@ -841,11 +868,12 @@ async fn run(
     } else {
         tokio::task::spawn_blocking(move || crate::nearby::ask(&what)).await.ok().and_then(|f| {
             // Anyone on the network may answer: only the one asked for will do.
-            f.into_iter().find(|n| named.as_deref().is_none_or(|w| crate::meet::means(w, &n.listing.fingerprint)))
+            f.into_iter().find(|n| crate::nearby::may_join(named.as_deref(), n))
         })
     };
-    // Found by its code: the certificate it answers with is the one to have.
-    let near_pin = named.is_some().then(|| near.as_ref().map(|n| n.listing.fingerprint.clone())).flatten();
+    // The certificate it answered with is the one to have, also when only its
+    // address was given: what answered, not some other listener at its port.
+    let near_pin = near.as_ref().map(|n| n.listing.fingerprint.clone());
     let near = near.and_then(|n| n.join.parse::<SocketAddr>().ok());
     let mut conn = None;
     if let Some(near) = near
@@ -867,6 +895,7 @@ async fn run(
         }
     };
     let to = conn.remote_address();
+    lock(&view).server = tls::peer_fingerprint(&conn);
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| Error::Io(e.to_string()))?;
     write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, build, outfits, street: street.then_some(true), things: offer_things.then_some(true), mod_v1: crate::world::offer(), fluxer: None }).await?;
     let (nonce, required) = match read_msg::<ServerMsg>(&mut recv).await? {
@@ -889,13 +918,15 @@ async fn run(
         connection_signature: Some(identity.sign_hex(&message)),
         fluxer: pass.clone(),
     }).await?;
-    let (id, players) = match crate::proto::read_msg_within::<ServerMsg>(&mut recv, crate::proto::MAX_WELCOME).await? {
-        Some(ServerMsg::Welcome { id, players, world, objects, resources, street_session, vehicle_looks, mod_v1, things }) => {
+    let (id, players, shove) = match crate::proto::read_msg_within::<ServerMsg>(&mut recv, crate::proto::MAX_WELCOME).await? {
+        Some(ServerMsg::Welcome { id, players, world, objects, resources, street_session, vehicle_looks, mod_v1, things, same_build }) => {
             let mut v = lock(&view);
             v.record_world(world, Instant::now());
+            v.same_build = same_build;
             v.things_enabled = offer_things && things == Some(true);
             v.street_session = street_session.filter(|_| street);
             v.mod_bits = crate::world::accepted(mod_v1).unwrap_or(0);
+            let shove = v.mod_bits & crate::world::SHOVE != 0;
             v.vehicle_looks = vehicle_looks.unwrap_or(false);
             v.objects = objects.iter().map(|o| (o.id, o.clone())).collect();
             v.object_poses.clear();
@@ -908,7 +939,7 @@ async fn run(
                 let _ = events.send(Event::Object(o));
             }
             let _ = events.send(Event::Resources(resources));
-            (id, players)
+            (id, players, shove)
         }
         Some(ServerMsg::Refused { reason }) => {
             if let Some(pass) = pass.as_ref().filter(|_| reason.starts_with("Fluxer sign-in required:")) {
@@ -982,6 +1013,8 @@ async fn run(
                     let mut b = b"TH1:".to_vec();
                     if serde_json::to_writer(&mut b, &m).is_ok() { let _ = conn.send_datagram(b.into()); }
                 }
+                Some(Cmd::Msg(ClientMsg::ShovePose { .. })) if !shove => continue,
+                Some(Cmd::Msg(ClientMsg::Impact { impact })) if impact.player_push() && !shove => continue,
                 Some(Cmd::Msg(m)) => write_msg(&mut send, &m).await?,
                 Some(Cmd::Object(id, s)) => {
                     out.send(Kind::State(Thing::Object(id), said(&s)), Datagram::Object { id, state: s }.encode().into());
@@ -1005,7 +1038,7 @@ async fn run(
                 Some(ServerMsg::ModPage { page }) => {
                     let mut v=lock(&view);
                     let bits=v.mod_bits;
-                    if bits!=0 { v.map_snapshot.accept(bits,page); }
+                    if bits & crate::world::MAP != 0 { v.map_snapshot.accept(bits,page); }
                 }
                 Some(ServerMsg::Joined { player }) => {
                     {
@@ -1057,7 +1090,19 @@ async fn run(
                     lock(&view).record_world(world, Instant::now());
                     let _ = events.send(Event::World(world));
                 }
+                Some(ServerMsg::ShovePose { from, contact, seq }) => {
+                    let mut v=lock(&view);
+                    if shove && v.players.contains_key(&from) { v.shove_poses.insert(from,(contact,seq)); }
+                }
+                Some(ServerMsg::Impact { impact, .. }) if impact.player_push() && !shove => continue,
                 Some(ServerMsg::Impact { from, impact }) => { let _ = events.send(Event::Impact { from, impact }); }
+                Some(ServerMsg::Wanted { object, from, level }) => {
+                    let mut v = lock(&view);
+                    if v.mod_bits & crate::world::SHARED_WANTED != 0 && (1..=6).contains(&level)
+                        && v.id != Some(from) && v.players.contains_key(&from) && v.objects.contains_key(&object) {
+                        v.shared_wanted = Some((object, from, level, Instant::now()));
+                    }
+                }
                 Some(ServerMsg::Look { from, items, variants }) => {
                     let mut v = lock(&view);
                     if let Some(variants) = variants.and_then(|x| x.checked(&items)) {
@@ -1240,7 +1285,7 @@ mod order_tests {
         assert!(v.voice.is_empty());
         assert!(v.states.is_empty() && v.poses.is_empty());
 
-        let object = NetObject { id, owner: 2, kind: ObjectKind::Vehicle, model: 3, pos: [0.; 3], heading: 0.,
+        let object = NetObject { auto_place: false, id, owner: 2, kind: ObjectKind::Vehicle, model: 3, pos: [0.; 3], heading: 0.,
             tag: 0, parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0, looks: None };
         v.objects.insert(id, object);
         v.heard_motion(id, high, true);
@@ -1257,7 +1302,7 @@ mod order_tests {
         use crate::proto::VehicleLights;
         let mut v = View::default();
         let id = 9;
-        let object = NetObject { id, owner: 2, kind: ObjectKind::Vehicle, model: 3, pos: [0.; 3], heading: 0.,
+        let object = NetObject { auto_place: false, id, owner: 2, kind: ObjectKind::Vehicle, model: 3, pos: [0.; 3], heading: 0.,
             tag: 0, parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0, looks: None };
         v.objects.insert(id, object);
         let lit = Some(VehicleLights { flags: 1, siren: 2 });
@@ -1285,7 +1330,7 @@ mod order_tests {
         use crate::proto::VehicleLights;
         let mut v = View::default();
         let id = 9;
-        let object = NetObject { id, owner: 2, kind: ObjectKind::Vehicle, model: 3, pos: [0.; 3], heading: 0.,
+        let object = NetObject { auto_place: false, id, owner: 2, kind: ObjectKind::Vehicle, model: 3, pos: [0.; 3], heading: 0.,
             tag: 0, parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0, looks: None };
         v.objects.insert(id, object);
         let lit = Some(VehicleLights { flags: 1, siren: 2 });
@@ -1392,7 +1437,7 @@ mod order_tests {
         use crate::proto::RADIO_ENABLED;
 
         let (id, old, new) = (40, 2, 3);
-        let car = |owner| NetObject { id, owner, kind: ObjectKind::Vehicle, model: 3, pos: [0.; 3], heading: 0.,
+        let car = |owner| NetObject { auto_place: false, id, owner, kind: ObjectKind::Vehicle, model: 3, pos: [0.; 3], heading: 0.,
             tag: 0, parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0, looks: None };
         // As the server hands it on and the receive loop takes `ServerMsg::Object`.
         let hand_over = |v: &mut View, owner| {
@@ -1446,7 +1491,7 @@ mod order_tests {
         use crate::proto::RADIO_ENABLED;
 
         let (id, a_id, b_id) = (41, 2, 3);
-        let mut car = NetObject { id, owner: a_id, kind: ObjectKind::Vehicle, model: 3, pos: [0.; 3], heading: 0.,
+        let mut car = NetObject { auto_place: false, id, owner: a_id, kind: ObjectKind::Vehicle, model: 3, pos: [0.; 3], heading: 0.,
             tag: 0, parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0, looks: None };
         let station = |hash| VehicleRadio { flags: RADIO_ENABLED, station_hash: hash, ..Default::default() };
         let (first, second, theirs) = (station(0xA1), station(0xA2), station(0xB));
@@ -1551,7 +1596,7 @@ mod old_server_tests {
         let endpoint = rt.block_on(async { quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()) }).unwrap();
         let at = endpoint.local_addr().unwrap();
         let objects: Vec<NetObject> = (1..=9_000)
-            .map(|id| NetObject {
+            .map(|id| NetObject { auto_place: false,
                 id,
                 owner: 1,
                 kind: ObjectKind::Vehicle,
@@ -1567,7 +1612,7 @@ mod old_server_tests {
                 looks: None,
             })
             .collect();
-        let welcome = ServerMsg::Welcome { id: 2, players: Vec::new(), world: World::default(), objects, resources: Vec::new(), street_session: None, vehicle_looks: None, things: None, mod_v1: None };
+        let welcome = ServerMsg::Welcome { id: 2, players: Vec::new(), world: World::default(), objects, resources: Vec::new(), street_session: None, vehicle_looks: None, things: None, mod_v1: None, same_build: None };
         let body = serde_json::to_vec(&welcome).unwrap();
         assert!(body.len() > crate::proto::MAX_MESSAGE && body.len() < crate::proto::MAX_WELCOME);
         rt.spawn(async move {

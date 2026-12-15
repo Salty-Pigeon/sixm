@@ -32,7 +32,8 @@ scripts; running client scripts get the next chance, then the server.
 | `/say` | `text` | **Admin:** broadcast as the server. |
 | `/time` | `21:30`, `freeze`, `run`, or nothing | **Admin:** set, stop or restart the clock for everyone, or show it. |
 | `/weather` | a name and optionally `now`, `cycle`, `none`, or nothing | **Admin:** change the weather for everyone, or show it. `cycle` lets it change by itself. |
-| `/ban` | `#id [reason]` | **Admin:** remove a non-admin and refuse their current key. |
+| `/tag` | optional `#id` first, then `on`, `off`, `text word`, `colour name` or `#rrggbb`, `bold on`/`off`, `reset`, `brackets on`/`off`/`default`, or nothing | **Admin:** your own tag before your name in chat and on your nameplate, as `[Admin] Ann`: show or hide it, change its word, colour or bold, or go back to the server's tag (`[admin_tag]` in server.toml). With `#id` first, another admin's (`/tag #5 colour green`); they are told. `brackets` is for every admin's tag at once; `default` goes back to server.toml's. Kept for next time. |
+| `/ban` | `#id [reason]` | **Admin:** remove a non-admin and refuse their current key, and their Fluxer account where the server requires Fluxer. |
 | `/whitelist` | `[on/off/add/remove/refused/after number]` | **Admin:** manage invitations privately. |
 | `/bans` | `[after number]` | **Admin:** private list of bans. |
 | `/unban` | `number` | **Admin:** remove a ban by its list number. |
@@ -63,6 +64,7 @@ scripts; running client scripts get the next chance, then the server.
 | `/voice` | none | Open voice settings. |
 | `/voicerange` | `whisper`, `normal` or `shout` | Change speaking range. |
 | `/voicemap` | `[on/off/status]` | Show or hide the voice range map: who is around you, inside your range, and talking. Also F11. Needs the browser UI. |
+| `/voicelist` | `[on/off/status]` | Turn the talking list off or on for this session (on by default): who you hear talking, top right, newest on top, up to six with the rest waiting their turn. Needs the browser UI. |
 | `/bug` | `description` | Save a report on the server (first 300 bytes, one per 20 seconds; admins don't wait); see [privacy](privacy.md). |
 | `/bugs` | none | **Admin:** print up to ten latest reports in the server console, not in chat. |
 
@@ -93,6 +95,8 @@ apply, including permissions on commands sent through `execute`.
 | `pause` | `[status/trace]` | Show whether the world keeps running behind the pause menu, the game's pause tokens and clock, or the last calls for a pause token (`trace`), for reports about pausing. |
 | `ping` | `[id]` or `all` | Request round trips, default all. See `players`. |
 | `tp` | `#id` or `name` | Move near another visible player. |
+| `skycam` | `[on/off/test/sound/clear/stop]` | Show or change the sky camera: a teleport of 150 m or more, or a switch from one server to another, shows the view rising into the sky, crossing over and dropping back onto you, with the game's own switch sounds. A teleport under 1 km only goes partway up, and is quicker. Only a server's admin can turn it off (saved, and only for when they are an admin): their long teleports then hold the view still and cut to them at the other end. `test` shows it where you stand; `sound name` plays one of the switch's sounds (`In`, `Out`, `Hit_1`, `Hit_2`, `Camera_Move`, `close_range`); `clear` turns every screen effect off; `stop` gives the game's camera back at once. |
+| `killcam` | `[on/off/test]` | Show or change the killer camera: when another player kills you, the view turns to them, head and shoulders with their nameplate, for about 4 s and before you respawn. On unless you turn it off (saved). `test` shows the nearest player. |
 | `ride` | none | Ask to enter another player's vehicle as a passenger. |
 | `settings` | none | Open settings. |
 | `rebinds` | none | Open bindings. |
@@ -118,6 +122,7 @@ commands you don't understand.
 | `objects` | none | Inspect shared objects and their IDs. |
 | `slowtime` | none | Show whether the game's menus, scripts, the focus ability and the camera (as when you die) are kept from slowing time (on a server only) and how often they have been, for reports about slow motion. |
 | `crashcam` | none | Show whether a car crash's crash camera is kept off (on a server only) and for how many frames it has been, for reports about the camera. |
+| `fxtrace` | `start` or `stop` | For developers: records which of the game's functions are called, and with what, until `stop` (or for 3 minutes), to a file in sixm's folder. The game may run slower meanwhile. |
 | `share` | `[model [metres]]` | Request a shared vehicle, normally 6 m ahead. |
 | `drop` | `object-id` | Ask to remove a shared object; only its owner may. |
 | `vehicles` | none | Inspect parked vehicle handling. |
@@ -145,6 +150,8 @@ commands you don't understand.
 | `held` | none, `on`, `off`, `inspect`, or `try <model> [bone]` | Test of items in the hand that other players see. Off at first; switch it while disconnected, and the server needs `--held` too. `inspect` describes what you hold, `try` puts an object in your own hand for 20 seconds. |
 | `clips` | `[on/off]` | Report or switch animation clip handling. |
 | `anim` | `play <dict> <clip> [flags] [ms <duration>] [move]`, `stop [blend]`, `clear`, `state` or `keys` | Test clips on your own character: `play` starts a clip by its names (flags in hex, default `4000`; `ms` ends it after that time, `move` lets walking end it), `stop` ends it, `clear` ends every task of your character, `state` reports what plays and `keys` lists the clip keys your character plays now. |
+| `gamephone` | `status`, `log on/off`, `events`, `grid`, `home`, `hide <app>`, `show <app>`, `take <app>`, `give <app>`, `capture <app>`, `release <app>`, `asked on/off/list`, and more for research | The game's own phone: `status` tells whether sixm can change it, `log on` writes its events (tiles, rows, choices) to the log, `grid` lists the home screen's tiles with their ids, `asked` collects the picture keys a screen shows. The rest is for finding a screen's labels and data; some write the game's memory. See [Apps in the game's phone](../modding/game-phone.md). |
+| `gametext` | `status`, `get <label>`, `set <label> <words>`, `clear <label>`, `asked on/off/list` | The game's texts: `get` shows a label's words, `set` and `clear` change them in this game only, `asked` collects the labels the game looks up while it is on (open a screen, then `asked list`). |
 | `poses` | `[on/off]` | Report or switch pose handling. |
 | `npctasks` | `[on/off]` | Switch NPC copy walking tasks; no argument enables. |
 | `npcbare` | `[on/off]` | Switch NPC creation-only mode; no argument enables. |
@@ -189,16 +196,18 @@ server, in free roam. The server keeps the time and decides who finished where.
 **Running a race.** Each race's start is on the map ("Race: airport"). Go there and the panel says
 "Press E to start it". Pressing E opens the race and tells everyone in chat; they have 60 seconds to type
 `/race join` (or press E at the start). Then a five-second count begins by itself, once everyone is in
-their car (it waits up to 20 seconds more for anyone still getting there); whoever opened it can
+their car (it waits up to 20 seconds more for anyone still getting there, and no one else can join
+then); whoever opened it can
 `/race start` to skip the wait.
 
 When you join:
 
 - You race in the race's own copy of the world: players who are not in it, the traffic, parked cars and
-  planes are gone until you leave.
+  planes are gone until you leave. Nobody can shoot, punch or blow up a racer or a race car: a race is
+  won by driving. Cars still bump.
 - The time and weather are the race's own, for you only.
-- You are moved to the grid behind the start line, the race's car appears there for you and you are put
-  in the driver's seat with the engine running. It stays still until GO, and you stay in it until you
+- The race's car appears for you on the grid behind the start line and you are put in the driver's
+  seat with the engine running; joined from further away, you are first moved to the grid. It stays still until GO, and you stay in it until you
   finish.
 - Stuck, crashed, or missed a checkpoint? Get out of the car. You are put back at the last
   checkpoint you passed (or the start), in your car, fully repaired and facing the next one. Your

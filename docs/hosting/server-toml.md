@@ -4,7 +4,7 @@
 
 Edit the file in the working folder, then restart. A matching command-line flag wins.
 Use `--config other.toml` to select a different file; it must exist. Unknown keys
-stop startup. Put top-level settings **before** `[list]` and `[fluxer]`.
+stop startup. Put top-level settings **before** `[list]`, `[fluxer]` and `[admin_tag]`.
 
 Defaults below mean **key omitted**. The [template](../../apps/sixm-server/server.toml)
 written by `sixm-server init` makes three important choices: home, **32** players
@@ -20,8 +20,9 @@ without a file asks for visibility and name, then writes the setup.
 | `introduce` | boolean | false | true/false: act as an introducer for other servers. Leave off for normal hosting. | `false` |
 | `bind` | string | all IPv4 interfaces, UDP 30120 | Local address or resolvable host, optional port 0–65535 (0 lets the system choose). Without a public override a busy nonzero port can move up by at most nine. | `"localhost:30120"` |
 | `max_players` | integer | 64 | Nonnegative, fits the host's unsigned pointer size and TOML integer (0 admits nobody). Use 1–1024 for the supplied list. | `32` |
-| `min_build` | integer | server BUILD | 0–4294967295, capped at this server's build. Zero disables the build check only. | `0` |
-| `old_builds` | string | `"warn"` | `"warn"` privately or `"refuse"` clients below the minimum or without a build. See [updates](updates.md). | `"refuse"` |
+| `same_build` | boolean | true, or false when `min_build` is set | true: only games on this server's build get in; a game on another build, newer or older, changes to it by itself and joins again. False lets other builds in by the two settings below. See [updates](updates.md). | `false` |
+| `min_build` | integer | server BUILD | 0–4294967295, capped at this server's build. Zero disables the build check only. Setting it turns `same_build` off unless that is set too. | `0` |
+| `old_builds` | string | `"warn"` | `"warn"` privately or `"refuse"` clients below the minimum or without a build. Says nothing while `same_build` is on. See [updates](updates.md). | `"refuse"` |
 | `welcome` | string | empty | Private stock chat greeting at join. | `"Welcome, {name}!"` |
 | `name_filter` | boolean | false | Enable additional whole-word refusals from `names.txt`. | `true` |
 | `first_join` | boolean | false | true/false: require unique saved character names across both modes. | `true` |
@@ -29,11 +30,19 @@ without a file asks for visibility and name, then writes the setup.
 | `minute_ms` | integer | 2000 | 0–4294967295 real milliseconds per game minute; 0 freezes time. | `3000` |
 | `weather` | string | cycle | Blank or `"cycle"` for shared changes; `"none"` for local weather. Otherwise a name or `0x` hex value up to FFFFFFFF. Names are hashed, not checked against a list. | `"rain"` |
 | `ambient` | boolean | true | true/false: game pedestrians and traffic. With `false`, parked cars already there are cleared too. | `false` |
+| `wanted` | boolean | true | true/false: free roam wanted levels and police (`--no-wanted` turns them off). Players in one shared car share their stars. Never during races. With `false`, or with games and servers from before wanted levels, the police never come. | `false` |
 | `traffic` | number | 0.6 | Free roam traffic cap, 0 to 1 (`--traffic`). | `0.5` |
 | `people` | number | 1.0 | Free roam pedestrian cap, 0 to 1 (`--people`). Both caps need updated clients and servers. `ambient = false` overrides them. | `0.8` |
 | `resources` | string | `"resources"` | Resource directory path. A missing folder means no resources, including chat. | `"resources"` |
 | `update_resources` | boolean | true | true/false: a newer build updates the default resources it ships, except files you changed ([Updating a server](updates.md#the-default-resources)). false: it only adds missing files, as before. | `false` |
 | `key` | string | `"sixm-server.key"` | Server identity file path, created if missing. Keep it private and stable. | `"sixm-server.key"` |
+
+**`bind` to one home-network address** (like `"192.168.1.5:30120"`): games on the same PC no
+longer find the server when they join it by its internet address. It answers the search only at
+that address, and a join by address alone trusts only an answer from `127.0.0.1` or `::1`, so
+the join goes out through the router, which often can't lead it back in. Join it from the list,
+by invite code, or at the address it's bound to instead. The default bind, all interfaces,
+isn't affected.
 
 ## Listing
 
@@ -71,6 +80,29 @@ sixm. A `secret` key in this table stops startup. See
 | `fluxer.trust` | string array | `[]` | Public keys of other signers (64 hex digits each) whose passes are taken too. The server list's passes are always taken. A signer can also vouch for your admins' accounts, so only add one you trust that far. Same as `--fluxer-trust`. | `["<64 hex digits>"]` |
 
 [Settings reader](../../apps/sixm-server/src/config.rs) · [Startup defaults](../../apps/sixm-server/src/main.rs) · [Visibility](../../apps/sixm-server/src/reach.rs)
+
+## Admin tags in chat
+
+The optional `[admin_tag]` table: the tag an admin's chat lines and nameplate
+show before their name, as `[Admin] Ann: hello`. It needs the
+[chat](../../apps/sixm-server/resources/chat/server.luau) resource. Each admin
+can change their own tag with `/tag` in chat (word, colour, bold, or hide it);
+that is kept, and `/tag reset` goes back to these settings. A colour the server
+can't read or a word that is empty or too long stops startup.
+
+**When you upgrade:** tags are on by default, without this table. Every player
+is then sent which players are admins, and sees it on their chat lines and on
+their nameplates wherever they are, not only once they speak or come near.
+To keep admins unmarked, add `[admin_tag]` with `enabled = false` before
+starting the new server, or have each admin type `/tag off`.
+
+| Key | Type | Default | Allowed values and effect | Example value |
+| --- | --- | --- | --- | --- |
+| `admin_tag.enabled` | boolean | true | true/false: admins' lines show a tag. With false there are none, and `/tag` says so. | `false` |
+| `admin_tag.text` | string | `"Admin"` | The word in the tag, 1-16 characters on one line. | `"Dev"` |
+| `admin_tag.color` | string | `"red"` | `red`, `orange`, `yellow`, `green`, `blue`, `purple`, `pink`, `white`, `grey`, or `"#rrggbb"`. | `"#3080ff"` |
+| `admin_tag.brackets` | boolean | true | true: `[Admin]`. false: `Admin`. An admin's `/tag brackets on` or `off` changes it for every admin and is kept over this; `/tag brackets default` goes back to it. | `false` |
+| `admin_tag.bold` | boolean | false | true: the tag is bold (the plain text overlay, without the browser helper, shows the colour only). | `true` |
 
 ## A welcome message and your own blocked names
 

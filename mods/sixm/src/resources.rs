@@ -188,6 +188,9 @@ struct Shared {
     typed: String,
     capture: BTreeMap<String, Claim>,
     text: BTreeMap<String, Claim>,
+    /// `input.hide_pad`: the gamepad buttons (GameInput's bits) each
+    /// resource keeps from the game, until it gives them back or stops.
+    pad_hidden: BTreeMap<String, u32>,
     text_order: Vec<String>,
     text_switched: bool,
     start_epoch: u64,
@@ -343,6 +346,7 @@ impl Shared {
         let before = self.typist().map(str::to_owned);
         self.capture.remove(owner);
         self.text.remove(owner);
+        self.pad_hidden.remove(owner);
         self.route_text(None);
         self.retyped(before);
     }
@@ -519,6 +523,17 @@ fn input_claims(vm: &Vm, shared: &Rc<RefCell<Shared>>) -> Result<(), String> {
             Ok(())
         })?;
     }
+    let (shared, owner) = (shared.clone(), vm.name().to_owned());
+    vm.function("input", "hide_pad", move |_, (name, on): (String, bool)| {
+        let bit = pad_button(&name).ok_or_else(|| mlua::Error::runtime(format!("no pad button `{name}`")))?;
+        let mut s = shared.borrow_mut();
+        let hidden = s.pad_hidden.entry(owner.clone()).or_insert(0);
+        if on { *hidden |= bit } else { *hidden &= !bit }
+        if *hidden == 0 {
+            s.pad_hidden.remove(&owner);
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -614,11 +629,34 @@ fn health_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
     })
 }
 
+/// `input.hide_pad`'s button names: GameInput's gamepad bits (v0). Menu and
+/// view are left out: the game's own pause menu stays reachable.
+fn pad_button(name: &str) -> Option<u32> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "a" => 0x0004,
+        "b" => 0x0008,
+        "x" => 0x0010,
+        "y" => 0x0020,
+        "up" => 0x0040,
+        "down" => 0x0080,
+        "left" => 0x0100,
+        "right" => 0x0200,
+        "lb" => 0x0400,
+        "rb" => 0x0800,
+        "ls" => 0x1000,
+        "rs" => 0x2000,
+        _ => return None,
+    })
+}
+
 /// A resource's scripts end: `resource_stopping` runs first, then the clip
 /// they played on our ped goes, so nothing asked for while stopping is left.
 fn end_scripts(vm: &Vm, name: &str) -> Vec<String> {
     let errors = vm.fire("resource_stopping", &[]);
     crate::anim::release(name);
+    crate::game_phone::release(name);
+    crate::game_home::release(name);
+    crate::game_text::release(name);
     errors
 }
 
@@ -627,6 +665,9 @@ fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     // input claims and map marks
     shared.borrow_mut().release_failed_start(name);
     crate::anim::release(name);
+    crate::game_phone::release(name);
+    crate::game_home::release(name);
+    crate::game_text::release(name);
 }
 
 /// Only the failing handler's new claims are lost. Never undo a release.
@@ -686,6 +727,9 @@ struct Runtime {
     wanted: BTreeMap<String, String>,
     /// The network's events for resources, until the next tick.
     queue: Vec<Event>,
+    /// The server the resources came from: its certificate fingerprint,
+    /// taken at its welcome (which names them all before any can start).
+    server: Option<String>,
     changing_server: bool,
     shared: Rc<RefCell<Shared>>,
     /// Whether sixm holds the keys / wants text (for the console or a resource).
@@ -708,6 +752,8 @@ struct Runtime {
     notice_ids: BTreeMap<(String, &'static str), u32>,
     /// Frames the keys have waited to go back to the game for a key to be up.
     releasing: crate::focus_release::Release,
+    /// The gamepad buttons kept from the game now (`input.hide_pad`).
+    pad_hidden: u32,
 }
 
 /// The runtime, behind a lock: larp calls a mod's ticks from whichever
@@ -722,6 +768,10 @@ struct Held(Runtime);
 // ever touched with RT's lock held (every way in is `with_rt`), so no two
 // threads touch them at once; Luau has no tie to the thread that made it.
 unsafe impl Send for Held {}
+
+pub(crate) fn race_grid_busy() -> bool {
+    RT.try_lock().map_or(true, |rt| rt.0.race_car.grid_held())
+}
 
 fn with_rt<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
     f(&mut RT.lock().unwrap_or_else(|e| e.into_inner()).0)
@@ -797,6 +847,22 @@ fn keep(m: &Mod, b: &Bundle) {
     }
 }
 
+/// Where a FiveM resource keeps its values (`SetResourceKvp`): a folder for
+/// each server, named by its certificate, so another server with a resource
+/// of the same name can't read or change them (as in FiveM). Both names are
+/// the server's, so only plain ones name a file.
+fn kept_file(data: &std::path::Path, server: Option<&str>, name: &str) -> Result<std::path::PathBuf, String> {
+    let server = server.filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit())).ok_or(
+        // Not the server's doing: sixm missed its certificate. Better no
+        // start than values another server could read.
+        "sixm didn't learn which server this is, so it can't keep the resource's saved values apart from other servers'. This is a fault in sixm: please report it",
+    )?;
+    if name.is_empty() || name.len() > 64 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
+        return Err("its name is no plain word".into());
+    }
+    Ok(data.join("resources").join("kept").join(server.to_ascii_lowercase()).join(format!("{}.json", name.to_ascii_lowercase())))
+}
+
 /// About how much of a player's disk the servers' files are kept on.
 const CACHE_MOST: u64 = 512 << 20;
 
@@ -866,11 +932,39 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
                 && v.history.get(&id).is_some_and(|h| h.iter().any(|(s,_)| anchors.contains(&Some((s.time,s.seq))))) {
                 crate::tp::visit(m,&v,id,String::new(),true,slot).map(|_| "Admin travel starting.".to_string())
             } else { Err("Admin visit unavailable. Try again in Free Roam.".into()) };
+            // Say why to the server too, so the admin who asked is told. A
+            // move that starts says nothing: the server sees us arrive.
+            if let Err(why) = &result { c.emit("moderation:refused", vec![why.as_str().into()]); }
             crate::ui::notify(m,&result.unwrap_or_else(|e| e),4000);
         }
         // Never call a resource VM from the browser callback thread. Keep total
         // work bounded and let the browser expire unanswered requests.
         let start = std::time::Instant::now();
+        crate::nui::tick();
+        // A page loaded (again) or unloaded: tell its resource, so state a page
+        // only had in memory can be sent again (`nui_ready` with reloaded = true).
+        for _ in 0..16 {
+            let Some(note) = crate::nui::pop_note() else {
+                break;
+            };
+            match note {
+                crate::nui::Note::Ready { resource, reloaded } => {
+                    if let Some(r) = rt.running.get(&resource) {
+                        for e in r.vm.fire("nui_ready", &[Json::from(reloaded)]) {
+                            say(m, &format!("[{resource}] {e}"), Tone::Warn);
+                        }
+                    }
+                }
+                crate::nui::Note::Unloaded { resource } => {
+                    if let Some(r) = rt.running.get(&resource) {
+                        for e in r.vm.fire("nui_unloaded", &[]) {
+                            say(m, &format!("[{resource}] {e}"), Tone::Warn);
+                        }
+                    }
+                }
+                crate::nui::Note::Log(line) => m.log(&format!("resources: {line}")),
+            }
+        }
         for _ in 0..4 {
             let Some((owner, route, id, generation, data)) = crate::nui::pop_callback() else {
                 break;
@@ -942,7 +1036,12 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
         }
         {
             let mut s = rt.shared.borrow_mut();
-            if let Some(car) = s.race_seat.take() { rt.race_car.seat(car); }
+            if let Some(car) = s.race_seat.take() {
+                // Out of the race (left, finished): a move to its grid not
+                // yet started never comes.
+                if car.is_none() { crate::tp::drop_asked(crate::race::RESOURCE); }
+                rt.race_car.seat(car);
+            }
             if let Some(on) = s.race_ghost.take() { rt.race_car.ghost(on); }
             if let Some(cars) = s.race_ghost_only.take() { rt.race_car.ghost_only(cars); }
             if let Some(on) = s.race_hold.take() { rt.race_car.hold(on); }
@@ -1364,6 +1463,7 @@ impl Runtime {
             Event::Connected { .. } => self.check_intent(None),
             Event::Disconnected(_) | Event::Refused(_) => {
                 self.check_intent(None);
+                self.server = None;
                 // An ended connection ends its resources.
                 let names: Vec<String> = self.running.keys().cloned().collect();
                 for n in names {
@@ -1374,6 +1474,7 @@ impl Runtime {
             // A welcome names every resource that runs; it comes before the
             // client's Connected, so that one changes nothing here.
             Event::Resources(list) => {
+                self.server = client.and_then(|c| c.with_view(|v| v.server.clone()));
                 let names: Vec<String> =
                     self.running.keys().filter(|n| !list.iter().any(|r| &r.name == *n)).cloned().collect();
                 for n in names {
@@ -1486,9 +1587,15 @@ impl Runtime {
         for e in end_scripts(&r.vm, name) {
             say(m, &format!("[{name}] {e}"), Tone::Warn);
         }
+        // A move it asked for that has not started goes with it.
+        crate::tp::drop_asked(name);
         let mut s = self.shared.borrow_mut();
         if !(name.eq_ignore_ascii_case(crate::directory::OWNER) || name.eq_ignore_ascii_case(crate::console_ui::OWNER)) {
             crate::nui::unmount(name);
+        }
+        // The chat's admin tags go with it: none stays on a nameplate.
+        if name == crate::chat_ids::RESOURCE {
+            crate::nameplates::clear_tags();
         }
         if name == crate::playerblips::RESOURCE {
             s.player_blips = false;
@@ -1576,13 +1683,42 @@ impl Runtime {
                 return Err("Reserved SixM system UI resource name".into());
             }
             if let Some((page, assets)) = sixm_script::nui::unpack(&b.files, &b.scripts)? {
-                if let Err(e) = crate::nui::mount(&name, &page, assets) {
+                crate::nui::configure_from(&m.data_dir());
+                // Loaded into the shared browser view when first used.
+                if let Err(e) = crate::nui::register(&name, &page, assets) {
                     m.log(&format!("resources: [{name}] NUI unavailable: {e}"));
                 }
+                // Keep the page loaded (true; loads it now) or let it unload when idle (false).
+                let owner = name.clone();
+                vm.function("", "SetNuiPersistent", move |_, keep: bool| {
+                    Ok(crate::nui::set_persistent(&owner, keep).is_ok())
+                })?;
                 vm.enable_nui_callbacks()?;
                 let owner = name.clone();
                 vm.function("", "IsNuiReady", move |_, ()| {
                     Ok(crate::nui::page_ready(&owner))
+                })?;
+                // Hide a page without unloading it, so it doesn't cover the pages below it
+                // (each page is a full-window layer; only visible ones are drawn).
+                let owner = name.clone();
+                vm.function("", "SetNuiVisible", move |_, v: bool| {
+                    Ok(crate::nui::visibility(&owner, v).is_ok())
+                })?;
+                // Place the page in part of the window (fractions 0..1), on top of the others
+                // when pinned; SetNuiRect() with no numbers makes it full-window again.
+                let owner = name.clone();
+                type RectArgs = (
+                    Option<f64>,
+                    Option<f64>,
+                    Option<f64>,
+                    Option<f64>,
+                    Option<bool>,
+                );
+                vm.function("", "SetNuiRect", move |_, (l, t, w, h, pinned): RectArgs| {
+                    let Ok(rect) = crate::nui::rect_arg([l, t, w, h]) else {
+                        return Ok(false);
+                    };
+                    Ok(crate::nui::rect(&owner, rect, pinned.unwrap_or(false)).is_ok())
                 })?;
                 let owner = name.clone();
                 vm.function("", "IsNuiFocused", move |_, ()| {
@@ -1718,6 +1854,14 @@ impl Runtime {
             self.releasing.hold(std::time::Instant::now(), held_controls(m))
         };
         self.capture(m, keep);
+        let hidden = self.shared.borrow().pad_hidden.values().fold(0, |all, b| all | b);
+        if hidden != self.pad_hidden {
+            self.pad_hidden = hidden;
+            match crate::rig::title_hook::hide(hidden) {
+                Ok(()) => m.log(&format!("input: gamepad buttons kept from the game: {hidden:#06x}")),
+                Err(e) => m.log(&format!("input: cannot keep gamepad buttons from the game: {e}")),
+            }
+        }
         HOLDING.store(self.capturing || text, std::sync::atomic::Ordering::Relaxed);
         TYPING.store(
             text && !console_open && !menu_text,
@@ -1853,11 +1997,7 @@ impl Runtime {
             shared.borrow_mut().out.push(Out::Others(owner.clone(), event, to_json(lua, args)?));
             Ok(())
         })?;
-        // The name is the server's: only a plain one names a file.
-        if b.name.is_empty() || b.name.len() > 64 || !b.name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
-            return Err("its name is no plain word".into());
-        }
-        vm.fivem_kvp(m.data_dir().join("resources").join("kept").join(format!("{}.json", b.name.to_ascii_lowercase())))?;
+        vm.fivem_kvp(kept_file(&m.data_dir(), self.server.as_deref(), &b.name)?)?;
         let shared = self.shared.clone();
         crate::fivem::enable(m, vm, &info, move || shared.borrow().me.as_ref().map(|(id, _)| *id))?;
         Ok(true)
@@ -1967,6 +2107,11 @@ impl Runtime {
         // Whether this player wants IDs by names in text chat (the settings).
         if name == crate::chat_ids::RESOURCE {
             vm.function("chat", "show_ids", |_, ()| Ok(crate::chat_ids::shown()))?;
+            // Admins' tags, for their nameplates.
+            vm.function("chat", "set_tags", |_, list: Table| {
+                crate::nameplates::set_tags(&list);
+                Ok(())
+            })?;
         }
         if name == crate::playerblips::RESOURCE {
             let shared = self.shared.clone();
@@ -2467,6 +2612,8 @@ impl Runtime {
         })?;
         vm.function("skin", "current", move |_, ()| Ok(crate::skin::current().map(|model| format!("{model:016x}"))))?;
         anim_api(vm)?;
+        phone_api(vm)?;
+        text_api(vm)?;
         let mm = m.clone();
         vm.function("", "waypoint", move |lua, ()| {
             use mlua::IntoLuaMulti;
@@ -2478,14 +2625,15 @@ impl Runtime {
             Value::Nil.into_lua_multi(lua)
         })?;
         // Going to a place (`crate::tp`, in stages when it is far).
+        let from = b.name.clone();
         vm.function("teleport", "to", move |_, (x, y, z, ground): (f32, f32, f32, Option<bool>)| {
             if ![x, y, z].iter().all(|v| v.is_finite() && v.abs() < 100_000.0) {
                 return Err(mlua::Error::runtime("not a place"));
             }
             if ground == Some(true) {
-                crate::tp::ask_ground(x, y);
+                crate::tp::ask_ground(x, y, &from);
             } else {
-                crate::tp::ask_at(x, y, z);
+                crate::tp::ask_at(x, y, z, &from);
             }
             Ok(())
         })?;
@@ -2681,6 +2829,12 @@ impl Runtime {
         crate::props::register(vm, m, &name)?;
         vm.set("FORK", crate::gamemode::FORK)?;
         vm.set("FORK_BUILD", crate::update::RELEASE)?;
+        // Whether this player may turn the sky camera off (`skycam off`): the
+        // waypoint resource says so for the server's admins.
+        vm.function("teleport", "sky_optional", move |_, may: bool| {
+            crate::sky_cam::allow_off(may);
+            Ok(())
+        })?;
         // Going to a player, as `/tp <name or #id>` does: for a resource that
         // has its own `/tp`.
         vm.function("teleport", "player", move |_, who: String| {
@@ -2699,6 +2853,7 @@ impl Runtime {
                 Ok(())
             })?;
         }
+        car_functions(vm, &self.shared, m)?;
         // Only the server's god resource, which lets admins alone ask.
         if b.name == crate::god::RESOURCE {
             let shared = self.shared.clone();
@@ -2716,6 +2871,37 @@ impl Runtime {
         vm.set("CLIENT", true)?;
         Ok(())
     }
+}
+
+/// `car.repair()` and `car.flip()` for the car you drive, and `car.health()`
+/// for the car you are in. A call that cannot be done answers false and why.
+/// No request is kept, so nothing is given back when the resource stops or
+/// fails to start.
+fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), String> {
+    let act = |action: &'static str| {
+        let (shared, m) = (shared.clone(), m.clone());
+        move |_: &mlua::Lua, ()| {
+            let sh = shared.borrow();
+            Ok(
+                match crate::damage::tools::act(&m, sh.view.as_ref(), action) {
+                    Ok(()) => (true, None),
+                    Err(why) => (false, Some(why)),
+                },
+            )
+        }
+    };
+    vm.function("car", "repair", act("fix"))?;
+    vm.function("car", "flip", act("flip"))?;
+    let m = m.clone();
+    vm.function("car", "health", move |lua, ()| {
+        let Some((body, parts)) = crate::damage::tools::health(&m) else {
+            return Ok(None);
+        };
+        let t = lua.create_table()?;
+        t.set("body", body)?;
+        t.set("parts", parts)?;
+        Ok(Some(t))
+    })
 }
 
 /// `anim.play(dict, clip, {mode, duration, cancel_on_move})`,
@@ -2795,6 +2981,203 @@ fn anim_how(t: &Table) -> mlua::Result<crate::anim::How> {
         prop,
     })
 }
+
+/// `phone.available()`, `phone.take(app, on)` and `phone.events()`: the
+/// game's own phone. A resource takes a stock app (its tile id as 8 hex
+/// digits): launching it opens nothing in the game and comes to the
+/// resource as a `taken` event, so it can show its own app in its place.
+/// Purely local; what an app does is still the server's to decide.
+fn phone_api(vm: &Vm) -> Result<(), String> {
+    vm.function("phone", "available", |_, ()| Ok(crate::game_phone::available()))?;
+    let owner = vm.name().to_owned();
+    vm.function("phone", "take", move |_, (app, on): (String, Option<bool>)| {
+        let app = crate::game_phone::parse_app(&app)
+            .ok_or_else(|| mlua::Error::runtime("app: the tile id as 8 hex digits"))?;
+        crate::game_phone::take(&owner, app, on.unwrap_or(true)).map_err(mlua::Error::runtime)
+    })?;
+    // An app of the resource's in the game phone's home grid: `name` its key,
+    // `words` the tile's name, `icon` a stock app whose icon it shows. Its
+    // launch comes as a `taken` event with the returned id. With `screen` (a
+    // stock app's id) the tile opens that app's screen instead: its rows come
+    // as `row`/`select` events of the returned id, and `phone.screen_texts`
+    // gives it its words while it is open.
+    let owner = vm.name().to_owned();
+    vm.function(
+        "phone",
+        "app_add",
+        move |_, (name, words, icon, screen): (String, String, Option<String>, Option<String>)| {
+            let stock = |v: Option<String>, what: &str| match v {
+                Some(i) => crate::game_phone::parse_app(&i)
+                    .filter(|a| crate::game_phone::known_stock(*a))
+                    .ok_or_else(|| mlua::Error::runtime(format!("{what}: a stock app's id as 8 hex digits"))),
+                None => Ok(0),
+            };
+            let screen = stock(screen, "screen")?;
+            let icon = match stock(icon, "icon")? {
+                0 => screen,
+                i => i,
+            };
+            crate::game_home::app_add(&owner, &name, &words, icon, false, screen)
+                .map(|id| format!("{id:08x}"))
+                .map_err(mlua::Error::runtime)
+        },
+    )?;
+    // A picture from a PNG the resource sent as base64 text (bundles carry
+    // text): its key, for `phone.app_icon`. Local to this game only.
+    let owner = vm.name().to_owned();
+    vm.function("phone", "picture", move |_, (name, data): (String, String)| {
+        use base64::Engine as _;
+        if data.len() > 1_400_000 {
+            return Err(mlua::Error::runtime("picture: at most 1 MB of PNG"));
+        }
+        let clean: String = data.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(clean.as_bytes())
+            .map_err(|e| mlua::Error::runtime(format!("picture: not base64: {e}")))?;
+        crate::game_picture::load(&owner, &name, &bytes)
+            .map(|key| format!("{key:016x}"))
+            .map_err(mlua::Error::runtime)
+    })?;
+    let owner = vm.name().to_owned();
+    vm.function("phone", "app_icon", move |_, (name, key): (String, String)| {
+        let key = u64::from_str_radix(key.trim_start_matches("0x"), 16)
+            .ok()
+            .filter(|k| *k != 0)
+            .ok_or_else(|| mlua::Error::runtime("key: a picture's key from phone.picture"))?;
+        crate::game_home::app_icon(&owner, &name, key).map_err(mlua::Error::runtime)
+    })?;
+    // A picture of the borrowed screen (the title's key) shown as one of ours
+    // (a key from phone.picture) while the app is open; nil: the title's again.
+    let owner = vm.name().to_owned();
+    vm.function("phone", "screen_picture", move |_, (name, from, to): (String, String, Option<String>)| {
+        let key = |k: &str| u64::from_str_radix(k.trim_start_matches("0x"), 16).ok().filter(|k| *k != 0);
+        let from = key(&from).ok_or_else(|| mlua::Error::runtime("from: the screen's picture key, 16 hex digits"))?;
+        let to = match to {
+            Some(t) => key(&t).ok_or_else(|| mlua::Error::runtime("to: a picture's key from phone.picture"))?,
+            None => 0,
+        };
+        crate::game_home::screen_picture(&owner, &name, from, to).map_err(mlua::Error::runtime)
+    })?;
+    // The albums an app borrowing the Gallery shows, and nothing else: a list
+    // of { title = words, cover = key?, photos = { key, ... } } (keys from
+    // phone.picture; no cover: the first photo).
+    let owner = vm.name().to_owned();
+    vm.function("phone", "screen_gallery", move |_, (name, albums): (String, mlua::Table)| {
+        let key = |k: &str| u64::from_str_radix(k.trim_start_matches("0x"), 16).ok().filter(|k| *k != 0);
+        let mut list = Vec::new();
+        for album in albums.sequence_values::<mlua::Table>() {
+            let album = album?;
+            let title: String = album.get("title")?;
+            let cover = match album.get::<Option<String>>("cover")? {
+                Some(c) => key(&c).ok_or_else(|| mlua::Error::runtime("cover: a picture's key from phone.picture"))?,
+                None => 0,
+            };
+            let mut photos = Vec::new();
+            if let Some(t) = album.get::<Option<mlua::Table>>("photos")? {
+                for p in t.sequence_values::<String>() {
+                    photos.push(key(&p?).ok_or_else(|| mlua::Error::runtime("photos: keys from phone.picture"))?);
+                }
+            }
+            list.push((title, cover, photos));
+        }
+        crate::game_home::screen_gallery(&owner, &name, list).map_err(mlua::Error::runtime)
+    })?;
+    // Extra rows (0 to 2) the app's borrowed Settings screen shows.
+    let owner = vm.name().to_owned();
+    vm.function("phone", "screen_rows", move |_, (name, extra): (String, u8)| {
+        crate::game_home::screen_rows(&owner, &name, extra).map_err(mlua::Error::runtime)
+    })?;
+    // The rows of an app's list page (its row 1 opens it): up to 11 words,
+    // an empty table for no list.
+    let owner = vm.name().to_owned();
+    vm.function("phone", "screen_list", move |_, (name, rows): (String, mlua::Table)| {
+        let mut list = Vec::new();
+        for words in rows.sequence_values::<String>() {
+            let words = words?;
+            if words.len() > 256 {
+                return Err(mlua::Error::runtime("rows: at most 256 bytes each"));
+            }
+            list.push(words);
+        }
+        crate::game_home::screen_list(&owner, &name, list).map_err(mlua::Error::runtime)
+    })?;
+    // The words an app's borrowed screen shows while it is open: a table of
+    // label (8 hex digits or a name) = words.
+    let owner = vm.name().to_owned();
+    vm.function("phone", "screen_texts", move |_, (name, texts): (String, mlua::Table)| {
+        let mut list = Vec::new();
+        for pair in texts.pairs::<String, String>() {
+            let (label, words) = pair?;
+            let label = crate::game_text::parse_label(&label).ok_or_else(|| mlua::Error::runtime("label: 8 hex digits or a label name"))?;
+            if words.len() > 256 {
+                return Err(mlua::Error::runtime("words: at most 256 bytes"));
+            }
+            list.push((label, words));
+        }
+        crate::game_home::screen_texts(&owner, &name, list).map_err(mlua::Error::runtime)
+    })?;
+    let owner = vm.name().to_owned();
+    vm.function("phone", "app_remove", move |_, name: String| Ok(crate::game_home::app_remove(&owner, &name)))?;
+    let owner = vm.name().to_owned();
+    vm.function("phone", "hide", move |_, (app, on): (String, Option<bool>)| {
+        let app = crate::game_phone::parse_app(&app)
+            .filter(|a| crate::game_phone::known_stock(*a))
+            .ok_or_else(|| mlua::Error::runtime("app: a stock app's id as 8 hex digits"))?;
+        crate::game_home::hide(&owner, app, on.unwrap_or(true)).map_err(mlua::Error::runtime)
+    })?;
+    // The choices made in `app` (a stock app id or one of the resource's
+    // own tiles' ids) stop reaching the game and come as `select` events.
+    let owner = vm.name().to_owned();
+    vm.function("phone", "capture", move |_, (app, on): (String, Option<bool>)| {
+        let app = crate::game_phone::parse_app(&app).ok_or_else(|| mlua::Error::runtime("app: 8 hex digits"))?;
+        crate::game_phone::capture(&owner, app, on.unwrap_or(true)).map_err(mlua::Error::runtime)
+    })?;
+    let owner = vm.name().to_owned();
+    vm.function("phone", "events", move |lua, ()| {
+        let list = lua.create_table()?;
+        for (i, e) in crate::game_phone::events_for(&owner).into_iter().enumerate() {
+            let t = lua.create_table()?;
+            t.set("kind", e.kind.name())?;
+            t.set("app", format!("{:08x}", e.app))?;
+            t.set("index", e.raw[1])?;
+            t.set("id", format!("{:08x}", e.raw[2]))?;
+            t.set("list", e.list)?;
+            list.set(i + 1, t)?;
+        }
+        Ok(list)
+    })
+}
+
+/// `text.set(label, words)`, `text.clear(label)` and `text.get(label)`: the
+/// game's own texts with other words (an app's name in the game's phone, the
+/// rows of a screen it borrows). A label is 8 hex digits or its name. Each
+/// label is one resource's at a time; all go back when it stops. Local only.
+fn text_api(vm: &Vm) -> Result<(), String> {
+    let bad = || mlua::Error::runtime("label: 8 hex digits or a label name");
+    let owner = vm.name().to_owned();
+    vm.function("text", "set", move |_, (label, words): (String, String)| {
+        let label = crate::game_text::parse_label(&label).ok_or_else(bad)?;
+        crate::game_text::set(&owner, label, &words).map_err(mlua::Error::runtime)
+    })?;
+    let owner = vm.name().to_owned();
+    vm.function("text", "clear", move |_, label: String| {
+        let label = crate::game_text::parse_label(&label).ok_or_else(bad)?;
+        Ok(crate::game_text::clear(&owner, label))
+    })?;
+    vm.function("text", "get", move |_, label: String| {
+        let label = crate::game_text::parse_label(&label).ok_or_else(bad)?;
+        Ok(crate::game_text::get(label))
+    })?;
+    vm.function("text", "label", |_, words: String| {
+        crate::game_text::label(&words).map(|h| format!("{h:08x}")).map_err(mlua::Error::runtime)
+    })?;
+    vm.function("text", "hash", |_, name: String| {
+        Ok(crate::game_text::parse_label(&name).map(|h| format!("{h:08x}")))
+    })
+}
+
+#[cfg(test)]
+mod car_tests;
 
 #[cfg(test)]
 mod input_tests {
@@ -3292,6 +3675,20 @@ mod input_tests {
         assert!(!s.holds_input());
     }
 
+    /// `input.hide_pad` keeps buttons per resource until given back or the
+    /// resource stops; an unknown name raises.
+    #[test]
+    fn hidden_pad_buttons_are_the_resources_until_it_stops() {
+        let (vm, shared) = editor();
+        vm.load("hide", "input.hide_pad('up', true); input.hide_pad('A', true)").unwrap();
+        assert_eq!(shared.borrow().pad_hidden.get("editor"), Some(&(0x0040 | 0x0004)));
+        vm.load("give", "input.hide_pad('a', false)").unwrap();
+        assert_eq!(shared.borrow().pad_hidden.get("editor"), Some(&0x0040));
+        assert!(vm.load("bad", "input.hide_pad('menu', true)").is_err());
+        shared.borrow_mut().release_input("editor");
+        assert!(shared.borrow().pad_hidden.is_empty());
+    }
+
     /// A panel of `text`, as the chat (its lines or box) or the spawn menu
     /// draws on the left.
     fn panel_of(text: &str) -> Panel {
@@ -3428,6 +3825,25 @@ fn waypoint_event_preserves_native_precision() {
         }
         assert!((echo - original).abs() <= original.abs() * 1e-12);
         assert_eq!(echo as f32, coordinate);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn each_server_keeps_its_own_resource_values() {
+    let data = std::path::Path::new("data");
+    let (a, b) = ("A".repeat(64), "b".repeat(64));
+    let at_a = kept_file(data, Some(&a), "qb-phone").unwrap();
+    let at_b = kept_file(data, Some(&b), "qb-phone").unwrap();
+    assert_ne!(at_a, at_b, "a resource of the same name on another server has its own file");
+    assert_eq!(at_a, data.join("resources").join("kept").join("a".repeat(64)).join("qb-phone.json"));
+    assert_eq!(kept_file(data, Some(&a), "QB-Phone").unwrap(), at_a);
+    // Only a plain server and a plain name make a file.
+    for server in [None, Some("../x"), Some(&*"a".repeat(63)), Some(&*format!("{}:", "a".repeat(63)))] {
+        assert!(kept_file(data, server, "radar").is_err(), "{server:?}");
+    }
+    for name in ["", "../radar", "a/b", "a.b", "radar:x", &"r".repeat(65)] {
+        assert!(kept_file(data, Some(&a), name).is_err(), "{name:?}");
     }
 }
 

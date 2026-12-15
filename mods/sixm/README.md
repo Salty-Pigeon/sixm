@@ -54,6 +54,7 @@ Starter rules: respect other players; no harassment, cheats, or deliberate disru
 ```powershell
 target\release\sixm-server.exe --resources apps\sixm-server\resources   # 0.0.0.0:30120, with the chat
 target\release\sixm-server.exe bot 127.0.0.1 --name bob --walk --chat "hi" --chat-every 20 # talks, answers whispers
+target\release\sixm-server.exe bot 127.0.0.1 --name bob --event shop:buy --args '["bread", 2]' --event-every 5 # sends a script event (--args: a JSON array, default []; --event-every 0: once)
 target\release\sixm-server.exe bot 127.0.0.1 --name bot1 --walk # a client walking a circle
 target\release\sixm-server.exe bot 127.0.0.1 --name w --path walk1.csv --model 0579851101e049d1
 ```
@@ -160,7 +161,10 @@ soak of about 3 minutes had no other snaps and no native faults:
   - An impact on us goes through `APPLY_DAMAGE_TO_PED(ped, damage, bone, source, false, weapon)` with our
     puppet of the hitter as the source: the game's own damage event, which is what a ped reacts to.
   - The puppet isn't steered for 1.2 s after a hit, nor while its player's state says ragdolled.
-  - Hitting a player would be a crime to the game: the max wanted level is 0 while connected.
+  - In Free Roam, players in the same shared vehicle can inherit each other's
+    wanted stars. The title handles police response and escape locally. Only where the server's
+    welcome has `SHARED_WANTED` (`wanted`, on by default) and outside races; otherwise the max wanted
+    level is 0 while connected, as before (hitting a player would be a crime to the game).
   - States reach only players within 400 m of the entity.
 - **Fists: puppets fight back when their player does.** This build has one player and no netcode of its
   own (player by index is `index == 0 ? the player : none`), so other players are puppet peds, and a

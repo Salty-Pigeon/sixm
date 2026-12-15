@@ -36,6 +36,13 @@ pub const STATE_MIDDLE: f32 = 150.0;
 /// Past this many players (and other things) even the near ones' come ten
 /// times a second.
 const STATE_FULL: [usize; 2] = [20, 40];
+/// With no more than this many kept cars near (a player's, a race's: not
+/// part of a game's street life), theirs come each time out to
+/// [`STATE_MIDDLE`] and ten times a second beyond. Thinning is for crowds;
+/// a race's cars are fast and mostly 60 m and more ahead or behind, where
+/// ten states a second left a copy carried on past each one it had (a car
+/// at 50 m/s moves 5 m between them), and a race is at most 16 cars.
+const STATE_FEW: usize = 16;
 
 /// Poses come ~45 ms apart and states 50: a little under twice and three
 /// times that, so one that came early is not put off another turn.
@@ -57,6 +64,8 @@ struct Slot {
     state: Duration,
     pose_sent: Option<Instant>,
     state_sent: Option<Instant>,
+    /// States left out since the last that went.
+    state_left: u8,
 }
 
 /// One player's feed.
@@ -98,18 +107,61 @@ fn state_apart(rank: usize, d: f32, full: usize) -> Duration {
     }
 }
 
+/// The same for a kept car where there are few (see [`STATE_FEW`]).
+fn few_apart(d: f32) -> Duration {
+    if d > STATE_MIDDLE { STATE_OTHER } else { EACH }
+}
+
+/// How many states in a row are left out at most where they come `apart`:
+/// every other, or two of three. A game sends twenty a second on average
+/// but on its own frames (at 30 a second 67 and 33 ms apart in turn), and
+/// the network bunches them: by the time alone, two that came 80 ms apart
+/// were both left out for a third, and a far car's came as seldom as five
+/// times a second.
+fn left_out(apart: Duration) -> u8 {
+    if apart >= STATE_EVERY_THIRD { 2 } else if apart >= STATE_OTHER { 1 } else { 0 }
+}
+
 impl Feed {
     pub fn stale(&self, now: Instant) -> bool {
         self.ranked.is_none_or(|t| now.saturating_duration_since(t) >= RANK_EVERY)
     }
 
-    /// Puts what is near in order: players and objects (those with a body to
-    /// pose marked), each with its distance (m).
-    pub fn rank(&mut self, now: Instant, mut players: Vec<(u32, f32)>, mut objects: Vec<(u32, f32, bool)>) {
+    /// Puts what is near in order: players and objects, each with its
+    /// distance (m); of an object also whether it has a body to pose, and
+    /// whether it is kept (a player's car or a script's, not part of a
+    /// game's street life). Kept ones come first: forty parked cars and
+    /// passers-by nearer than the car one is racing do not put it back.
+    pub fn rank(&mut self, now: Instant, players: Vec<(u32, f32)>, objects: Vec<(u32, f32, bool, bool)>) {
+        self.rank_with_margin(now, players, objects, 0.375);
+    }
+
+    fn rank_with_margin(&mut self, now: Instant, mut players: Vec<(u32, f32)>, mut objects: Vec<(u32, f32, bool, bool)>, margin: f32) {
         self.ranked = Some(now);
         let mut old = std::mem::take(&mut self.slots);
         players.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-        objects.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        objects.sort_by(|a, b| b.3.cmp(&a.3).then(a.1.total_cmp(&b.1)).then(a.0.cmp(&b.0)));
+        // Resolve only close contests for the two faster pose rates. Never
+        // cross a distance ceiling, the existing posed set, or a state cutoff.
+        // The unmodified distances still govern all rates and range checks.
+        for (start, end, limit, rate) in [
+            (0, POSE_HALF, POSE_NEAR, EACH),
+            (POSE_FULL, POSE_THIRD, POSE_MIDDLE, POSE_OTHER),
+        ] {
+            let end = players.len().min(end).min(STATE_FULL[0]);
+            if margin <= 0. || start >= end { continue; }
+            let group = &mut players[start..end];
+            let count = group.partition_point(|&(_, d)| d <= limit);
+            // The first pass may permute the first ten, all within 40 m
+            // when moved, so the second (60 m) partition remains valid.
+            let score = |&(id, d): &(u32, f32)| {
+                let kept = old.get(&Thing::Player(id)).and_then(|s| s.pose).is_some_and(|gap| gap <= rate);
+                if kept { d - margin } else { d }
+            };
+            group[..count].sort_by(|a, b| score(a).total_cmp(&score(b))
+                .then(a.1.total_cmp(&b.1)).then(a.0.cmp(&b.0)));
+        }
+        let few = objects.iter().filter(|o| o.3).count() <= STATE_FEW;
         // One whose poses come keeps them until it is a few places past the
         // end: two about as far off would take turns, and flicker.
         let posed = |slot: Option<&Slot>, rank: usize, d: f32, places: [usize; 3]| {
@@ -118,8 +170,8 @@ impl Feed {
             pose_apart(rank, d, [full, half, if kept { third + 4 } else { third }])
         };
         let mut put = |thing: Thing, old: Option<Slot>, pose, state| {
-            let (pose_sent, state_sent) = old.map_or((None, None), |s| (s.pose_sent, s.state_sent));
-            self.slots.insert(thing, Slot { pose, state, pose_sent, state_sent });
+            let (pose_sent, state_sent, state_left) = old.map_or((None, None, 0), |s| (s.pose_sent, s.state_sent, s.state_left));
+            self.slots.insert(thing, Slot { pose, state, pose_sent, state_sent, state_left });
         };
         let crowd = players.iter().filter(|(_, d)| *d <= POSE_MIDDLE).count();
         for (rank, (id, d)) in players.into_iter().enumerate() {
@@ -128,7 +180,7 @@ impl Feed {
             put(Thing::Player(id), was, pose, state_apart(rank, d, STATE_FULL[0]));
         }
         let mut bodies = crowd / 2;
-        for (rank, (id, d, body)) in objects.into_iter().enumerate() {
+        for (rank, (id, d, body, kept)) in objects.into_iter().enumerate() {
             let was = old.remove(&Thing::Object(id));
             let pose = if body {
                 bodies += 1;
@@ -136,7 +188,8 @@ impl Feed {
             } else {
                 None
             };
-            put(Thing::Object(id), was, pose, state_apart(rank, d, STATE_FULL[1]));
+            let state = if kept && few { few_apart(d) } else { state_apart(rank, d, STATE_FULL[1]) };
+            put(Thing::Object(id), was, pose, state);
         }
     }
 
@@ -148,7 +201,7 @@ impl Feed {
         }
         // Not in order yet: seldom, until it is.
         let slot = self.slots.entry(thing).or_insert(Slot {
-            pose: Some(POSE_EVERY_THIRD), state: EACH, pose_sent: None, state_sent: None,
+            pose: Some(POSE_EVERY_THIRD), state: EACH, pose_sent: None, state_sent: None, state_left: 0,
         });
         slot.pose.is_some_and(|apart| due(&mut slot.pose_sent, apart, now))
     }
@@ -157,17 +210,95 @@ impl Feed {
     /// than its place and speed did (it fired, got into a car, was hurt).
     pub fn state(&mut self, thing: Thing, changed: bool, now: Instant) -> bool {
         let Some(slot) = self.slots.get_mut(&thing) else { return true };
-        if changed {
+        // By the time since the last, or by turns where they come faster.
+        let goes = changed || slot.state_left >= left_out(slot.state) || due(&mut slot.state_sent, slot.state, now);
+        if goes {
             slot.state_sent = Some(now);
-            return true;
+            slot.state_left = 0;
+        } else {
+            slot.state_left += 1;
         }
-        due(&mut slot.state_sent, slot.state, now)
+        goes
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // One observer and 127 peers. The inner 119 are densely spaced, with four
+    // probes each around the slow-state and relevance boundaries. Distances
+    // are exact in f32. Compare memberships, not gaps between packet sends.
+    fn crowd(baseline: bool) -> ([[u32; 2]; 7], usize) {
+        use crate::server::RELEVANT;
+        let start = Instant::now();
+        let mut seed = 446_u32;
+        let mut previous = [[false; 7]; 128];
+        let mut edges = [[0u32; 2]; 7];
+        let mut feed = Feed::default();
+        let mut budget = 0;
+        for step in 0..200 {
+            let now = start + RANK_EVERY * step;
+            let mut near = Vec::new();
+            for id in 1..128 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let centre = match id {
+                    1..=119 => 8. + id as f32 / 8.,
+                    120..=123 => STATE_MIDDLE,
+                    _ => RELEVANT,
+                };
+                let d = centre + ((seed >> 27) as f32 - 16.) / 32.;
+                if d <= RELEVANT { near.push((id, d)); }
+            }
+            if baseline {
+                feed.rank_with_margin(now, near, Vec::new(), 0.);
+            } else {
+                feed.rank(now, near, Vec::new());
+            }
+            for id in 1..128 {
+                let slot = feed.slots.get(&Thing::Player(id));
+                let rate = slot.and_then(|s| s.pose);
+                let full = rate == Some(EACH);
+                let half = rate == Some(POSE_OTHER);
+                let third = rate == Some(POSE_EVERY_THIRD);
+                let slow = slot.is_some_and(|s| s.state == STATE_EVERY_THIRD);
+                let bands = [full, half, third, slow, slot.is_some(), full || half, rate.is_some()];
+                budget += 6 * full as usize + 3 * half as usize + 2 * third as usize;
+                let before = std::mem::replace(&mut previous[id as usize], bands);
+                if step == 0 { continue; }
+                for (index, (was, is)) in before.into_iter().zip(bands).enumerate() {
+                    if was != is { edges[index][was as usize] += 1; }
+                }
+            }
+        }
+        (edges, budget)
+    }
+
+    #[test]
+    fn net_sim_crowd_boundaries() {
+        let before = crowd(true);
+        let after = crowd(false);
+        println!("full half third slow relevant first_two any; sixths: {before:?} -> {after:?}");
+        assert_eq!(before.0, [[263,263],[516,516],[319,318],[404,405],[205,207],[265,265],[54,53]]);
+        assert_eq!(after.0, [[96,96],[200,200],[158,157],[404,405],[205,207],[104,104],[54,53]]);
+        // Each rank: six units per full stream, three per half, two per third.
+        assert_eq!((before.1, after.1), (13230, 13230));
+    }
+
+    #[test]
+    fn close_contests_never_buy_distance_or_new_slots() {
+        for (cut, limit, rate) in [(POSE_FULL, POSE_NEAR, EACH), (POSE_HALF, POSE_MIDDLE, POSE_OTHER)] {
+            let mut f = Feed::default();
+            let mut now = Instant::now();
+            for (a, b, winner) in [(-0.2, -0.1, 100), (-0.1, -0.2, 100), (0.1, -0.1, 101), (-1., -0.1, 100)] {
+                let row = (1..cut as u32).map(|i| (i, 1.)).chain([(100, limit + a), (101, limit + b)]);
+                f.rank(now, row.collect(), vec![]);
+                assert_eq!(f.slots[&Thing::Player(winner)].pose, Some(rate));
+                assert_ne!(f.slots[&Thing::Player(201 - winner)].pose, Some(rate));
+                now += RANK_EVERY;
+            }
+        }
+    }
 
     /// How many of each player's poses and states come in ten seconds,
     /// players standing `apart` m from one another in a row.
@@ -244,12 +375,78 @@ mod tests {
     #[test]
     fn players_come_before_other_people() {
         let (mut feed, now) = (Feed::default(), Instant::now());
-        let peds = |n: u32| (0..n).map(|i| (i, 1.0, true)).collect::<Vec<_>>();
+        let peds = |n: u32| (0..n).map(|i| (i, 1.0, true, false)).collect::<Vec<_>>();
         let posed = |feed: &mut Feed| (0..30).filter(|&i| feed.pose(Thing::Object(i), Some(1.0), now)).count();
         feed.rank(now, Vec::new(), peds(30));
         assert_eq!(posed(&mut feed), PED_POSE[2]);
         let mut feed = Feed::default();
         feed.rank(now, (0..40).map(|i| (i, 2.0)).collect(), peds(30));
         assert_eq!(posed(&mut feed), 0);
+    }
+
+    /// States of object `id` that come in ten seconds, sent `gaps` ms apart
+    /// in turn.
+    fn object_states(feed: &mut Feed, id: u32, gaps: &[u64]) -> usize {
+        // Each run well after the one before, whichever feed that was.
+        static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let start = Instant::now() + Duration::from_secs(100 * RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let (mut at, mut got, mut turn) = (0, 0, 0);
+        while at < 10_000 {
+            got += usize::from(feed.state(Thing::Object(id), false, start + Duration::from_millis(at)));
+            at += gaps[turn % gaps.len()];
+            turn += 1;
+        }
+        got
+    }
+
+    #[test]
+    fn a_kept_car_is_not_put_back_by_street_life() {
+        let (mut feed, now) = (Feed::default(), Instant::now());
+        // Forty parked cars and people nearer than a race's car 30 m off,
+        // and more kept cars than are few.
+        let mut objects: Vec<(u32, f32, bool, bool)> = (0..STATE_FULL[1] as u32).map(|i| (i, 5.0, i % 2 == 0, false)).collect();
+        objects.extend((0..=STATE_FEW as u32).map(|i| (100 + i, 30.0, false, true)));
+        feed.rank(now, Vec::new(), objects);
+        assert_eq!(object_states(&mut feed, 100, &[50]), 200, "the race's car comes each time");
+        assert_eq!(object_states(&mut feed, STATE_FULL[1] as u32 - 1, &[50]), 100, "the street life gives way");
+        // The other way round they came ten times a second, as the street's own.
+        let mut feed = Feed::default();
+        let mut objects: Vec<(u32, f32, bool, bool)> = (0..STATE_FULL[1] as u32).map(|i| (i, 5.0, false, false)).collect();
+        objects.push((100, 30.0, false, false));
+        feed.rank(now, Vec::new(), objects);
+        assert_eq!(object_states(&mut feed, 100, &[50]), 100);
+    }
+
+    #[test]
+    fn a_few_kept_cars_come_each_time_farther_off() {
+        let (mut feed, now) = (Feed::default(), Instant::now());
+        let cars = |n: u32| -> Vec<(u32, f32, bool, bool)> {
+            (0..n).map(|i| (i, 100.0, false, true)).chain([(900, 300.0, false, true), (901, 100.0, false, false)]).collect()
+        };
+        feed.rank(now, Vec::new(), cars(STATE_FEW as u32 - 1));
+        assert_eq!(object_states(&mut feed, 0, &[50]), 200, "100 m off, each time");
+        assert_eq!(object_states(&mut feed, 900, &[50]), 100, "300 m off, every other");
+        assert_eq!(object_states(&mut feed, 901, &[50]), 100, "a parked car as before");
+        // A crowd of them thins by distance as before.
+        let mut feed = Feed::default();
+        feed.rank(now, Vec::new(), cars(STATE_FEW as u32));
+        assert_eq!(object_states(&mut feed, 0, &[50]), 100);
+        assert!((66..=67).contains(&object_states(&mut feed, 900, &[50])));
+    }
+
+    #[test]
+    fn thinned_states_keep_their_share_whatever_the_senders_frames() {
+        let (mut feed, now) = (Feed::default(), Instant::now());
+        feed.rank(now, Vec::new(), vec![(1, 100.0, false, false), (2, 300.0, false, false)]);
+        // Twenty a second on the frames of a game at 30: 67 and 33 ms apart.
+        // By the time alone the far one came 5.5 times a second, not 6.7.
+        assert_eq!(object_states(&mut feed, 1, &[67, 33]), 100);
+        assert!((66..=67).contains(&object_states(&mut feed, 2, &[67, 33])), "{}", object_states(&mut feed, 2, &[67, 33]));
+        // Bunched by the network: three at once, then a wait.
+        assert_eq!(object_states(&mut feed, 1, &[0, 0, 150]), 134);
+        // One that says where it is once a second (a parked car) always comes.
+        assert_eq!(object_states(&mut feed, 2, &[1000]), 10);
+        // Fifteen a second (a game before 2026-12-14 at 60 frames): every third.
+        assert_eq!(object_states(&mut feed, 2, &[67]), 50);
     }
 }

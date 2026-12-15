@@ -39,7 +39,14 @@ end)
 net.on("waypoint:access", function(r)
     if type(r) ~= "table" then return end
     rights = {travel=r.travel == true, share=r.share == true, player=r.player == true, admin=r.admin == true}
+    -- Only an admin may turn the sky camera off (older games lack this).
+    if teleport.sky_optional then teleport.sky_optional(rights.admin) end
 end)
+
+-- The server sends these once, when we join, which can be before this script
+-- runs (it may have had to download first): ask for them now. A server that
+-- doesn't know the question says nothing, as it always did.
+net.emit("waypoint:rights")
 
 local function request(action, target)
     if not available() then return ui.notify("This needs free roam and the newest SixM.") end

@@ -181,9 +181,15 @@ impl MenuScale {
         })
     }
 
-    /// `client`: the game's client area, in the game window's own pixels
-    /// (this thread shares its DPI mode: `bind_surface_thread`).
-    pub fn update(&mut self, client: (i32, i32)) {
+    /// The zoom a page gets at this client size, with the player's ui size.
+    /// The shared stage gives it to a menu's iframe; a page with a view of its
+    /// own sets it on the view. `client`: the game's client area, in the game
+    /// window's own pixels (this thread shares its DPI mode: `bind_surface_thread`).
+    pub fn zoom(&mut self, client: (i32, i32)) -> Option<f64> {
+        self.zoom_with_raster(client).map(|(zoom, _)| zoom)
+    }
+
+    fn zoom_with_raster(&mut self, client: (i32, i32)) -> Option<(f64, f64)> {
         if self.read.is_none_or(|at| at.elapsed() >= REREAD) {
             self.size = player_size();
             self.read = Some(std::time::Instant::now());
@@ -191,21 +197,24 @@ impl MenuScale {
         // Monitor scale can change without a resize. Use the controller's
         // own scale, not a guess based on the game's DPI awareness.
         let mut raster = 0.0;
-        // SAFETY: both calls run on the controller's owning STA.
-        unsafe {
-            if self.controller.RasterizationScale(&mut raster).is_ok()
-                && let Some(zoom) = if self.menu {
-                    menu_zoom(client, raster, self.overlay)
-                } else {
-                    resource_zoom(client, raster)
-                }
-            {
-                let zoom = with_player_size(zoom, self.size);
-                if self.last != Some(zoom) && self.controller.SetZoomFactor(zoom).is_ok() {
-                    self.last = Some(zoom);
-                    self.note(client, raster, zoom);
-                }
-            }
+        // SAFETY: runs on the controller's owning STA.
+        unsafe { self.controller.RasterizationScale(&mut raster) }.ok()?;
+        let zoom = if self.menu {
+            menu_zoom(client, raster, self.overlay)
+        } else {
+            resource_zoom(client, raster)
+        }?;
+        Some((with_player_size(zoom, self.size), raster))
+    }
+
+    pub fn update(&mut self, client: (i32, i32)) {
+        // SAFETY: runs on the controller's owning STA.
+        if let Some((zoom, raster)) = self.zoom_with_raster(client)
+            && self.last != Some(zoom)
+            && unsafe { self.controller.SetZoomFactor(zoom) }.is_ok()
+        {
+            self.last = Some(zoom);
+            self.note(client, raster, zoom);
         }
     }
 

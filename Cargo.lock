@@ -3797,6 +3797,7 @@ dependencies = [
  "mlua",
  "nnnoiseless",
  "opus-pure",
+ "png",
  "serde",
  "serde_json",
  "sixm-egui",

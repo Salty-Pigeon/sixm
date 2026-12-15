@@ -18,7 +18,7 @@
 //! [`Limit`]), command lines and notices.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -41,11 +41,14 @@ use character_names::Claims;
 pub struct BuildPolicy {
     pub min_build: u32,
     pub refuse: bool,
+    /// Only games on this server's own build get in, newer ones neither.
+    /// `min_build` and `refuse` say nothing then.
+    pub same: bool,
 }
 
 impl Default for BuildPolicy {
     fn default() -> Self {
-        Self { min_build: crate::BUILD, refuse: false }
+        Self { min_build: crate::BUILD, refuse: false, same: false }
     }
 }
 
@@ -55,7 +58,16 @@ impl BuildPolicy {
         self.min_build.min(crate::BUILD)
     }
 
+    /// What a game on another build than this server's is turned away
+    /// with, where only the server's own is let in.
+    fn other_build(self, build: Option<u32>) -> Option<String> {
+        (self.same && build != Some(crate::BUILD)).then(|| crate::same_build::refusal(crate::BUILD, build))
+    }
+
     fn notice(self, build: Option<u32>) -> Option<String> {
+        if self.same {
+            return None;
+        }
         let min = self.minimum();
         if min == 0 || build.is_some_and(|n| n >= min) {
             return None;
@@ -91,6 +103,10 @@ pub struct ServerOptions {
     /// For tests: behave as if behind a home router.
     pub behind_router: bool,
     pub held: bool,
+    /// Wanted levels in free roam (`wanted` in server.toml, on by default).
+    /// Off: the welcome leaves out [`crate::world::SHARED_WANTED`], and the
+    /// games keep the police away as on a server from before it.
+    pub wanted: bool,
     /// Fluxer passes: whose are taken, whether one is needed
     /// ([`crate::fluxer`]). `None`, no word of Fluxer.
     pub fluxer: Option<FluxerOptions>,
@@ -177,7 +193,7 @@ pub fn reach(kind: ImpactKind) -> f32 {
 
 impl Default for ServerOptions {
     fn default() -> Self {
-        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, builds: BuildPolicy::default(), world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false, held: false, fluxer: None }
+        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, builds: BuildPolicy::default(), world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false, held: false, wanted: true, fluxer: None }
     }
 }
 
@@ -256,6 +272,7 @@ pub const AWAY_HOLD: Duration = Duration::from_secs(15);
 
 #[path = "admin_moves.rs"]
 mod admin_moves;
+mod wanted;
 pub use admin_moves::Moves;
 
 struct Peer {
@@ -286,6 +303,7 @@ struct Peer {
     raw_pose: Option<([f32;3], Instant)>,
     driver_hold: Option<(u32, Instant)>,
     seat_parent: Option<u32>,
+    wanted: Option<wanted::Report>,
     passenger_at: Option<Instant>,
     driver_at: Option<Instant>,
     /// The seat of their last admitted link ([`crate::proto::NO_SEAT`] if none).
@@ -322,6 +340,8 @@ struct Peer {
     mod_bits: u32,
     /// The SixM build the game said it is (none: one older than that hello field).
     build: Option<u32>,
+    // At most one receipt per victim. Replaced with the connection.
+    shove_due: Option<(u32,u64,u32,Instant)>,
     mod_view: u64,
     on_foot: bool,
     /// By their last state here; not before the first one.
@@ -434,6 +454,7 @@ struct ObjectWindow {
     share_zero_tag: [u64; 2],
     share_nonfinite: [u64; 2],
     share_follower_overlap: [u64; 2],
+    share_quiet_zone: [u64; 2],
     transferred: [u64; 2],
     removed: [u64; 2],
     // Accepted object-state packets, not counts of unique entities.
@@ -512,6 +533,8 @@ impl ObjectRelay {
 
 struct Hub {
     held: bool,
+    /// [`ServerOptions::wanted`].
+    wanted: bool,
     things: things::Ledger,
     rules: HostRules,
     bans: bans::Bans,
@@ -543,17 +566,42 @@ struct Hub {
     grants: BTreeMap<u32, handoff::Grant>,
     objects: BTreeMap<u32, NetObject>,
     object_relays: BTreeMap<u32, ObjectRelay>,
+    /// Zones whose games share none of their own people, traffic and parked
+    /// cars: only what players and scripts put there is seen in one.
+    quiet_zones: std::collections::BTreeSet<u32>,
 }
 
 impl Hub {
-    fn spawn_object(&mut self, id: u32, kind: ObjectKind, model: u64, pos: [f32; 3], heading: f32) -> (String, Option<ServerMsg>) {
+    /// Whether the games in `zone` share their own people, traffic and
+    /// parked cars (they do unless told otherwise). Turned off, what was
+    /// shared there goes (a parked car someone sits in stays): its ids.
+    fn set_zone_ambient(&mut self, zone: u32, on: bool) -> Vec<u32> {
+        if on {
+            self.quiet_zones.remove(&zone);
+            return Vec::new();
+        }
+        if !self.quiet_zones.insert(zone) {
+            return Vec::new();
+        }
+        let gone: Vec<u32> = self.objects.values()
+            .filter(|o| ambient(o) && self.zone_of(o.owner) == zone && !occupied_parked(self, o))
+            .map(|o| o.id)
+            .collect();
+        for object in &gone {
+            if let Some(o) = self.remove_object(*object) { bump(&mut self.object_window.removed, o.kind); }
+            self.tell_zone(zone, 0, &ServerMsg::Removed { object: *object });
+        }
+        gone
+    }
+
+    fn spawn_object(&mut self, id: u32, kind: ObjectKind, model: u64, pos: [f32; 3], heading: f32, auto_place: bool) -> (String, Option<ServerMsg>) {
         if self.objects.values().filter(|o| o.owner == id && !ambient(o)).count() >= MAX_OBJECTS_EACH {
             bump(&mut self.object_window.spawn_cap, kind);
             return (format!("#{id} has {MAX_OBJECTS_EACH} objects already"), None);
         }
         let oid = self.next_object;
         self.next_object += 1;
-        let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag: 0, parked_source:None, street:None, paint_epoch: (kind == ObjectKind::Vehicle).then_some(1), paint: None, owner_epoch: 0, looks: None };
+        let object = NetObject { auto_place: auto_place && kind == ObjectKind::Vehicle, id: oid, owner: id, kind, model, pos, heading, tag: 0, parked_source:None, street:None, paint_epoch: (kind == ObjectKind::Vehicle).then_some(1), paint: None, owner_epoch: 0, looks: None };
         self.objects.insert(oid, object.clone());
         bump(&mut self.object_window.spawn_ok, kind);
         (format!("#{id} made object {oid} ({kind:?} {model:x})"), Some(ServerMsg::Object { object }))
@@ -634,7 +682,8 @@ impl Hub {
         let mine: Vec<u32> = self.objects.values().filter(|o| o.owner == id).map(|o| o.id).collect();
         let (mut handed, mut removed) = (Vec::new(), Vec::new());
         for oid in mine {
-            if self.objects[&oid].street.is_some() && !self.object_relays.contains_key(&oid) { self.remove_object(oid); removed.push(oid); continue; }
+            // There is no safe position to hand over until the first owner reports one.
+            if self.objects[&oid].auto_place || (self.objects[&oid].street.is_some() && !self.object_relays.contains_key(&oid)) { self.remove_object(oid); removed.push(oid); continue; }
             let at = self.objects[&oid].pos;
             let reach = match &self.objects[&oid] {
                 o if o.kind == ObjectKind::Ped => PED_HANDOVER,
@@ -697,6 +746,7 @@ impl Hub {
             p.raw_pose=None;
             p.driver_hold=None;
             p.seat_parent=None;
+            p.wanted=None;
             p.passenger_at=None;
             p.driver_at=None;
             p.population = None;
@@ -733,7 +783,7 @@ impl Hub {
                 .collect();
             let objects = self.objects.values()
                 .filter(|o| o.owner != id && self.zone_of(o.owner) == zone)
-                .filter_map(|o| Some((o.id, near(o.pos)?, o.kind == ObjectKind::Ped)))
+                .filter_map(|o| Some((o.id, near(o.pos)?, o.kind == ObjectKind::Ped, !ambient(o))))
                 .collect();
             if let Some(p) = self.peers.get_mut(&id) {
                 p.feed.rank(now, players, objects);
@@ -978,6 +1028,27 @@ fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
+// Bound the first pose before switching from the provisional seed to
+// a coordinate that will be published reliably and used by late joiners.
+fn initial_pose(seed: [f32; 3], model: u64, state: &PlayerState) -> bool {
+    model == state.vehicle && state.heading.is_finite() && state.pos.iter().all(|v| v.is_finite())
+        && dist(seed, state.pos) <= 320.
+}
+
+#[test]
+fn first_relative_pose_is_the_requested_vehicle_near_its_seed() {
+    let mut state = PlayerState { vehicle: 42, pos: [20., 8., 4.], ..PlayerState::default() };
+    assert!(initial_pose([0.; 3], 42, &state));
+    assert!(!initial_pose([0.; 3], 43, &state));
+    state.heading = f32::NAN;
+    assert!(!initial_pose([0.; 3], 42, &state));
+    state.heading = 0.;
+    for x in [f32::NAN, f32::INFINITY, 330.] {
+        state.pos[0] = x;
+        assert!(!initial_pose([0.; 3], 42, &state));
+    }
+}
+
 type Shared = Arc<Mutex<Hub>>;
 type Log = Arc<dyn Fn(String) + Send + Sync>;
 
@@ -1216,6 +1287,36 @@ impl Handle {
             if !h.bans.remove(id) { return "No such ban.".into() }
             return self.save_bans(h, src, format!("Removed ban {id}."));
         }
+        // `ban fluxer:<id>` in the server window: an account, online or not.
+        if action == "ban" && src == 0 && id == 0 {
+            let Some(account) = selected
+                .and_then(|s| s.strip_prefix("fluxer:"))
+                .filter(|a| crate::fluxer::valid_id(a))
+            else {
+                return "Use ban fluxer:<id> [reason].".into();
+            };
+            let held = h.bans.holding("", Some(account));
+            let Some(n) = held.or_else(|| {
+                h.bans
+                    .add_signed(String::new(), Some(account.into()), "", "console", reason)
+            }) else {
+                return "Ban not added.".into();
+            };
+            for p in h
+                .peers
+                .values()
+                .filter(|p| p.fluxer.as_ref().is_some_and(|a| a.id == account))
+            {
+                close_kicked(&p.conn, &format!("banned from this server. {reason}"));
+            }
+            if held.is_some() {
+                drop(h);
+                let result = format!("fluxer:{account} is already banned (ban {n}).");
+                (self.log)(format!("#{src}: {result}"));
+                return result;
+            }
+            return self.save_bans(h, src, format!("Banned fluxer:{account} (ban {n})."));
+        }
         let serial = session.unwrap_or_default();
         if action == "list" {
             if let Some(actor) = actor {
@@ -1236,7 +1337,20 @@ impl Handle {
             let by = actor.map_or_else(|| "console".into(), |p| format!("#{src} {}", p.info.name));
             let info = target.info.clone();
             let conn = target.conn.clone();
-            let Some(n) = h.bans.add(info.key, &info.name, &by, reason) else { return "Ban not added.".into() };
+            // Their Fluxer account too, where it was proved: a new key
+            // signed in with it is refused as well.
+            let fluxer = target.fluxer.as_ref().map(|a| a.id.clone());
+            // Another session of a banned account: that ban covers them.
+            if let Some(n) = h.bans.holding(&info.key, fluxer.as_deref()) {
+                close_kicked(&conn, &format!("banned from this server. {reason}"));
+                drop(h);
+                let result = format!("#{id} is already banned (ban {n}); disconnected.");
+                (self.log)(format!("#{src}: {result}"));
+                return result;
+            }
+            let Some(n) = h.bans.add_signed(info.key, fluxer, &info.name, &by, reason) else {
+                return "Ban not added.".into();
+            };
             // Still "kicked: ..." first: that is what every build shows and
             // doesn't reconnect after.
             close_kicked(&conn, &format!("banned from this server. {reason}"));
@@ -1417,6 +1531,17 @@ impl Handle {
         moved
     }
 
+    /// Whether the games in `zone` share their own people, traffic and
+    /// parked cars with each other (they do until told otherwise). Off, a
+    /// zone shows only what players and scripts put there: a race's track
+    /// is not filled with every racer's street life. What was shared there
+    /// goes when it is turned off.
+    pub fn set_zone_ambient(&self, zone: u32, on: bool) {
+        let gone = hub(&self.hub).set_zone_ambient(zone, on);
+        (self.log)(format!("zone {zone}: the games' own people and cars are {}{}", if on { "shared" } else { "not shared" },
+            if gone.is_empty() { String::new() } else { format!(" ({} taken away)", gone.len()) }));
+    }
+
     /// A shared car `ahead` metres in front of player `owner`, theirs to
     /// run. None without their place, a model, or room for another.
     pub fn spawn_car(&self, owner: u32, model: u64, ahead: f32) -> Option<u32> {
@@ -1426,7 +1551,7 @@ impl Handle {
             let (at, r) = (p.pos?, p.heading.to_radians());
             ([at[0] - r.sin() * ahead, at[1] + r.cos() * ahead, at[2]], p.heading)
         };
-        let (said, msg) = object_msg(&self.hub, owner, ClientMsg::Spawn { kind: ObjectKind::Vehicle, model, pos, heading });
+        let (said, msg) = object_msg(&self.hub, owner, ClientMsg::Spawn { auto_place: true, kind: ObjectKind::Vehicle, model, pos, heading });
         (self.log)(said);
         let msg = msg?;
         let ServerMsg::Object { object } = &msg else { return None };
@@ -1519,11 +1644,13 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
         grants: BTreeMap::new(),
         objects: BTreeMap::new(),
         object_relays: BTreeMap::new(),
+        quiet_zones: Default::default(),
         event_limit: options.event_limit,
         character_names,
         fluxer: options.fluxer.clone().map(Arc::new),
         resources: BTreeMap::new(),
         held: options.held,
+        wanted: options.wanted,
         things: Default::default(),
         voice_policy: None,
         scripts: None,
@@ -1553,7 +1680,7 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
             let introduce = options.introduce.clone();
             let roles = admins.clone();
             let serving = serving.clone();
-            let waiting = door.wait();
+            let waiting = door.wait(incoming.remote_address());
             tokio::spawn(async move {
                 let _serving = serving;
                 let from = incoming.remote_address();
@@ -1608,7 +1735,8 @@ async fn keep(shared: Shared, log: Log) {
             let zones: std::collections::BTreeSet<u32> = h.peers.values().map(|p| p.zone).collect();
             // No groups: every leader None, no followers.
             let zones = if h.own_peds { Default::default() } else { zones };
-            for zone in zones {
+            // A quiet zone has no shared population: no leader there either.
+            for zone in zones.into_iter().filter(|z| !h.quiet_zones.contains(z)) {
                 let there: Vec<(u32, [f32; 3])> = at.iter().copied().filter(|(id, _)| h.zone_of(*id) == zone).collect();
                 now.extend(populations_riding(&there, &before, &riding));
             }
@@ -1671,7 +1799,7 @@ async fn keep(shared: Shared, log: Log) {
                     }
                     continue;
                 }
-                if o.street.is_some() && !h.object_relays.contains_key(&id) {continue}
+                if o.auto_place || (o.street.is_some() && !h.object_relays.contains_key(&id)) {continue}
                 let owner_far = owner_at.is_some_and(|p| dist(p, o.pos) > HANDOVER_FAR);
                 if !owner_far || owner_driving(&h, o) || (h.grants.contains_key(&id)
                     && h.peers.get(&o.owner).is_some_and(|p| p.seat_parent == Some(id)
@@ -1998,7 +2126,7 @@ fn follows_ambient_at(h: &Hub, id: u32, at: [f32; 3]) -> bool {
 fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<ServerMsg>) {
     let mut h = hub(shared);
     let result = match msg {
-        ClientMsg::Spawn { kind, model, pos, heading } => h.spawn_object(id, kind, model, pos, heading),
+        ClientMsg::Spawn { kind, model, pos, heading, auto_place } => h.spawn_object(id, kind, model, pos, heading, auto_place),
         ClientMsg::Share { kind, model, pos, heading, tag } => {
             // Reliable Share commands carry a client-generated serial, not a
             // model-based identity. A retry/replay must not allocate another
@@ -2017,13 +2145,17 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             if h.object_window.reject_share(kind, have >= most, tag, &pos) {
                 return (String::new(), None);
             }
+            if (kind == ObjectKind::Ped || parked) && h.quiet_zones.contains(&h.zone_of(id)) {
+                bump(&mut h.object_window.share_quiet_zone, kind);
+                return (String::new(), None);
+            }
             if (kind == ObjectKind::Ped || parked) && follows_ambient_at(&h, id, pos) {
                 bump(&mut h.object_window.share_follower_overlap, kind);
                 return (String::new(), None);
             }
             let oid = h.next_object;
             h.next_object += 1;
-            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag, parked_source:parked.then(||(id,h.peers[&id].street_session.unwrap_or(0))), street:None, paint_epoch: None, paint: None, owner_epoch: 0, looks: None };
+            let object = NetObject { auto_place: false, id: oid, owner: id, kind, model, pos, heading, tag, parked_source:parked.then(||(id,h.peers[&id].street_session.unwrap_or(0))), street:None, paint_epoch: None, paint: None, owner_epoch: 0, looks: None };
             h.objects.insert(oid, object.clone());
             if let Some(peer) = h.peers.get_mut(&id) { peer.last_share[class] = Some(tag); }
             bump(&mut h.object_window.share_ok, kind);
@@ -2032,7 +2164,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
         }
         ClientMsg::Take { object } => {
             let zone = h.zone_of(id);
-            if h.objects.get(&object).is_some_and(|o|o.street.is_some()) && !h.object_relays.contains_key(&object){return (String::new(),None);}
+            if h.objects.get(&object).is_some_and(|o|o.auto_place || (o.street.is_some() && !h.object_relays.contains_key(&object))){return (String::new(),None);}
             if h.objects.get(&object).is_some_and(|o|o.street.is_some()) && !h.peers.get(&id).is_some_and(|p|p.street_session.is_some()) {return (String::new(),None);}
             if h.objects.get(&object).is_some_and(|o| h.zone_of(o.owner) != zone) {
                 return (String::new(), None);
@@ -2085,7 +2217,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
 // A bad optional push never vetoes otherwise valid damage.
 fn bounded_fall(mut impact: Impact) -> Impact {
     let [x,y,z] = impact.impulse;
-    if impact.ragdoll && !(impact.kind == ImpactKind::Melee && impact.damage > 0
+    if impact.ragdoll && !impact.valid_shove() && !(impact.kind == ImpactKind::Melee && impact.damage > 0
         && matches!(impact.target,EntityRef::Player(_))
         && z == 0.0 && x.hypot(y) <= 2.001)
     {
@@ -2109,6 +2241,29 @@ fn optional_fall_rejects_invalid_motion_without_losing_damage() {
     }
 }
 
+fn accepts_push(sender: u32, recipient: u32) -> bool {
+    sender & recipient & crate::world::SHOVE != 0
+}
+
+#[test]
+fn shove_requires_two_offers_and_no_damage() {
+    use crate::world::SHOVE;
+    for old in [0, crate::world::MAP] {
+        assert!(!accepts_push(old, SHOVE));
+        assert!(!accepts_push(SHOVE, old));
+    }
+    assert!(accepts_push(SHOVE, SHOVE));
+    let mut i = Impact::hit(2, ImpactKind::Push, 0, 0, [0.;3]);
+    i.ragdoll = true;
+    i.impulse = [1.,0.,0.];
+    assert!(bounded_fall(i).ragdoll);
+    i.damage = 1;
+    assert!(!i.valid_shove());
+    i.damage = 0;
+    i.impulse[2] = 1.;
+    assert!(!i.valid_shove());
+}
+
 /// Whose `impact` from player `from` is, or why it goes no further (an
 /// empty reason: dropped without a word, as an impact on one's own entity).
 fn check_impact(h: &Hub, from: u32, impact: &Impact) -> (u32, Option<String>) {
@@ -2126,6 +2281,14 @@ fn check_impact(h: &Hub, from: u32, impact: &Impact) -> (u32, Option<String>) {
         return (owner, Some("not a number".into()));
     }
     let mine = h.peers.get(&from).and_then(|p| p.pos);
+    if impact.player_push() {
+        let bits = |id| h.peers.get(&id).map_or(0, |p| p.mod_bits);
+        let present = |id| h.peers.get(&id).is_some_and(|p| p.alive && p.on_foot
+            && p.raw_pose.is_some_and(|(_,t)| t.elapsed() <= Duration::from_secs(2)));
+        if !present(from) || !present(owner) || !accepts_push(bits(from), bits(owner)) || !impact.valid_shove()
+            || !mine.zip(at).is_some_and(|(a,b)| dist(a,b) <= 4. && dist(b,impact.at) <= 4.)
+        { return (owner, Some(String::new())); }
+    }
     if let (Some(a), Some(b)) = (mine, at)
         && dist(a, b) > reach(impact.kind)
     {
@@ -2248,32 +2411,60 @@ const JOIN_IN: Duration = Duration::from_secs(60);
 /// longest goes: a game is in after a second or two, so whoever says nothing
 /// makes way, and nobody can keep the door shut.
 const JOINING_MOST: usize = 256;
+/// The most joining at once from one address (an IPv6 network is one): one more, and the one from
+/// there that has been at it longest goes. This machine's own and private addresses are not
+/// counted ([`counted`]).
+const JOINING_PER_ADDRESS: usize = 16;
 /// The longest proof read: two signatures and a Fluxer pass.
 const MAX_PROOF: usize = 64 * 1024;
 /// Pings and answers passed on for one player. A game pings every player every
 /// few seconds: enough for some hundreds of them.
 const PING_LIMIT: Limit = Limit { burst: 600.0, every: Duration::from_millis(5) };
 
-/// Who has connected and not joined yet, the longest waiting first.
+/// Who has connected and not joined yet, the longest waiting first: each with the address it is
+/// counted under, if it is (none: this machine's own, or a private address).
+type Places = VecDeque<(Option<IpAddr>, Arc<tokio::sync::Notify>)>;
+
 #[derive(Clone, Default)]
-struct Door(Arc<Mutex<VecDeque<Arc<tokio::sync::Notify>>>>);
+struct Door(Arc<Mutex<Places>>);
 
 impl Door {
-    fn line(&self) -> std::sync::MutexGuard<'_, VecDeque<Arc<tokio::sync::Notify>>> {
+    fn line(&self) -> std::sync::MutexGuard<'_, Places> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn wait(&self) -> Waiting {
+    fn wait(&self, from: SocketAddr) -> Waiting {
         let go = Arc::new(tokio::sync::Notify::new());
+        let from = counted(from.ip()).then(|| crate::meet::one_address(from.ip()));
         let mut line = self.line();
-        line.push_back(go.clone());
+        let from_there = line.iter().filter(|(at, _)| from.is_some() && *at == from).count();
+        // One more from there: the one that has been at it longest makes way.
+        if from_there >= JOINING_PER_ADDRESS
+            && let Some(oldest) = line.iter().position(|(at, _)| *at == from)
+            && let Some((_, first)) = line.remove(oldest)
+        {
+            first.notify_one();
+        }
+        line.push_back((from, go.clone()));
         while line.len() > JOINING_MOST {
-            if let Some(first) = line.pop_front() {
+            if let Some((_, first)) = line.pop_front() {
                 first.notify_one();
             }
         }
         drop(line);
         Waiting { door: self.clone(), go, till: tokio::time::Instant::now() + JOIN_IN }
+    }
+}
+
+/// Whether a connection from `ip` takes a place it can be counted under at the door. Not counted:
+/// this machine's own (`127.0.0.1`, `::1`: a server's bots all join at once) and private addresses
+/// (in some Docker networks every player arrives from one gateway address, and after a restart more
+/// come back at once than the limit). The rest of the loopback range is counted: a tunnel may bring
+/// every player in from an address of their own there, and one address must not hold the door.
+fn counted(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4 != Ipv4Addr::LOCALHOST && !v4.is_private(),
+        IpAddr::V6(v6) => v6 != Ipv6Addr::LOCALHOST && (v6.segments()[0] & 0xfe00) != 0xfc00,
     }
 }
 
@@ -2297,7 +2488,55 @@ impl Waiting {
 
 impl Drop for Waiting {
     fn drop(&mut self) {
-        self.door.line().retain(|w| !Arc::ptr_eq(w, &self.go));
+        self.door.line().retain(|(_, w)| !Arc::ptr_eq(w, &self.go));
+    }
+}
+
+/// One address has so many places at once: one more, and the one from there that has waited
+/// longest makes way. One IPv6 network is one address. This machine's own and private addresses
+/// are not counted; the rest of the loopback range is.
+#[test]
+fn the_door_holds_so_many_from_one_address() {
+    let there = |s: &str| s.parse::<SocketAddr>().unwrap();
+    let door = Door::default();
+    let in_line = |w: &Waiting| door.line().iter().any(|(_, go)| Arc::ptr_eq(go, &w.go));
+    let from = |i: usize| door.wait(there(&format!("192.0.2.1:{}", 1000 + i)));
+    let first = from(0);
+    let held: Vec<Waiting> = (1..JOINING_PER_ADDRESS).map(from).collect();
+    let other = door.wait(there("192.0.2.2:9"));
+    // One more from there: the oldest makes way, and nobody else does.
+    let latest = door.wait(there("192.0.2.1:9"));
+    assert!(!in_line(&first) && in_line(&latest), "the oldest from there");
+    assert!(held.iter().all(in_line) && in_line(&other), "the rest keep their places");
+    // An IPv4 address written as IPv6 is that address.
+    let mapped = door.wait(there("[::ffff:192.0.2.1]:9"));
+    assert!(!in_line(&held[0]) && in_line(&mapped), "the next oldest from there");
+    // One IPv6 network is one address; another is not.
+    let network = |i: usize| door.wait(there(&format!("[2001:db8:1:2::{:x}]:5", i + 1)));
+    let first_net = network(0);
+    let _rest: Vec<Waiting> = (1..JOINING_PER_ADDRESS).map(network).collect();
+    let latest_net = door.wait(there("[2001:db8:1:2:ffff::]:5"));
+    assert!(!in_line(&first_net) && in_line(&latest_net), "one network is one address");
+    assert!(in_line(&door.wait(there("[2001:db8:1:3::1]:5"))), "another network");
+    // The rest of the loopback range is counted: a tunnel may bring every player in from an address of their own there.
+    let tunnel: Vec<Waiting> = (0..JOINING_PER_ADDRESS).map(|i| door.wait(there(&format!("127.0.0.2:{}", 2000 + i)))).collect();
+    let _one_more = door.wait(there("127.0.0.2:9"));
+    assert!(!in_line(&tunnel[0]), "the oldest from one loopback address makes way");
+    // This machine's own (a server's bots) and private addresses are not counted: after a restart, more come back at once than the limit.
+    for at in ["127.0.0.1:5", "[::1]:5", "10.1.2.3:5", "172.16.0.1:5", "172.31.9.9:5", "192.168.1.4:5", "[fd00::1]:5"] {
+        let back: Vec<Waiting> = (0..JOINING_PER_ADDRESS + 1).map(|_| door.wait(there(at))).collect();
+        assert!(back.iter().all(in_line), "{at} is not counted");
+    }
+}
+
+/// What the door counts, address by address.
+#[test]
+fn the_door_leaves_out_only_this_machines_own_and_private_addresses() {
+    for free in ["127.0.0.1", "::1", "10.0.0.1", "10.255.255.254", "172.16.0.1", "172.31.255.254", "192.168.0.1", "192.168.255.254", "fd00::1", "fd12:3456:789a::1", "::ffff:127.0.0.1", "::ffff:10.1.2.3"] {
+        assert!(!counted(free.parse().unwrap()), "{free} is not counted");
+    }
+    for yes in ["127.0.0.2", "127.255.255.255", "::2", "fe80::1", "172.15.255.255", "172.32.0.1", "192.169.0.1", "169.254.1.1", "100.64.0.1", "8.8.8.8", "::ffff:127.0.0.2", "2001:db8::1"] {
+        assert!(counted(yes.parse().unwrap()), "{yes} is counted");
     }
 }
 
@@ -2328,6 +2567,8 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         Some(crate::names::REFUSED.into())
     } else if hub(&shared).peers.values().filter(|p| p.info.key != key).count() >= max_players {
         Some("the server is full".into())
+    } else if let Some(other) = builds.other_build(build) {
+        Some(other)
     } else if builds.refuse {
         warning.take()
     } else {
@@ -2391,8 +2632,18 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         if h.rules.blocks(&name) { return Err(crate::names::REFUSED.into()); }
         let claimed_key = key;
         let key = if proven {
-            let Hub { bans, whitelist, .. } = &mut *h;
-            whitelist.admit(bans, &claimed_key, &name, is_admin(&admins, &claimed_key, account.as_ref()))?;
+            let Hub {
+                bans, whitelist, ..
+            } = &mut *h;
+            // The account is known only where the pass was checked, as for admins.
+            let fluxer = account.as_ref().map(|a| a.id.as_str());
+            whitelist.admit(
+                bans,
+                &claimed_key,
+                fluxer,
+                &name,
+                is_admin(&admins, &claimed_key, account.as_ref()),
+            )?;
             claimed_key.clone()
         } else {
             h.bans.check(&claimed_key)?;
@@ -2415,9 +2666,11 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         let count = others.len() + 1;
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let has_chat = resources.iter().any(|r| r.name == "chat");
+        let bits = welcome_bits(mod_v1, h.wanted);
         let mut welcome = ServerMsg::Welcome {
             id: h.ids.get(&key).copied().unwrap_or(h.next_id), players: others, world: h.world_now(),
-            objects: Vec::new(), resources, street_session, things, mod_v1: crate::world::accepted(mod_v1), vehicle_looks: Some(true),
+            objects: Vec::new(), resources, street_session, things, mod_v1: bits, vehicle_looks: Some(true),
+            same_build: builds.same.then_some(crate::BUILD),
         };
         let base = crate::proto::checked_body(&welcome, crate::proto::MAX_MESSAGE).map_err(|e| e.to_string())?.len();
         // A Fluxer name is the account's, not a character name to claim.
@@ -2487,6 +2740,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                 raw_pose: None,
                 driver_hold: None,
                 seat_parent: None,
+                wanted: None,
                 passenger_at: None,
                 driver_at: None,
                 seat: crate::proto::NO_SEAT,
@@ -2506,8 +2760,9 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                 feed: Feed::default(),
                 out: Outbox::new(conn.clone(), GATHER),
                 said: None,
-                mod_bits: crate::world::accepted(mod_v1).unwrap_or(0),
+                mod_bits: bits.unwrap_or(0),
                 build,
+                shove_due: None,
                 mod_view: 1,
                 on_foot: false,
                 alive: false,
@@ -2604,6 +2859,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
     });
     let mut incoming = crate::proto::reader::<ClientMsg>(recv);
     let mut allowance = Allowance::new(hub(&shared).event_limit);
+    let mut last_shove: Option<std::time::Instant> = None;
     let mut impacts = Allowance::new(Some(IMPACT_LIMIT));
     let mut pings = Allowance::new(Some(PING_LIMIT));
     // Their big resources go one after another, each read when its turn comes.
@@ -2614,6 +2870,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
     let mut vehicle_looks = Allowance::new(Some(Limit { burst: 24.0, every: Duration::from_millis(150) }));
     let mut actions = Allowance::new(Some(Limit { burst: 3.0, every: Duration::from_millis(500) }));
     let mut samples = Allowance::new(Some(Limit { burst: 2.0, every: Duration::from_millis(200) }));
+    let mut stars = Allowance::new(Some(Limit { burst: 3.0, every: Duration::from_millis(250) }));
     let mut looks = Allowance::new(Some(Limit { burst: 8.0, every: Duration::from_millis(250) }));
     let mut deaths = Deaths::new();
     // Each resource asked for on this connection: the hash of it, how often.
@@ -2626,6 +2883,11 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         tokio::select! {
             msg = incoming.recv() => match msg.unwrap_or(Ok(None)) {
                 Ok(Some(msg)) => match msg {
+                    ClientMsg::Wanted { object, level } => {
+                        if stars.take() && level <= 6 {
+                            hub(&shared).report_wanted(id, session, object, level);
+                        }
+                    }
                     ClientMsg::Things { action } => {
                         if actions.take() { hub(&shared).thing_action(id, session, action); }
                     }
@@ -2708,12 +2970,33 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                             }
                         }
                     }
+                    ClientMsg::ShovePose { to, contact, seq } => {
+                        let mut h=hub(&shared);
+                        let Some(p)=h.peers.get(&id).filter(|p|p.session==session) else {continue};
+                        let Some((sender,original,token,at))=p.shove_due else {continue};
+                        if (sender,token)!=(to,contact) || at.elapsed()>Duration::from_millis(500)
+                            || h.zone_of(to)!=h.zone_of(id) {continue}
+                        if let Some(q)=h.peers.get(&to).filter(|q|q.session==original)
+                            && accepts_push(p.mod_bits,q.mod_bits) {
+                            let _=q.tx.send(ServerMsg::ShovePose {from:id,contact,seq});
+                            if let Some(p)=h.peers.get_mut(&id) {p.shove_due=None;}
+                        }
+                    }
                     ClientMsg::Impact { impact } => {
                         if !impacts.take() {
                             continue;
                         }
+                        if impact.player_push() {
+                            if impact.shove_id.is_none() || !impact.valid_shove() || last_shove.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) { continue; }
+                            last_shove = Some(std::time::Instant::now());
+                        }
                         let mut impact = bounded_fall(impact);
-                        let (owner, problem) = check_impact(&hub(&shared), id, &impact);
+                        let (owner, problem, original_session) = {
+                            let h = hub(&shared);
+                            let (owner,problem) = check_impact(&h,id,&impact);
+                            let original = if impact.player_push() { h.peers.get(&owner).map(|p|p.session) } else { None };
+                            (owner,problem,original)
+                        };
                         if let Some(problem) = problem {
                             if !problem.is_empty() {
                                 log(format!("#{id}'s impact dropped: {problem}"));
@@ -2728,11 +3011,26 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                                 Ok(Ok(false)) => continue,
                                 Ok(Ok(true)) => (),
                                 _ => {
+                                    if impact.player_push() { continue; }
                                     // Preserve existing damage behaviour but not optional motion.
                                     impact.ragdoll = false;
                                     impact.impulse = [0.;3];
                                 }
                             }
+                        }
+                        if impact.player_push() {
+                            let Some(contact) = impact.shove_id else { continue };
+                            // A resource can yield across a reconnect or zone change.
+                            // Check both generations and deliver under the same lock.
+                            let mut h=hub(&shared);
+                            if h.peers.get(&id).map(|p|p.session)!=Some(session)
+                                || check_impact(&h,id,&impact).1.is_some() { continue; }
+                            if let Some(peer)=h.peers.get_mut(&owner)
+                                && Some(peer.session)==original_session
+                                && peer.tx.send(ServerMsg::Impact {from:id,impact}).is_ok() {
+                                peer.shove_due=Some((id,session,contact,Instant::now()));
+                            }
+                            continue;
                         }
                         impact.damage = impact.damage.clamp(0, 10_000);
                         if send_to(&shared, owner, ServerMsg::Impact { from: id, impact }) && impact.damage > 0 {
@@ -2787,7 +3085,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                         h.peers.get_mut(&id).unwrap().last_enroll=request;
                         let oid=h.next_object;
                         h.next_object+=1;
-                        let object=NetObject{id:oid,owner:id,kind:ObjectKind::Vehicle,model,pos,heading,tag:1,
+                        let object=NetObject { auto_place: false,id:oid,owner:id,kind:ObjectKind::Vehicle,model,pos,heading,tag:1,
                             parked_source:None,street:Some(receipt),paint_epoch:None,paint:None,owner_epoch:0,looks:None};
                         h.objects.insert(oid,object.clone());
                         // Nothing is visible to observers until the original handle has produced a real baseline.
@@ -2983,6 +3281,9 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                             peer.raw_pose=Some((raw,Instant::now()));
                             peer.last_state_seq=Some(state.seq);
                             peer.mobility.sample(state.time, state.flags);
+                            if peer.seat_parent != admitted || !peer.alive || state.flags & crate::proto::flags::IN_VEHICLE == 0 {
+                                peer.wanted = None;
+                            }
                             peer.seat_parent=admitted;
                             let driving=crate::proto::flags::IN_VEHICLE | crate::proto::flags::DRIVER;
                             peer.driver_at=(admitted.is_some() && state.seat == -1 && state.flags & driving == driving).then(Instant::now);
@@ -3023,13 +3324,20 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                                 }
                             }
                             // An old connection for the same player must not reset
-                            // the sequence filter of its live replacement.
+                            // the sequence filter of its live replacement. A
+                            // non-finite position or heading is refused for every
+                            // object: stored, it serializes to JSON null and makes
+                            // each later Welcome undecodable, so nobody could join.
                             if !h.peers.get(&id).is_some_and(|p| p.conn.stable_id() == connection)
-                                || !h.objects.get(&oid).is_some_and(|o| o.owner == id && (o.street.is_none() || (state.vehicle==o.model && state.pos.iter().all(|v|v.is_finite()) && state.heading.is_finite()))) {
+                                || !state.pos.iter().all(|v| v.is_finite()) || !state.heading.is_finite()
+                                || !h.objects.get(&oid).is_some_and(|o| o.owner == id
+                                    && (!o.auto_place || initial_pose(o.pos, o.model, &state))
+                                    && (o.street.is_none() || state.vehicle==o.model)) {
                                 None
                             } else if let Some(seq) = h.object_relays.entry(oid).or_default().accept(id, connection, state.seq) {
                                 state.seq = seq;
                                 let o = h.objects.get_mut(&oid).expect("registered object");
+                                let placed = std::mem::take(&mut o.auto_place);
                                 o.pos = state.pos;
                                 o.heading = state.heading;
                                 let street=o.street.is_some();
@@ -3041,7 +3349,11 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                                         else { &mut h.object_window.pedestrian_updates };
                                     *n = n.saturating_add(1);
                                 }
-                                if street && first {h.tell_zone(h.zone_of(id),id,&ServerMsg::Object{object:h.objects[&oid].clone()});}
+                                // Release waiting replicas even when the first datagram is lost.
+                                if placed || (street && first) {
+                                    h.tell_zone(h.zone_of(id), if placed { 0 } else { id },
+                                        &ServerMsg::Object { object: h.objects[&oid].clone() });
+                                }
                                 let says = Some(said(&state));
                                 let changed = h.object_relays.get_mut(&oid)
                                     .is_some_and(|r| std::mem::replace(&mut r.said, says) != says);
@@ -3077,6 +3389,15 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
     log(format!("#{id} {} {old}out: {ended}", me.name));
     conn.close(0u32.into(), b"bye");
     Ok(())
+}
+
+/// The optional features this server takes up with a game that offered
+/// `offered`. Without wanted levels it leaves out SHARED_WANTED: the game
+/// then keeps the police away, as on a server from before them.
+fn welcome_bits(offered: Option<u32>, wanted: bool) -> Option<u32> {
+    let bits = crate::world::accepted(offered)?;
+    let bits = if wanted { bits } else { bits & !crate::world::SHARED_WANTED };
+    (bits != 0).then_some(bits)
 }
 
 fn join_zone(key: &str, held: Option<(&str, u32)>) -> u32 {
@@ -3119,6 +3440,19 @@ fn depart(shared: &Shared, me: &PlayerInfo, connection: usize, log: &Log) -> boo
 }
 
 #[test]
+fn a_server_without_wanted_levels_leaves_shared_wanted_out() {
+    use crate::world::{COMPACT_POSE, COMPACT_STATE, SHARED_WANTED, SHOVE, offer};
+    let all = offer();
+    assert_eq!(welcome_bits(all, true), all);
+    assert_ne!(welcome_bits(all, true).unwrap() & SHARED_WANTED, 0);
+    assert_eq!(welcome_bits(all, false), Some(SHOVE | COMPACT_POSE | COMPACT_STATE));
+    assert_eq!(welcome_bits(Some(SHARED_WANTED), true), Some(SHARED_WANTED));
+    assert_eq!(welcome_bits(Some(SHARED_WANTED), false), None, "nothing left: as an old server");
+    assert_eq!(welcome_bits(None, true), None);
+    assert!(ServerOptions::default().wanted, "on by default");
+}
+
+#[test]
 fn build_policy_covers_missing_old_equal_newer_and_off() {
     let policy = BuildPolicy::default();
     assert!(!policy.refuse);
@@ -3129,10 +3463,25 @@ fn build_policy_covers_missing_old_equal_newer_and_off() {
     assert!(policy.notice(Some(crate::BUILD)).is_none());
     assert!(policy.notice(Some(crate::BUILD + 1)).is_none());
     assert!(BuildPolicy { min_build: old, ..policy }.notice(Some(old)).is_none());
-    let too_high = BuildPolicy { min_build: u32::MAX, refuse: true };
+    let too_high = BuildPolicy { min_build: u32::MAX, refuse: true, same: false };
     assert!(too_high.notice(Some(crate::BUILD + 1)).is_none());
-    let off = BuildPolicy { min_build: 0, refuse: true };
+    let off = BuildPolicy { min_build: 0, refuse: true, same: false };
     assert!(off.notice(None).is_none() && off.notice(Some(0)).is_none());
+    assert!(policy.other_build(Some(old)).is_none() && policy.other_build(None).is_none(), "any build, unless asked");
+}
+
+#[test]
+fn a_server_for_its_own_build_turns_every_other_away() {
+    let same = BuildPolicy { same: true, ..BuildPolicy::default() };
+    assert!(same.other_build(Some(crate::BUILD)).is_none());
+    for other in [Some(crate::BUILD - 1), Some(crate::BUILD + 1), None] {
+        let said = same.other_build(other).unwrap();
+        assert_eq!(crate::same_build::wanted(&said), Some(crate::BUILD), "{said}");
+    }
+    // One answer only: no second message about an old build.
+    assert!(same.notice(Some(crate::BUILD - 1)).is_none() && same.notice(None).is_none());
+    // A chosen minimum does not open it to other builds.
+    assert!(BuildPolicy { min_build: 0, ..same }.other_build(Some(crate::BUILD + 1)).is_some());
 }
 
 #[test]
@@ -3141,9 +3490,10 @@ fn welcome_keeps_small_bytes_and_spills_a_busy_zone_once_before_changes() {
     let envelope = |objects| ServerMsg::Welcome {
         id: 25, players: vec![PlayerInfo { id: 1, name: "quoted \"text\"".into(), key: "a".repeat(64), fluxer: Some("1".repeat(20)) }],
         world: World::default(), objects, things: None, street_session: Some(123), mod_v1: Some(1), vehicle_looks: Some(true),
+        same_build: None,
         resources: vec![ResourceRef { name: "chat".into(), hash: "b".repeat(64) }],
     };
-    let all: Vec<_> = (0..4992u32).map(|i| NetObject {
+    let all: Vec<_> = (0..4992u32).map(|i| NetObject { auto_place: false,
         id: i + 1, owner: i / 208 + 1, kind: if i % 208 < 96 { ObjectKind::Ped } else { ObjectKind::Vehicle },
         model: 1234567890123456789, pos: [i as f32, 2.125, 3.375], heading: 179.625, tag: 0,
         parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0,

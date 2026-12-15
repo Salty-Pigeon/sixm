@@ -249,6 +249,32 @@ fn hosts_add_functions() {
     assert_eq!(vm.eval("return type(net.on)").unwrap(), json!("function"));
 }
 
+/// What crosses into the host as JSON is walked first: the conversion itself recurses with no limit.
+#[test]
+fn a_value_too_deep_or_too_shared_is_not_turned_into_json() {
+    let (vm, _) = vm();
+    let nest = |levels: usize| format!("(function() local t = 1 for i = 1, {levels} do t = {{t}} end return t end)()");
+    let written = |levels: usize| format!("{}1{}", "[".repeat(levels), "]".repeat(levels));
+    // As deep as a page's messages may be.
+    let deep = nest(32);
+    let expected = written(32);
+    assert_eq!(vm.eval(&format!("return json.encode({deep})")).unwrap(), json!(expected));
+    // Deeper, or a table that holds itself: said, where before the process ended.
+    let deeper = nest(64);
+    let e = vm.eval(&format!("return json.encode({deeper})")).unwrap_err();
+    assert!(e.contains("nested too deeply"), "{e}");
+    assert!(vm.eval(&format!("return {deeper}")).unwrap_err().contains("nested too deeply"));
+    vm.load("t", "ring = {} ring.self = ring").unwrap();
+    assert!(vm.eval("return json.encode(ring)").unwrap_err().contains("nested too deeply"));
+    // One table shared so often that writing it out in full has no end: twenty levels of two make
+    // three million values, and none of it is deeper than the limit.
+    vm.load("t", "shared = {1} for i = 1, 20 do shared = {shared, shared} end").unwrap();
+    let e = vm.eval("return json.encode(shared)").unwrap_err();
+    assert!(e.contains("too much"), "{e}");
+    // Shared a few times is fine, as ever.
+    assert_eq!(vm.eval("local p = {x = 1} return json.encode({p, p, p})").unwrap(), json!(r#"[{"x":1},{"x":1},{"x":1}]"#));
+}
+
 #[test]
 fn resources_do_not_share_globals() {
     let (a, _) = vm();
@@ -298,4 +324,43 @@ fn every_script_we_ship_loads() {
             panic!("{}: {e}", path.display());
         }
     }
+}
+
+#[test]
+fn too_many_timers_at_once_are_refused_until_some_are_gone() {
+    let (vm, _) = vm();
+    // As many as a busy page may want.
+    vm.load(
+        "t",
+        "for i = 1, 1024 do set_timeout(60000, function() end) end",
+    )
+    .unwrap();
+    // One more is refused, and says why.
+    let e = vm
+        .eval("return set_timeout(60000, function() end)")
+        .unwrap_err();
+    assert!(e.contains("too many timers at once (1024)"), "{e}");
+    // One cleared opens room for one more.
+    vm.eval("clear_timer(1)").unwrap();
+    assert_eq!(
+        vm.eval("return set_timeout(0, function() end)").unwrap(),
+        json!(1025)
+    );
+    // Clearing one that is not there opens nothing.
+    vm.eval("clear_timer(1)").unwrap();
+    assert!(vm.eval("return set_interval(10, function() end)").is_err());
+    // One that ran frees its place too.
+    assert!(vm.tick().is_empty());
+    assert_eq!(
+        vm.eval("return set_interval(10, function() end)").unwrap(),
+        json!(1026)
+    );
+    // An interval keeps its place until it is cleared.
+    assert!(vm.tick().is_empty());
+    assert!(vm.eval("return set_timeout(0, function() end)").is_err());
+    vm.eval("clear_timer(1026)").unwrap();
+    assert_eq!(
+        vm.eval("return set_timeout(0, function() end)").unwrap(),
+        json!(1027)
+    );
 }

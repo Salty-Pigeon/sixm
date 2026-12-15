@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use clap::ArgMatches;
 use clap::parser::ValueSource;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::Args;
 use crate::reach::Who;
@@ -24,6 +24,8 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("voice/ui/index.html", include_str!("../resources/voice/ui/index.html")),
     ("voice/ui/voicemap.css", include_str!("../resources/voice/ui/voicemap.css")),
     ("voice/ui/voicemap.js", include_str!("../resources/voice/ui/voicemap.js")),
+    ("voice/ui/voicelist.css", include_str!("../resources/voice/ui/voicelist.css")),
+    ("voice/ui/voicelist.js", include_str!("../resources/voice/ui/voicelist.js")),
     ("weapons/resource.toml", include_str!("../resources/weapons/resource.toml")),
     ("weapons/server.luau", include_str!("../resources/weapons/server.luau")),
     ("weapons/client.luau", include_str!("../resources/weapons/client.luau")),
@@ -117,12 +119,14 @@ pub struct Config {
     introduce: Option<bool>,
     bind: Option<String>,
     max_players: Option<usize>,
+    same_build: Option<bool>,
     min_build: Option<u32>,
     old_builds: Option<OldBuilds>,
     time: Option<String>,
     minute_ms: Option<u32>,
     weather: Option<String>,
     ambient: Option<bool>,
+    wanted: Option<bool>,
     traffic: Option<larp_net::proto::Density>,
     people: Option<larp_net::proto::Density>,
     first_join: Option<bool>,
@@ -135,6 +139,77 @@ pub struct Config {
     list: ListConfig,
     #[serde(default)]
     fluxer: FluxerConfig,
+    #[serde(default)]
+    admin_tag: AdminTagConfig,
+}
+
+/// `[admin_tag]`: what admins show before their name in chat.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct AdminTagConfig {
+    enabled: Option<bool>,
+    text: Option<String>,
+    color: Option<String>,
+    brackets: Option<bool>,
+    bold: Option<bool>,
+}
+
+/// The colours a tag can be given by name (`[admin_tag]` and `/tag colour`).
+pub const COLOURS: &[(&str, [u8; 3])] = &[
+    ("red", [230, 60, 60]),
+    ("orange", [255, 150, 50]),
+    ("yellow", [250, 220, 80]),
+    ("green", [90, 210, 110]),
+    ("blue", [80, 150, 255]),
+    ("purple", [170, 110, 240]),
+    ("pink", [245, 120, 200]),
+    ("white", [245, 245, 245]),
+    ("grey", [160, 160, 160]),
+];
+
+/// The longest a tag's word may be, in characters.
+pub const TAG_LENGTH: usize = 16;
+
+/// The admins' tag in chat, as `[admin_tag]` sets it: what the chat resource
+/// gets from `chat.admin_tag()`, with the colours it may be given by name.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct AdminTag {
+    pub enabled: bool,
+    pub text: String,
+    pub color: [u8; 3],
+    pub brackets: bool,
+    pub bold: bool,
+    pub colours: std::collections::BTreeMap<&'static str, [u8; 3]>,
+    pub length: usize,
+}
+
+impl Default for AdminTag {
+    fn default() -> Self {
+        AdminTag {
+            enabled: true,
+            text: "Admin".into(),
+            color: COLOURS[0].1,
+            brackets: true,
+            bold: false,
+            colours: COLOURS.iter().copied().collect(),
+            length: TAG_LENGTH,
+        }
+    }
+}
+
+/// A colour by name (`red`) or as `#rrggbb`.
+pub fn colour(s: &str) -> Option<[u8; 3]> {
+    let s = s.trim().to_ascii_lowercase();
+    let s = if s == "gray" { "grey".to_owned() } else { s };
+    if let Some(&(_, c)) = COLOURS.iter().find(|(name, _)| *name == s) {
+        return Some(c);
+    }
+    let hex = s.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
 }
 
 /// `[fluxer]`. A game server needs no Fluxer secret (the server list holds
@@ -161,6 +236,44 @@ struct ListConfig {
 }
 
 impl Config {
+    /// `[admin_tag]` checked: a colour it can't read or a word that is
+    /// empty, too long or has control characters stops the start.
+    pub fn admin_tag(&self) -> Result<AdminTag, String> {
+        let t = &self.admin_tag;
+        let mut tag = AdminTag::default();
+        if let Some(on) = t.enabled {
+            tag.enabled = on;
+        }
+        if let Some(text) = &t.text {
+            let text = text.trim();
+            if text.is_empty()
+                || text.chars().count() > TAG_LENGTH
+                || text.chars().any(char::is_control)
+            {
+                return Err(format!(
+                    "[admin_tag] text: 1 to {TAG_LENGTH} characters, on one line"
+                ));
+            }
+            tag.text = text.to_owned();
+        }
+        if let Some(c) = &t.color {
+            tag.color = colour(c).ok_or_else(|| {
+                let names: Vec<&str> = COLOURS.iter().map(|(n, _)| *n).collect();
+                format!(
+                    "[admin_tag] color: {} or \"#rrggbb\", not \"{c}\"",
+                    names.join(", ")
+                )
+            })?;
+        }
+        if let Some(b) = t.brackets {
+            tag.brackets = b;
+        }
+        if let Some(b) = t.bold {
+            tag.bold = b;
+        }
+        Ok(tag)
+    }
+
     /// Whether a newer build may replace bundled resource files the host didn't change.
     pub fn updates_resources(&self) -> bool {
         self.update_resources.unwrap_or(true)
@@ -190,6 +303,13 @@ pub fn read(path: &Path, asked: bool) -> Result<Option<Config>, String> {
     }
 }
 
+/// Whether only this server's own build gets in: as the host set it, else
+/// yes, unless they chose which older builds are welcome (`min_build`). For
+/// after [`apply`].
+pub fn same_build(args: &Args, given: &ArgMatches) -> bool {
+    args.same_build.unwrap_or(given.value_source("min_build") != Some(ValueSource::CommandLine))
+}
+
 /// Puts `c`'s settings into `args` where the command line gave none.
 pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
     let flag = |id: &str| given.value_source(id) == Some(ValueSource::CommandLine);
@@ -204,6 +324,13 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
     }
     take!(bind);
     take!(max_players);
+    if c.same_build.is_some() && !flag("same_build") {
+        args.same_build = c.same_build;
+    }
+    // A host who chose which older builds are welcome keeps that.
+    if args.same_build.is_none() && c.min_build.is_some() {
+        args.same_build = Some(false);
+    }
     take!(min_build);
     take!(old_builds);
     take!(time);
@@ -223,6 +350,11 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
         && !flag("no_ambient")
     {
         args.no_ambient = !a;
+    }
+    if let Some(w) = c.wanted
+        && !flag("no_wanted")
+    {
+        args.no_wanted = !w;
     }
     if let Some(u) = c.update_resources
         && !flag("no_update_resources")
@@ -299,6 +431,66 @@ fn with_setting(text: &str, key: &str, value: &str) -> String {
     lines.join("\n") + "\n"
 }
 
+/// How long a rename waits for another process that holds the old file open for a moment.
+const RENAME_TRIES: usize = 10;
+const RENAME_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Writes `text` to `path` whole or not at all: beside it first, then renamed
+/// over it, as the bans are kept. A crash, a power cut or a full disk halfway
+/// leaves the old file as it was. On Windows the rename is refused while
+/// another process holds the old file open, which a virus scanner does for a
+/// moment after the file was written; that one refusal is waited out, and
+/// anything else is said at once.
+fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut beside = path.as_os_str().to_os_string();
+    beside.push(".new");
+    let beside = Path::new(&beside);
+    let mut file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(beside)
+    {
+        Ok(file) => file,
+        // One a run that died between the two steps left behind.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            std::fs::remove_file(beside)?;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(beside)?
+        }
+        Err(e) => return Err(e),
+    };
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(beside);
+        return Err(e);
+    }
+    let mut settled = std::fs::rename(beside, path);
+    if cfg!(windows) {
+        for _ in 0..RENAME_TRIES {
+            // Access denied (5) and a sharing violation (32): someone has the old file for a moment.
+            if !settled
+                .as_ref()
+                .is_err_and(|e| matches!(e.raw_os_error(), Some(5) | Some(32)))
+            {
+                break;
+            }
+            std::thread::sleep(RENAME_WAIT);
+            settled = std::fs::rename(beside, path);
+        }
+    }
+    if let Err(e) = settled {
+        let _ = std::fs::remove_file(beside);
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// Keeps who can join (and the name) in the settings file, if there is one.
 pub fn save(path: &Path, who: Who, name: Option<&str>) -> Result<(), String> {
     let say = |e: String| format!("{}: {e}", path.display());
@@ -308,7 +500,7 @@ pub fn save(path: &Path, who: Who, name: Option<&str>) -> Result<(), String> {
     }
     // Never leave a file the next start would refuse.
     toml::from_str::<Config>(&text).map_err(|e| say(e.to_string()))?;
-    std::fs::write(path, text).map_err(|e| say(e.to_string()))
+    write_whole(path, &text).map_err(|e| say(e.to_string()))
 }
 
 /// The keys in an admins file (none if it is missing).
@@ -334,7 +526,7 @@ pub fn add_admin(path: &Path, key: &str, name: &str) -> Result<(), String> {
     // A line of its own, whatever the name holds: another line would be another admin.
     let name: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     text.push_str(&format!("{key}  # {name}\n"));
-    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+    write_whole(path, &text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Takes `key`'s lines out of the admins file.
@@ -349,7 +541,7 @@ pub fn remove_admin(path: &Path, key: &str) -> Result<(), String> {
         .filter(|l| l.split('#').next().unwrap_or("").trim().to_lowercase() != key)
         .map(|l| format!("{l}\n"))
         .collect();
-    std::fs::write(path, kept).map_err(|e| format!("{}: {e}", path.display()))
+    write_whole(path, &kept).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Writes what a new server needs into `dir`: `server.toml`, `admins.txt`
@@ -421,6 +613,49 @@ mod tests {
     }
 
     #[test]
+    fn the_admin_tag_defaults_to_a_red_admin_and_bad_values_stop_the_start() {
+        let none: Config = toml::from_str("").unwrap();
+        let tag = none.admin_tag().unwrap();
+        assert_eq!(tag, AdminTag::default());
+        assert_eq!(
+            (
+                tag.enabled,
+                tag.text.as_str(),
+                tag.color,
+                tag.brackets,
+                tag.bold
+            ),
+            (true, "Admin", [230, 60, 60], true, false)
+        );
+        let set: Config = toml::from_str("[admin_tag]\nenabled = false\ntext = \" Dev \"\ncolor = \"#3080FF\"\nbrackets = false\nbold = true\n").unwrap();
+        let tag = set.admin_tag().unwrap();
+        assert_eq!(
+            (
+                tag.enabled,
+                tag.text.as_str(),
+                tag.color,
+                tag.brackets,
+                tag.bold
+            ),
+            (false, "Dev", [0x30, 0x80, 0xff], false, true)
+        );
+        assert_eq!(colour("Blue"), Some([80, 150, 255]));
+        assert_eq!(colour("gray"), colour("grey"));
+        for bad in ["\"#12345\"", "\"#gggggg\"", "\"crimson\""] {
+            let c: Config = toml::from_str(&format!("[admin_tag]\ncolor = {bad}\n")).unwrap();
+            assert!(c.admin_tag().unwrap_err().contains("color"), "{bad}");
+        }
+        for bad in ["\"\"", "\"   \"", "\"ABCDEFGHIJKLMNOPQ\""] {
+            let c: Config = toml::from_str(&format!("[admin_tag]\ntext = {bad}\n")).unwrap();
+            assert!(c.admin_tag().is_err(), "{bad}");
+        }
+        assert!(
+            toml::from_str::<Config>("[admin_tag]\ncolour = \"red\"\n").is_err(),
+            "an unknown key"
+        );
+    }
+
+    #[test]
     fn population_limits_and_overrides() {
         let (defaults, _) = parse(&["sixm-server"]);
         assert_eq!((defaults.traffic.value(), defaults.people.value()), (0.6, 1.0));
@@ -441,16 +676,34 @@ mod tests {
         assert_eq!(a.max_players, 5, "the flag wins");
         assert_eq!(a.bind, "0.0.0.0:30120");
         assert!(a.weather.is_none() && !a.no_ambient && a.list.is_none());
+        assert!(!a.no_wanted, "wanted levels are on by default");
 
         let c: Config = toml::from_str("weather = \"rain\"\nambient = false\n[list]\nenabled = true\nname = \"x\"\ntags = [\"a\", \"b\"]\n").unwrap();
         let (mut a, m) = parse(&["sixm-server"]);
         apply(&mut a, &m, c);
         assert_eq!(a.weather.as_deref(), Some("rain"));
         assert!(a.no_ambient);
+        assert!(!a.no_wanted, "no `wanted` line: on");
         assert_eq!(a.list.as_deref(), Some(larp_net::list::DEFAULT_LIST));
         assert_eq!((a.name.as_str(), a.tags.as_str()), ("x", "a,b"));
 
         assert!(toml::from_str::<Config>("bnid = \"x\"").is_err(), "a misspelt setting is an error, not ignored");
+    }
+
+    #[test]
+    fn wanted_levels_are_on_unless_the_file_or_a_flag_says_off() {
+        let no_wanted = |line: &[&str], text: &str| {
+            let (mut a, m) = parse(line);
+            apply(&mut a, &m, toml::from_str(text).unwrap());
+            a.no_wanted
+        };
+        let server = ["sixm-server"];
+        assert!(!no_wanted(&server, ""));
+        assert!(!no_wanted(&server, TEMPLATE));
+        assert!(!no_wanted(&server, "wanted = true"));
+        assert!(no_wanted(&server, "wanted = false"));
+        assert!(no_wanted(&["sixm-server", "--no-wanted"], "wanted = true"), "the flag wins");
+        assert!(toml::from_str::<Config>("wanted = 1").is_err());
     }
 
     #[test]
@@ -468,6 +721,27 @@ mod tests {
         assert_eq!(settings(&["sixm-server", "--min-build", "0", "--old-builds", "warn"], file), (0, OldBuilds::Warn));
         assert!(toml::from_str::<Config>("old_builds = \"block\"").is_err());
         assert!(toml::from_str::<Config>("min_build = -1").is_err());
+    }
+
+    #[test]
+    fn one_build_for_everyone_unless_the_host_chose_older_ones() {
+        let same = |line: &[&str], text: &str| {
+            let (mut a, m) = parse(line);
+            apply(&mut a, &m, toml::from_str(text).unwrap());
+            same_build(&a, &m)
+        };
+        let server = ["sixm-server"];
+        assert!(same(&server, ""));
+        assert!(same(&server, TEMPLATE), "a new server lets in its own build only");
+        assert!(!same(&server, "same_build = false"));
+        // Choosing older builds, in the file or by flag, keeps them welcome.
+        assert!(!same(&server, "min_build = 0"));
+        assert!(!same(&["sixm-server", "--min-build", "190"], ""));
+        assert!(same(&server, "min_build = 190\nsame_build = true"), "unless both are set");
+        assert!(same(&["sixm-server", "--same-build", "true"], "same_build = false"), "the flag wins");
+        assert!(!same(&["sixm-server", "--same-build", "false"], "same_build = true"));
+        assert!(same(&["sixm-server", "--same-build", "true"], "min_build = 0"));
+        assert!(toml::from_str::<Config>("same_build = \"yes\"").is_err());
     }
 
     #[test]
@@ -507,6 +781,73 @@ mod tests {
         std::fs::write(&f, TEMPLATE).unwrap();
         save(&f, Who::Home, None).unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), TEMPLATE.replace("\r\n", "\n"), "nothing else moves");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_is_written_whole_or_not_at_all() {
+        let dir = std::env::temp_dir().join(format!("sixm-whole-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("server.toml");
+        std::fs::write(&f, "before").unwrap();
+        write_whole(&f, "after").unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "after");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "nothing is left beside it"
+        );
+        // A half file a run that died between the two steps left behind is no reason to refuse.
+        let beside = dir.join("server.toml.new");
+        std::fs::write(&beside, "hal").unwrap();
+        write_whole(&f, "third").unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "third");
+        assert!(!beside.exists());
+        // Where the rename cannot land, the old file stays and nothing is left behind.
+        let blocked = dir.join("blocked");
+        std::fs::create_dir_all(blocked.join("inside")).unwrap();
+        assert!(write_whole(&blocked, "no").is_err());
+        assert!(!dir.join("blocked.new").exists());
+        assert!(blocked.join("inside").exists());
+        // The admins file goes the same way: an admin added, the file whole, nothing beside it.
+        let admins = dir.join("admins.txt");
+        add_admin(&admins, "abc123", "Ada").unwrap();
+        add_admin(&admins, "def456", "Grace").unwrap();
+        remove_admin(&admins, "abc123").unwrap();
+        assert_eq!(
+            read_admins(&admins).into_iter().collect::<Vec<_>>(),
+            ["def456"]
+        );
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            3,
+            "the settings, the blocked folder and the admins file"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_process_holds_is_written_once_it_lets_go() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("sixm-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("server.toml");
+        std::fs::write(&f, "before").unwrap();
+        // Another process holding the old file without sharing, as a virus scanner does for a moment.
+        let held = f.clone();
+        let other = std::thread::spawn(move || {
+            let _open = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&held)
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        });
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        write_whole(&f, "after").unwrap();
+        other.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "after");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
