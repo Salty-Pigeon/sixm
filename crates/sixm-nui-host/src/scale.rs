@@ -42,6 +42,58 @@ fn with_player_size(zoom: f64, percent: Option<u32>) -> f64 {
     (zoom * f64::from(p) / 100.0).clamp(0.25, 5.0)
 }
 
+/// GameRoo fork: a game window Windows scales for (DPI-unaware, display
+/// scale above 100%) is drawn at 96 DPI and stretched, and so is everything
+/// drawn into it: our panes too. Their size is then in the window's own
+/// pixels, and the zoom is divided by the stretch, so a page comes out as
+/// big as on a game that isn't stretched.
+fn unstretched(zoom: f64, stretch: f64) -> f64 {
+    let stretch = if stretch.is_finite() && stretch >= 1.0 { stretch } else { 1.0 };
+    (zoom / stretch).clamp(0.25, 5.0)
+}
+
+/// How much Windows stretches `stretch_of`'s sizes: on-screen over own.
+pub fn stretch_of(screen: (i32, i32), own: (i32, i32)) -> f64 {
+    if own.0 <= 0 || screen.0 <= 0 {
+        return 1.0;
+    }
+    let s = f64::from(screen.0) / f64::from(own.0);
+    // Rounding in either size: under 1% is no stretch.
+    if s < 1.01 { 1.0 } else { s }
+}
+
+/// The game's client area as it is on the screen (this thread is
+/// per-monitor aware) and in the window's own pixels (its own DPI mode),
+/// which differ when Windows stretches it.
+#[cfg(windows)]
+pub fn client_sizes(game: windows_sys::Win32::Foundation::HWND) -> Option<((i32, i32), (i32, i32))> {
+    use windows_sys::Win32::{
+        Foundation::RECT,
+        UI::{
+            HiDpi::{GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext},
+            WindowsAndMessaging::GetClientRect,
+        },
+    };
+    let mut screen = RECT::default();
+    let mut own = RECT::default();
+    // SAFETY: plain reads of a window's size; the thread's DPI mode is put back.
+    unsafe {
+        if GetClientRect(game, &mut screen) == 0 {
+            return None;
+        }
+        let context = GetWindowDpiAwarenessContext(game);
+        let old = if context.is_null() { std::ptr::null_mut() } else { SetThreadDpiAwarenessContext(context) };
+        let ok = GetClientRect(game, &mut own) != 0;
+        if !old.is_null() {
+            SetThreadDpiAwarenessContext(old);
+        }
+        if !ok || old.is_null() {
+            own = screen;
+        }
+    }
+    Some(((screen.right, screen.bottom), (own.right, own.bottom)))
+}
+
 /// SixM's data folder, where `ui-scale.txt` lives.
 fn data_dir() -> Option<std::path::PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA")?;
@@ -104,7 +156,9 @@ impl MenuScale {
         })
     }
 
-    pub fn update(&mut self, client: (i32, i32)) {
+    /// `client`: the game's client area on the screen; `stretch`: how much
+    /// Windows stretches it (`stretch_of`), 1 when it doesn't.
+    pub fn update(&mut self, client: (i32, i32), stretch: f64) {
         if self.read.is_none_or(|at| at.elapsed() >= REREAD) {
             self.size = player_size();
             self.read = Some(std::time::Instant::now());
@@ -121,10 +175,10 @@ impl MenuScale {
                     resource_zoom(client, raster)
                 }
             {
-                let zoom = with_player_size(zoom, self.size);
+                let zoom = unstretched(with_player_size(zoom, self.size), stretch);
                 if self.last != Some(zoom) && self.controller.SetZoomFactor(zoom).is_ok() {
                     self.last = Some(zoom);
-                    self.note(client, raster, zoom);
+                    self.note(client, raster, zoom, stretch);
                 }
             }
         }
@@ -133,7 +187,7 @@ impl MenuScale {
     /// Writes what was chosen once, for working out a wrong size
     /// (`nui-scale.txt` for SixM's pages, `nui-scale-resource.txt` for a
     /// resource's, beside `ui-scale.txt`).
-    fn note(&mut self, client: (i32, i32), raster: f64, zoom: f64) {
+    fn note(&mut self, client: (i32, i32), raster: f64, zoom: f64, stretch: f64) {
         if self.noted {
             return;
         }
@@ -143,11 +197,11 @@ impl MenuScale {
             let _ = std::fs::write(
                 dir.join(file),
                 format!(
-                    "client {}x{}, windows scale {raster}, zoom {zoom}, ui size {:?}, so 1 css px = {} screen px\n",
+                    "client {}x{}, windows scale {raster}, stretched by Windows {stretch}, zoom {zoom}, ui size {:?}, so 1 css px = {} screen px\n",
                     client.0,
                     client.1,
                     self.size,
-                    raster * zoom
+                    raster * zoom * stretch
                 ),
             );
         }
@@ -156,7 +210,21 @@ impl MenuScale {
 
 #[cfg(test)]
 mod tests {
-    use super::{menu_zoom, resource_zoom};
+    use super::{menu_zoom, resource_zoom, stretch_of, unstretched};
+
+    #[test]
+    fn a_stretched_game_gets_the_same_css_size() {
+        // 2560x1440 on the screen, 1707x960 in a DPI-unaware window at 150%.
+        let s = stretch_of((2560, 1440), (1707, 960));
+        assert!((s - 1.4997).abs() < 0.001);
+        let zoom = unstretched(resource_zoom((2560, 1440), 1.0).unwrap(), s);
+        // The page is laid out 1920 css px wide, as on an unstretched 1440p game.
+        assert!((1707.0 / zoom - 1920.0).abs() < 2.0);
+        assert_eq!(stretch_of((2560, 1440), (2560, 1440)), 1.0);
+        assert_eq!(stretch_of((2560, 1440), (0, 0)), 1.0);
+        assert_eq!(unstretched(1.5, 1.0), 1.5);
+        assert_eq!(unstretched(1.5, f64::NAN), 1.5);
+    }
 
     #[test]
     fn resource_pages_scale_from_1080p_like_sixms() {

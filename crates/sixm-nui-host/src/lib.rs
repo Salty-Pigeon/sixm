@@ -39,7 +39,6 @@ mod runtime {
         core::{Interface, PCWSTR, PWSTR, w},
     };
     use windows_sys::Win32::{
-        Foundation::RECT,
         Graphics::Gdi::ScreenToClient,
         System::LibraryLoader::{
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN,
@@ -297,6 +296,7 @@ mod runtime {
             &mut self,
             hwnd: HWND,
             size: (i32, i32),
+            stretch: f64,
             surface: &Surface,
         ) -> windows::core::Result<()> {
             let mut pos = windows_sys::Win32::Foundation::POINT::default();
@@ -309,7 +309,11 @@ mod runtime {
             {
                 return self.clear(surface);
             }
-            let pos = POINT { x: pos.x, y: pos.y };
+            // The cursor is in screen pixels, the page in the window's own.
+            let pos = POINT {
+                x: (f64::from(pos.x) / stretch) as i32,
+                y: (f64::from(pos.y) / stretch) as i32,
+            };
             if !left {
                 self.armed = true;
             }
@@ -524,6 +528,8 @@ mod runtime {
                 let mut pointer = Pointer::default();
                 let mut focused = false;
                 let mut size = (0, 0);
+                let mut screen = (0, 0);
+                let mut stretch = 1.0;
                 let mut scale = super::scale::MenuScale::new(&surface.controller, false);
                 let created = Instant::now();
                 loop {
@@ -595,11 +601,14 @@ mod runtime {
                     let minimized = IsIconic(hwnd.0) != 0;
                     let active =
                         !minimized && GetAncestor(GetForegroundWindow(), GA_ROOT) == hwnd.0;
-                    let mut bounds = RECT::default();
-                    if GetClientRect(hwnd.0, &mut bounds) != 0
-                        && (bounds.right, bounds.bottom) != size
+                    // GameRoo fork: in the window's own pixels (Windows
+                    // stretches a DPI-unaware game's, ours with it).
+                    if let Some((on_screen, own)) = super::scale::client_sizes(hwnd.0)
+                        && (on_screen, own) != (screen, size)
                     {
-                        size = (bounds.right, bounds.bottom);
+                        screen = on_screen;
+                        stretch = super::scale::stretch_of(screen, own);
+                        size = own;
                         surface.size(size.0, size.1)?;
                     }
                     let show = visible
@@ -609,7 +618,7 @@ mod runtime {
                         && size.0 > 0
                         && size.1 > 0;
                     if show && let Some(scale) = &mut scale {
-                        scale.update(size);
+                        scale.update(screen, stretch);
                     }
                     let input = show && active;
                     accepting.store(input, Ordering::Release);
@@ -618,7 +627,7 @@ mod runtime {
                         shown = show;
                     }
                     if input {
-                        pointer.sample(hwnd, size, &surface)?;
+                        pointer.sample(hwnd, screen, stretch, &surface)?;
                     } else {
                         // Drop any mouse-down state on blur. The menu still
                         // tracks the host z-order without stealing focus.

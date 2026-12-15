@@ -20,7 +20,7 @@ use webview2_com::{
 };
 use windows::core::{Interface, PCWSTR, PWSTR, w};
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, RECT},
+    Foundation::{HWND, LPARAM},
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         HiDpi::{
@@ -375,11 +375,14 @@ fn make_page(
     })
 }
 fn resize(p: &mut Page, game: HWND, visible: bool) {
-    let mut rect = RECT::default();
-    if unsafe { GetClientRect(game, &mut rect) } == 0 {
+    // GameRoo fork: in the window's own pixels, which Windows stretches for
+    // a DPI-unaware game (mixed hosting doesn't stop that: the pane was
+    // drawn 1.5 times too big at 150%, cut off at the right and bottom).
+    let Some((screen, own)) = crate::scale::client_sizes(game) else {
         return;
-    }
-    let dims = (rect.right.max(1), pane_height(rect.bottom,p.top_console));
+    };
+    let stretch = crate::scale::stretch_of(screen, own);
+    let dims = (own.0.max(1), pane_height(own.1, p.top_console));
     if p.sz != dims {
         unsafe {
             SetWindowPos(
@@ -400,7 +403,7 @@ fn resize(p: &mut Page, game: HWND, visible: bool) {
     }
     if visible && let Some(scale) = &mut p.scale {
         // Even the quarter-height console uses the full game's text scale.
-        scale.update((rect.right, rect.bottom));
+        scale.update(screen, stretch);
     }
     if visible != p.shown {
         // Remove the native pane from the compositor before asking WebView
