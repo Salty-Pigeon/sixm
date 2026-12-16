@@ -30,6 +30,7 @@ pub(crate) fn hub(name: &str, servers: Vec<String>) -> Hub {
         max_file_mib: 1,
         accounts: true,
         registration_open: true,
+        community_webhook: None,
         source: None,
     };
     let at = serve::spawn(config).unwrap();
