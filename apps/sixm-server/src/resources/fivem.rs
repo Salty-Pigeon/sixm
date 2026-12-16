@@ -195,6 +195,7 @@ fn load_mode(dir: &Path, name: &str, checking: bool) -> Result<(Manifest, Fx), S
         ui_page: page,
         autostart: true,
         voice: None,
+        wanted: None,
     };
     Ok((manifest, Fx { said, texts, notes: x.notes }))
 }

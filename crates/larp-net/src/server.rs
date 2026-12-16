@@ -710,6 +710,8 @@ struct Hub {
     held: bool,
     /// [`ServerOptions::wanted`].
     wanted: bool,
+    /// A running resource turned wanted levels off ([`Handle::set_resource_wanted`]).
+    resource_no_wanted: bool,
     /// [`ServerOptions::idle`].
     idle: bool,
     /// [`ServerOptions::compact_voice`].
@@ -1884,6 +1886,14 @@ impl Handle {
         }
     }
 
+    /// Whether the running resources allow wanted levels (`wanted = false`
+    /// in a resource's manifest turns them off while it runs). It joins
+    /// [`ServerOptions::wanted`] in each welcome, so it holds for players
+    /// who join from now: those already in keep what their welcome said.
+    pub fn set_resource_wanted(&self, on: bool) {
+        hub(&self.hub).resource_no_wanted = !on;
+    }
+
     /// Players stop resource `name`.
     pub fn stop_resource(&self, name: &str) {
         if hub(&self.hub).resources.remove(name).is_some() {
@@ -1952,6 +1962,7 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
         resources: BTreeMap::new(),
         held: options.held,
         wanted: options.wanted,
+        resource_no_wanted: false,
         idle: options.idle,
         compact_voice: options.compact_voice,
         things: Default::default(),
@@ -3152,7 +3163,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         let count = others.len() + 1;
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let has_chat = resources.iter().any(|r| r.name == "chat");
-        let bits = welcome_bits(mod_v1, h.wanted, h.compact_voice);
+        let bits = welcome_bits(mod_v1, h.wanted && !h.resource_no_wanted, h.compact_voice);
         let mut welcome = ServerMsg::Welcome {
             id: h.ids.get(&key).copied().unwrap_or(h.next_id), players: others, world: h.world_now(),
             objects: Vec::new(), resources, street_session, things, mod_v1: bits, vehicle_looks: Some(true),

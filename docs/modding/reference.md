@@ -17,6 +17,7 @@ Make a folder with 1–48 ASCII letters, digits, hyphens or underscores. Its `re
 | `files` | Extra client text paths without a page; with a page these become browser assets instead. Files alone do not start a client VM. | `files = ["ui/main.css"]` |
 | `ui_page` | Optional local HTML entry, packed automatically. See [NUI](../../NUI.md). | `ui_page = "ui/index.html"` |
 | `autostart` | Boolean, true by default. If false, use the server console to start. | `autostart = false` |
+| `wanted` | GameRoo fork. Boolean. `false`: no wanted levels or police while this resource runs, whatever the host's `wanted` in server.toml says. It reaches players as they join, so one already in keeps their police until they rejoin. `true` or no line leaves it to the host. | `wanted = false` |
 | `voice` | Required table only for the folder named `voice`, which also needs a client script. All three distances required, nondecreasing, 1–120 metres. | `[voice]` |
 | `voice.whisper_m` | First distance, under that table. | `whisper_m = 3.0` |
 | `voice.normal_m` | Middle distance. | `normal_m = 12.0` |

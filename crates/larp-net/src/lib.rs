@@ -2525,6 +2525,20 @@ mod tests {
     }
 
     #[test]
+    fn a_resource_can_turn_wanted_off_for_those_who_join_from_then() {
+        let (_rt, server, addr) = serve();
+        let join = |n| Client::connect(&addr, n, Identity::generate().unwrap()).unwrap();
+        let wanted = |c: &Client| wait_for(c, |v| v.id.is_some()).mod_bits & world::SHARED_WANTED != 0;
+        assert!(wanted(&join("before")));
+        server.handle().set_resource_wanted(false);
+        let c = join("during");
+        assert!(!wanted(&c), "the game keeps the police away");
+        assert_ne!(c.view().mod_bits & world::COMPACT_STATE, 0, "the other features stay");
+        server.handle().set_resource_wanted(true);
+        assert!(wanted(&join("after")));
+    }
+
+    #[test]
     fn active_driver_keeps_vehicle_against_repeated_takes_until_exit() {
         let (_rt,_server,addr)=serve();
         let join=|n| Client::connect(&addr,n,Identity::generate().unwrap()).unwrap();

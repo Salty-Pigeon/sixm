@@ -79,6 +79,16 @@ files = ["ui/index.html", "ui/app.css", "ui/app.js", "data/tracks.json"]`}</Code
             </>,
           ],
           [
+            <code key="k">wanted</code>,
+            "boolean",
+            <>
+              GameRoo servers. With false, there are no wanted levels or police
+              while this resource runs, whatever the host’s{" "}
+              <code key="c">server.toml</code> says. It reaches players as they
+              join.
+            </>,
+          ],
+          [
             <code key="k">[voice]</code>,
             "table",
             <>

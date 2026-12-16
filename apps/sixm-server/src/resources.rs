@@ -99,6 +99,10 @@ struct Manifest {
     autostart: bool,
     #[serde(default)]
     voice: Option<VoiceManifest>,
+    /// `false`: no wanted levels or police while this resource runs,
+    /// whatever server.toml says. `true` (or no line) leaves it to the host.
+    #[serde(default)]
+    wanted: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -1163,6 +1167,7 @@ impl Host {
         match self.running.remove(name) {
             Some(r) => {
                 if name == VOICE_RESOURCE { self.handle.set_voice_policy(None); }
+                self.refresh_wanted();
                 // Not called from here on, not even by its own stopping.
                 self.calls.withdraw(name);
                 r.lease.seal();
@@ -1278,6 +1283,7 @@ impl Host {
                 );
                 r.db.activate();
                 self.running.insert(name.to_owned(), r);
+                self.refresh_wanted();
                 // Only now: a resource that failed to start was never callable.
                 self.calls.publish(&self.running[name].vm);
                 self.refresh_commands();
@@ -1298,6 +1304,13 @@ impl Host {
         if let Some(a) = &self.accounts {
             a.flush_soon();
         }
+    }
+
+    /// Wanted levels are off while any running resource's manifest says
+    /// `wanted = false` (for players who join from then on).
+    fn refresh_wanted(&self) {
+        let off = self.running.values().any(|r| r.manifest.wanted == Some(false));
+        self.handle.set_resource_wanted(!off);
     }
 
     fn refresh_commands(&self) {

@@ -1595,6 +1595,40 @@ fn equipment_categories_are_navigation_not_grants() {
     assert_eq!(vm.eval("return grants").unwrap(), json!(1));
 }
 
+/// `wanted = false` in a manifest: no wanted levels while that resource runs,
+/// though the host left them on. A manifest without the line changes nothing.
+#[test]
+fn a_resource_manifest_turns_wanted_levels_off_while_it_runs() {
+    let root = std::env::temp_dir().join(format!("sixm-no-wanted-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for (name, manifest) in [("calm", "wanted = false\nserver_scripts = [\"s.luau\"]\n"), ("usual", "server_scripts = [\"s.luau\"]\n")] {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("resource.toml"), manifest).unwrap();
+        std::fs::write(dir.join("s.luau"), "").unwrap();
+    }
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let r = Resources::start(&server, root.clone(), Admins::default(), |_| {});
+    let addr = server.addr.to_string();
+    let wanted = |name: &str| {
+        let c = Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+        until("the welcome", || c.view().id.is_some());
+        c.view().mod_bits & larp_net::world::SHARED_WANTED != 0
+    };
+    until("the resources start", || r.console("resources").contains("usual : running"));
+    assert!(!wanted("one"), "calm runs: {}", r.console("resources"));
+    assert!(r.console("stop usual").contains("stopped"));
+    assert!(!wanted("two"), "another resource stopping changes nothing");
+    assert!(r.console("stop calm").contains("stopped"));
+    assert!(wanted("three"), "calm stopped: the host's setting again");
+    assert!(r.console("start calm").contains("started"));
+    assert!(!wanted("four"));
+    assert!(toml::from_str::<Manifest>("wanted = 0").is_err());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Waits until `ok`, 10 s at most.
 fn until(what: &str, mut ok: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(10);
