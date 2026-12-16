@@ -531,3 +531,19 @@ Run it on any Linux or Windows box behind Caddy, which takes care of HTTPS. `app
 - a `Caddyfile`;
 - the Windows service equivalent;
 - the steps to point your game servers at it: `--list https://hub… --public host:port`.
+
+## Windows publisher verification
+
+The hub signature authenticates the release manifest to GameRoo. Windows checks
+the EXE separately through Authenticode. Use a publicly trusted code-signing
+certificate or hosted signing service for the final Windows package and the
+launcher updates. Timestamp signatures and verify the publisher and status with
+`Get-AuthenticodeSignature` before generating hashes and signing the manifest.
+Update the unsigned notice in the hub page when a verified package is published.
+Verify the downloaded EXE against the published SHA-256 and publisher again.
+
+For a Chrome warning, record its exact wording, download URL and release hash.
+Check the site's [Security Issues report](https://support.google.com/webmasters/answer/9044101)
+and follow [Google's software guidelines](https://developers.google.com/search/docs/monitor-debug/security/malware).
+Resolve findings before requesting review. An uncommon download can still
+trigger a warning even with a valid signature.
