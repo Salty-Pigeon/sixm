@@ -38,6 +38,9 @@ const STYLE_OBJECTIVE: u32 = 0x1857_A152;
 /// the sprite gives the icon, and on the objective style it turns pink.
 const STYLE_RACE: u32 = 0xC277_C3A0;
 const SPRITE_RACE: u32 = 0x7FEC_961B;
+/// `blip_style_store`: the style the game gives its own shops, and the one a
+/// script's icon is put on. Seen in the game with five icons, 2026-12-16.
+const STYLE_STORE: u32 = 0xFF09_764C;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -54,6 +57,9 @@ pub(crate) enum Kind {
     /// Where a race organizer stands: the race's blip, with no marker on
     /// the ground (the person there is the marker).
     Organizer,
+    /// Any place a script wants on the map: a plain point, or the icon the
+    /// mark names.
+    Place,
 }
 
 impl Kind {
@@ -65,6 +71,7 @@ impl Kind {
             "grid" => Kind::Grid,
             "start" => Kind::Start,
             "organizer" => Kind::Organizer,
+            "place" => Kind::Place,
             _ => return None,
         })
     }
@@ -85,7 +92,7 @@ impl Kind {
     fn style(self) -> u32 {
         match self {
             Kind::Next | Kind::After | Kind::Finish | Kind::Grid => STYLE_OBJECTIVE,
-            Kind::Start | Kind::Organizer => STYLE_RACE,
+            Kind::Start | Kind::Organizer | Kind::Place => STYLE_RACE,
         }
     }
 
@@ -198,7 +205,10 @@ pub(crate) fn style_command<'a>(m: &Mod, w: impl Iterator<Item = &'a str>) -> Re
     }
     if names.first() == Some(&"list") {
         let most = names.get(1).and_then(|n| n.parse().ok()).unwrap_or(12);
-        return list_blips(m, most);
+        let list = list_blips(m, most)?;
+        // The console keeps few lines, and a map has hundreds of blips.
+        m.log(&list);
+        return Ok(list);
     }
     if names.first() == Some(&"clear") || names.is_empty() {
         let all = std::mem::take(&mut *TRIED.lock().unwrap_or_else(|e| e.into_inner()));
@@ -248,6 +258,33 @@ pub(crate) struct Mark {
     pub(crate) pos: Pos,
     pub(crate) kind: Kind,
     pub(crate) label: String,
+    /// The sprite the script asked for, in place of the kind's own.
+    pub(crate) icon: Option<u32>,
+}
+
+impl Mark {
+    fn sprite(&self) -> Option<u32> {
+        self.icon.or(self.kind.sprite())
+    }
+    fn style(&self) -> u32 {
+        if self.icon.is_some() { STYLE_STORE } else { self.kind.style() }
+    }
+}
+
+/// A map icon as a script names it: the sprite's own name, or its hash as
+/// `0x` and 1 to 8 hex digits (a script has no other way to say one whose
+/// name isn't known). The game makes a blip for any hash, without a picture
+/// when it has none: not an error here.
+fn icon(s: &str) -> Result<u32, String> {
+    let hash = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        Some(hex) if (1..=8).contains(&hex.len()) => u32::from_str_radix(hex, 16).ok(),
+        Some(_) => None,
+        None if (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') => {
+            Some(crate::script_markers::joaat(&s.to_ascii_lowercase()))
+        }
+        None => None,
+    };
+    hash.filter(|h| *h != 0).ok_or_else(|| format!("unknown map icon {s:?}: use a sprite's name or its 0x hash"))
 }
 
 fn valid(pos: Pos) -> bool {
@@ -262,25 +299,31 @@ pub(crate) fn mark(
     z: f32,
     kind: &str,
     label: Option<&str>,
+    icon_name: Option<&str>,
 ) -> Result<Mark, String> {
     let pos = [x, y, z];
     if !valid(pos) {
         return Err("a race mark needs finite x, y and z below 100000".to_owned());
     }
     let kind = Kind::parse(kind).ok_or_else(|| {
-        format!("unknown race mark kind {kind:?}: use next, after, finish, grid, start or organizer")
+        format!("unknown race mark kind {kind:?}: use next, after, finish, grid, start, organizer or place")
     })?;
+    let icon = icon_name.map(icon).transpose()?;
+    if icon.is_some() && kind.beam() {
+        return Err("a next or finish mark is the game's own checkpoint: it takes no icon".to_owned());
+    }
     let label = crate::playerblips::label_text(label.unwrap_or(match kind {
         Kind::Next | Kind::After => "Checkpoint",
         Kind::Finish => "Finish",
         Kind::Grid => "Grid",
         Kind::Start => "Race",
         Kind::Organizer => "Race organizer",
+        Kind::Place => "Place",
     }));
-    Ok(Mark { pos, kind, label })
+    Ok(Mark { pos, kind, label, icon })
 }
 
-/// `race.marks(list)`: a list of `{x, y, z, kind, label?}` tables.
+/// `race.marks(list)`: a list of `{x, y, z, kind, label?, icon?}` tables.
 pub(crate) fn parse(list: &Table) -> mlua::Result<Vec<Mark>> {
     let mut out = Vec::new();
     for entry in list.sequence_values::<Table>() {
@@ -292,6 +335,7 @@ pub(crate) fn parse(list: &Table) -> mlua::Result<Vec<Mark>> {
         }
         let label: Option<String> = entry.get("label")?;
         let kind: String = entry.get("kind")?;
+        let icon: Option<String> = entry.get("icon")?;
         out.push(
             mark(
                 entry.get("x")?,
@@ -299,6 +343,7 @@ pub(crate) fn parse(list: &Table) -> mlua::Result<Vec<Mark>> {
                 entry.get("z")?,
                 &kind,
                 label.as_deref(),
+                icon.as_deref(),
             )
             .map_err(mlua::Error::runtime)?,
         );
@@ -359,19 +404,23 @@ pub(crate) fn current_lock() -> Option<Lock> {
 }
 
 /// Whether this game shares none of its own people, traffic and parked
-/// cars: in a race without traffic. Its track has only the racers on it,
-/// and what the game still has standing about is being cleared, not shown
-/// to the other racers. Each racer's game shared its street life into the
-/// race otherwise: one game put 131 cars and 32 people there in four
-/// minutes of one race (2026-12-14), each made and taken away again in the
-/// others' games, and so many things near each racer that the server sent
-/// the race cars themselves half as often.
-pub(crate) fn no_street_life() -> bool {
-    shares_nothing(current_lock().map(|l| l.traffic))
+/// cars: wherever its own vehicles are cleared ([`sweeps`]), in a race
+/// without traffic and in free roam on a server with `ambient = false`
+/// (`ambient`: the server's, `free_roam`: not in the story). What the game
+/// still has standing about there is being cleared, not shown to the
+/// others. Each racer's game shared its street life into the race
+/// otherwise: one game put 131 cars and 32 people there in four minutes of
+/// one race (2026-12-14), each made and taken away again in the others'
+/// games, and so many things near each racer that the server sent the race
+/// cars themselves half as often. Without ambient life, one game near one
+/// other player shared 616 such things in 20 minutes (2026-12-15).
+pub(crate) fn no_street_life(ambient: Option<bool>, free_roam: bool) -> bool {
+    shares_nothing(current_lock().map(|l| l.traffic), ambient, free_roam)
 }
 
-fn shares_nothing(race_traffic: Option<bool>) -> bool {
-    race_traffic == Some(false)
+/// What is cleared is not shared: the same rule as [`sweeps`].
+fn shares_nothing(race_traffic: Option<bool>, ambient: Option<bool>, free_roam: bool) -> bool {
+    sweeps(race_traffic, ambient, free_roam)
 }
 
 /// The server's world as this game should show it: the race's own while
@@ -392,7 +441,7 @@ pub(crate) fn locked(mut w: larp_net::World) -> larp_net::World {
 /// The game's handles for marks: `kind` says which family a handle is in
 /// (a race checkpoint's or a blip's).
 trait Backend {
-    fn add(&mut self, pos: Pos, kind: Kind) -> Option<i32>;
+    fn add(&mut self, mark: &Mark) -> Option<i32>;
     fn exists(&self, handle: i32, kind: Kind) -> bool;
     fn label(&mut self, handle: i32, kind: Kind, text: &str) -> bool;
     /// False when it could not be moved in place (it is then remade).
@@ -417,7 +466,8 @@ fn vec(pos: Pos) -> Vector3 {
     Vector3::new(pos[0], pos[1], pos[2])
 }
 impl Backend for Native<'_> {
-    fn add(&mut self, pos: Pos, kind: Kind) -> Option<i32> {
+    fn add(&mut self, mark: &Mark) -> Option<i32> {
+        let (pos, kind) = (mark.pos, mark.kind);
         if self.checkpoint(kind) {
             return crate::script_markers::checkpoint(self.m, vec(pos), true, kind == Kind::Finish);
         }
@@ -425,13 +475,13 @@ impl Backend for Native<'_> {
             .m
             .call(
                 n::BLIP_ADD_FOR_COORDS,
-                &Args::new().int(kind.style() as i32).vector(vec(pos)),
+                &Args::new().int(mark.style() as i32).vector(vec(pos)),
             )?
             .int();
         if h == 0 || !self.exists(h, kind) {
             return None;
         }
-        if let Some(sprite) = kind.sprite() {
+        if let Some(sprite) = mark.sprite() {
             let _ = self.m.call(n::SET_BLIP_SPRITE, &Args::new().int(h).int(sprite as i32).bool(true));
         }
         Some(h)
@@ -571,10 +621,10 @@ impl RaceMarks {
         self.live.resize_with(MAX_MARKS, || None);
         for (i, slot) in self.live.iter_mut().enumerate() {
             let target = want.get(i);
-            // The same kind still in the game: move and relabel in place.
+            // The same look still in the game: move and relabel in place.
             if let (Some(live), Some(w)) = (slot.as_mut(), target) {
                 let kind = w.kind;
-                if live.mark.kind == kind && engine.exists(live.handle, kind) {
+                if live.mark.kind == kind && live.mark.icon == w.icon && engine.exists(live.handle, kind) {
                     let stays = d2(live.mark.pos, w.pos) < 0.1225;
                     if stays || engine.move_to(live.handle, kind, w.pos) {
                         live.mark.pos = w.pos;
@@ -589,7 +639,7 @@ impl RaceMarks {
                 engine.remove(old.handle, old.mark.kind);
             }
             if let Some(w) = target {
-                match engine.add(w.pos, w.kind) {
+                match engine.add(w) {
                     Some(handle) => {
                         let mut mark = w.clone();
                         if !engine.label(handle, w.kind, &w.label) {
@@ -753,6 +803,52 @@ pub(crate) fn games_own(population: Option<i32>) -> bool {
     population.is_some_and(|t| (1..7).contains(&t))
 }
 
+/// How far `g` is from `at` and its population type, when it is one of the
+/// game's own vehicles within `reach`: not a shared car, not a copy of one,
+/// not one sixm or a script made, and not already going.
+fn street_car(m: &Mod, g: larp_mod_api::Guid, at: larp_mod_api::Vector3, reach: f32) -> Option<(f32, i32)> {
+    if crate::objects::is_object(g) || crate::puppets::is_puppet(g) || crate::is_ours(g) {
+        return None;
+    }
+    let far = larp_mod_api::game::coords(m, g)?.distance(at);
+    if far >= reach {
+        return None;
+    }
+    let population = m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(g)).map(|r| r.int());
+    population.filter(|_| games_own(population)).map(|p| (far, p))
+}
+
+/// The most `car.clear_street` takes away in one call.
+pub(crate) const CLEAR_MOST: usize = 32;
+
+/// `car.clear_street(radius, at?)`: takes away the game's own vehicles within
+/// `radius` of `at` (none: the player), the nearest first, as
+/// [`RaceCar::sweep_traffic`] does. Never the one the player is in. How many,
+/// or why not.
+pub(crate) fn clear_street(m: &Mod, at: Option<larp_mod_api::Vector3>, radius: f32) -> Result<usize, &'static str> {
+    if !crate::story::free(m) {
+        return Err("not in free roam");
+    }
+    let me = larp_mod_api::game::player_ped(m).ok_or("no player")?;
+    let at = at.or_else(|| larp_mod_api::game::coords(m, me)).ok_or("no player")?;
+    let mine = crate::world::vehicle_of(m, me);
+    let mut found: Vec<_> = crate::pool::vehicles()
+        .ok_or("no native")?
+        .into_iter()
+        .filter(|g| Some(*g) != mine)
+        .filter_map(|g| street_car(m, g, at, radius).map(|(far, _)| (far, g)))
+        .collect();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.truncate(CLEAR_MOST);
+    for (_, g) in &found {
+        crate::puppets::retire_car(m, *g);
+    }
+    if !found.is_empty() {
+        m.log(&format!("car.clear_street: cleared {} of the game's vehicles", found.len()));
+    }
+    Ok(found.len())
+}
+
 /// Whether the game's own vehicles around the player are cleared: in a race
 /// as it says, elsewhere in free roam on a server with `ambient = false`.
 fn sweeps(race_traffic: Option<bool>, ambient: Option<bool>, free_roam: bool) -> bool {
@@ -835,6 +931,12 @@ impl RaceCar {
         self.seat_tried = None;
         self.seated = false;
         self.engine = None;
+    }
+
+    /// Whether the race has the player's seat (`race.seat` is set): then no
+    /// script's `seat.put` moves them.
+    pub(crate) fn has_car(&self) -> bool {
+        self.car.is_some()
     }
 
     /// `race.respawn(point, now)`: where a racer who gets out is put back,
@@ -1064,22 +1166,12 @@ impl RaceCar {
             if cleared.len() >= SWEEP_MOST {
                 break;
             }
-            if Some(g) == mine
-                || Some(g) == self.kept
-                || crate::objects::is_object(g)
-                || crate::puppets::is_puppet(g)
-                || crate::puppets::retired(g)
-                || crate::is_ours(g)
-                || !larp_mod_api::game::coords(m, g).is_some_and(|c| c.distance(here) < SWEEP_REACH)
-            {
+            if Some(g) == mine || Some(g) == self.kept {
                 continue;
             }
-            let population = m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(g)).map(|r| r.int());
-            if !games_own(population) {
-                continue;
-            }
+            let Some((_, population)) = street_car(m, g, here, SWEEP_REACH) else { continue };
             crate::puppets::retire_car(m, g);
-            cleared.push(format!("{:x}/{}", crate::world::model_of(m, g).unwrap_or(0), population.unwrap_or(-1)));
+            cleared.push(format!("{:x}/{}", crate::world::model_of(m, g).unwrap_or(0), population));
         }
         if !cleared.is_empty() {
             self.swept = self.swept.saturating_add(cleared.len() as u32);
@@ -1132,8 +1224,8 @@ impl RaceCar {
         self.engine = None;
         // Not while a move is under way: once it has landed (its car comes
         // as it settles).
-        if crate::world::is_dead(m, me) || crate::tp::seat_waits()
-            || self.seat_tried.is_some_and(|t| now.saturating_duration_since(t) < RECHECK) {
+        let waits = crate::tp::seat_waits();
+        if crate::world::is_dead(m, me) || !crate::seat::may_try(now, self.seat_tried, waits) {
             return;
         }
         self.seat_tried = Some(now);
@@ -1204,7 +1296,8 @@ mod tests {
         fixed: bool,
     }
     impl Backend for Mock {
-        fn add(&mut self, pos: Pos, kind: Kind) -> Option<i32> {
+        fn add(&mut self, mark: &Mark) -> Option<i32> {
+            let (pos, kind) = (mark.pos, mark.kind);
             self.next += 1;
             self.handles.insert(self.next, (pos, kind));
             Some(self.next)
@@ -1232,7 +1325,7 @@ mod tests {
     }
 
     fn m(x: f32, kind: &str, label: &str) -> Mark {
-        mark(x, 0.0, 0.0, kind, Some(label)).unwrap()
+        mark(x, 0.0, 0.0, kind, Some(label), None).unwrap()
     }
 
     #[test]
@@ -1262,22 +1355,54 @@ mod tests {
 
     #[test]
     fn marks_are_checked() {
-        assert!(mark(f32::NAN, 0.0, 0.0, "next", None).is_err());
-        assert!(mark(0.0, 200_000.0, 0.0, "next", None).is_err());
-        assert!(mark(0.0, 0.0, 0.0, "boost", None).is_err());
-        assert_eq!(mark(1.0, 2.0, 3.0, "finish", None).unwrap().label, "Finish");
+        assert!(mark(f32::NAN, 0.0, 0.0, "next", None, None).is_err());
+        assert!(mark(0.0, 200_000.0, 0.0, "next", None, None).is_err());
+        assert!(mark(0.0, 0.0, 0.0, "boost", None, None).is_err());
+        assert_eq!(mark(1.0, 2.0, 3.0, "finish", None, None).unwrap().label, "Finish");
         // An organizer is a race's blip (its look) with nothing on the ground.
-        let o = mark(1.0, 2.0, 3.0, "organizer", None).unwrap();
+        let o = mark(1.0, 2.0, 3.0, "organizer", None, None).unwrap();
         assert_eq!((o.kind, o.label.as_str()), (Kind::Organizer, "Race organizer"));
         assert_eq!((o.kind.style(), o.kind.sprite()), (Kind::Start.style(), Kind::Start.sprite()));
         assert!(!o.kind.grounded());
         assert_eq!(
 
-            mark(1.0, 2.0, 3.0, "next", Some("~Check<point> 2~"))
+            mark(1.0, 2.0, 3.0, "next", Some("~Check<point> 2~"), None)
                 .unwrap()
                 .label,
             "Checkpoint 2"
         );
+    }
+
+    #[test]
+    fn a_place_is_a_plain_point_or_the_icon_it_names() {
+        let place = |icon| mark(1.0, 2.0, 3.0, "place", None, icon);
+        // No icon: the race's style alone, which the game draws as a point.
+        let p = place(None).unwrap();
+        assert_eq!((p.label.as_str(), p.sprite(), p.kind.grounded(), p.kind.beam()), ("Place", None, false, false));
+        // By name, whatever its case, or by hash.
+        let named = place(Some("Blip_Garage")).unwrap().icon;
+        assert_eq!(named, Some(crate::script_markers::joaat("blip_garage")));
+        assert_eq!(place(Some("0x7FEC961B")).unwrap().sprite(), Some(SPRITE_RACE));
+        assert_eq!((p.style(), place(Some("0x12")).unwrap().style()), (STYLE_RACE, STYLE_STORE));
+        for bad in ["", "0x", "0x0", "0x123456789", "0xZZ", "two words", "caf\u{e9}", &"a".repeat(65)] {
+            assert!(place(Some(bad)).is_err(), "{bad:?}");
+        }
+        // It takes the place of a kind's own; a checkpoint has no say in its look.
+        let start = mark(1.0, 2.0, 3.0, "start", None, Some("0x12")).unwrap();
+        assert_eq!(start.sprite(), Some(0x12));
+        assert!(mark(1.0, 2.0, 3.0, "next", None, Some("0x12")).is_err());
+        assert!(mark(1.0, 2.0, 3.0, "finish", None, Some("0x12")).is_err());
+    }
+
+    #[test]
+    fn a_mark_is_remade_only_when_its_icon_changes() {
+        let (mut e, mut t) = (Mock::default(), RaceMarks::default());
+        let at = |x, icon| mark(x, 0.0, 0.0, "place", Some("Bank"), Some(icon)).unwrap();
+        t.reconcile(&[at(10.0, "0x1")], &mut e);
+        t.reconcile(&[at(20.0, "0x1")], &mut e);
+        assert_eq!((e.next, e.moved, e.removed), (1, 1, 0), "moved in place");
+        t.reconcile(&[at(20.0, "0x2")], &mut e);
+        assert_eq!((e.next, e.removed), (2, 1), "another icon, another blip");
     }
 
     #[test]
@@ -1343,6 +1468,7 @@ mod tests {
             assert!(crate::world::weather_index(crate::script_markers::joaat(w)).is_some(), "{w}");
         }
         let server = larp_net::World { hour: 9, minute: 5, second: 7, weather: 1, ambient: true, ..Default::default() };
+        let _serial = crate::car_lights::serial_for_test();
         set_lock(Some(l));
         let w = locked(server);
         set_lock(None);
@@ -1370,9 +1496,19 @@ mod tests {
 
     #[test]
     fn a_race_without_traffic_shares_no_street_life() {
-        assert!(shares_nothing(Some(false)), "a race without traffic");
-        assert!(!shares_nothing(Some(true)), "a race with traffic shares as free roam does");
-        assert!(!shares_nothing(None), "no race");
+        assert!(shares_nothing(Some(false), Some(true), true), "a race without traffic");
+        assert!(!shares_nothing(Some(true), Some(true), true), "a race with traffic shares as free roam does");
+        assert!(!shares_nothing(None, Some(true), true), "no race");
+        assert!(!shares_nothing(None, None, true), "not on a server");
+    }
+
+    #[test]
+    fn a_server_without_ambient_life_shares_no_street_life() {
+        // Its games clear their own cars (`sweeps`): shared, each was made
+        // and removed again for everyone near.
+        assert!(shares_nothing(None, Some(false), true), "free roam without ambient life");
+        assert!(!shares_nothing(None, Some(false), false), "the story keeps its own");
+        assert!(!shares_nothing(Some(true), Some(false), true), "a race that wants traffic");
     }
 
     #[test]

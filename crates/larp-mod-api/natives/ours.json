@@ -679,8 +679,8 @@
      "name": "vehicle"
     }
    ],
-   "comment": "title+0x4A8A7E0 -> worker +0x4AA6E70 (IDA on 1.0.2.1). True while the vehicle's siren is on.",
-   "tested": false
+   "comment": "title+0x4A8A7E0 -> worker +0x4AA6E70 (IDA on 1.0.2.1). True while the vehicle's emergency lights are on. Tested in the game: it follows the lights, not the sound (it read 0 while only the sound ran).",
+   "tested": true
   },
   {
    "name": "SET_VEHICLE_SIREN",
@@ -696,8 +696,8 @@
      "name": "toggle"
     }
    ],
-   "comment": "title+0x4A94660 -> worker +0x4A9C510 (IDA on 1.0.2.1). Turns the vehicle's siren on or off.",
-   "tested": false
+   "comment": "title+0x4A94660 -> worker +0x4A9C510 (IDA on 1.0.2.1). Turns the vehicle's siren on or off. Tested in the game on the driver's own car: with true and no siren state set it changed nothing seen or heard, and with a state set it added nothing to it.",
+   "tested": true
   },
   {
    "name": "_SET_EMERGENCY_VEHICLE_SIREN_STATE",
@@ -721,8 +721,8 @@
      "name": "p3"
     }
    ],
-   "comment": "title+0x4A8F360 -> worker +0x4AA26A0 (IDA on 1.0.2.1). Sets the emergency light and siren pattern, state 0 (off) to 5. GotTwoApples calls the worker with (state, 0, 0); a lightbar fitted after the state was set can reset it.",
-   "tested": false
+   "comment": "title+0x4A8F360 -> worker +0x4AA26A0 (IDA on 1.0.2.1). Sets the emergency light pattern, state 0 (off) to 5. GotTwoApples calls the worker with (state, 0, 0); a lightbar fitted after the state was set can reset it. Tested in the game: states 1 to 5 each switch the emergency lights on, also with nobody in the car, and make no sound; the siren sound comes only from the game's own siren button. State 0 turns the lights off and leaves a sound the button started.",
+   "tested": true
   }
  ],
  "OBJECT": [
@@ -1320,6 +1320,54 @@
     }
    ],
    "comment": "Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x4A87E00. Unnamed in the database. Reaches the same core as the weapon-collection native and returns the weapon. Slots: ped guid (q q), weapon hash (i, 32-bit, see _GET_DEFAULT_UNARMED_WEAPON_HASH), ammo (i), u64, int. Live 2026-12-08: with GTA V's pistol hash (0x1B06D571) it returned 0x2837B0008 but HAS_PED_GOT_WEAPON stayed false (that hash may not be a weapon here; HAS_PED_GOT_WEAPON is true for the unarmed hash 0x5595784F). Later the same night: also fails with real weapon hashes from the weapon table, on an NPC and on the player. Use _GIVE_WEAPON_TO_PED_BY_DESCRIPTOR instead."
+  },
+  {
+   "name": "GET_PED_WEAPON_GUID_AT_ATTACH_POINT",
+   "hash": "0xa71add9a96d61dde",
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "p0"
+    },
+    {
+     "type": "Any",
+     "name": "p1"
+    },
+    {
+     "type": "int",
+     "name": "p2"
+    },
+    {
+     "type": "int",
+     "name": "p3"
+    }
+   ],
+   "refines": true,
+   "tested": true,
+   "comment": "Live 2026-12-16 on the own ped: (ped, &guid, place, 0) writes the item's guid, two words seen. The drawn weapon was at place 0, a stowed rifle at 9; 2 and 3 held other items. GET_CURRENT_PED_WEAPON takes the same places."
+  },
+  {
+   "name": "_REMOVE_WEAPON_FROM_PED_BY_GUID",
+   "hash": "0x6e7eeb7aae3c48ea",
+   "return_type": "int",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "p0"
+    },
+    {
+     "type": "Any",
+     "name": "p1"
+    },
+    {
+     "type": "int",
+     "name": "p2"
+    }
+   ],
+   "refines": true,
+   "tested": true,
+   "comment": "Live 2026-12-16 on the own ped: (ped, &guid, 0) takes a drawn or a stowed weapon away; HAS_PED_GOT_WEAPON then says no. Still found in the same tick, gone a second later. The int returned (983040, 1310720) is not understood."
   },
   {
    "name": "GET_CURRENT_PED_WEAPON",
@@ -2540,6 +2588,21 @@
    ],
    "comment": "title+0x4506C90 -> 0x3B6E490. Ceiling on ambient people density (title+0x6D31B58, 0..1, kept until set again). Checked live 2026-12-12 (0.5 then 1.0).",
    "tested": true
+  }
+ ],
+ "PAD": [
+  {
+   "name": "DISABLE_CONTROL_ACTION",
+   "hash": "0xf863094301664992",
+   "return_type": "void",
+   "params": [
+    {"type": "int", "name": "control"},
+    {"type": "int", "name": "action"},
+    {"type": "bool", "name": "disableRelatedActions"}
+   ],
+   "comment": "`action` is a 32-bit INPUT_* hash, like game_prompt's INPUT_AIM 0xF84FA74F, not a small index. Takes effect for one frame: call it every frame. Used by input.block with control 0. Not called in the game yet: whether control 0 and each hash take effect is unchecked.",
+   "refines": true,
+   "tested": false
   }
  ]
 }
