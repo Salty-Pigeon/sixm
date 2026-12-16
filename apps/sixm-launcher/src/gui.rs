@@ -109,6 +109,12 @@ pub(crate) fn run() -> Result<(), String> {
             file.display()
         ));
     }
+    if let Some((good, text)) = crate::install::said() {
+        app.note(if good { Tone::Good } else { Tone::Warn }, text.clone());
+        if app.banner.is_none() {
+            app.banner = Some((if good { Tone::Good } else { Tone::Warn }, text));
+        }
+    }
     let size = window_size(app.profile.window);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -1343,6 +1349,11 @@ impl App {
             return true;
         }
         self.find_forge();
+        // A launcher that came alone gets Forge from the hub at its first start.
+        if (self.forge.exe.is_none() || self.forge.resource.is_none()) && self.hub.as_ref().is_some_and(|h| h.checking) {
+            self.banner = Some((Tone::Plain, "Forge is still downloading: start the server once it's done.".into()));
+            return false;
+        }
         let Some(exe) = self.forge.exe.clone() else {
             self.fail(format!(
                 "{} wasn't found (downloaded, or beside the launcher). Press Repair under SETTINGS.",
@@ -2387,9 +2398,13 @@ impl App {
             }
             if self.forge.exe.is_none() || self.forge.resource.is_none() {
                 ui.add_space(S1);
-                let what = if self.forge.exe.is_none() { "sixm-server.exe wasn't found." } else { "The forge resource wasn't found." };
-                if notice(ui, WARN, what, Some("Choose it in Settings")) {
-                    acts.push(Act::Tab(Tab::Settings));
+                if self.hub.as_ref().is_some_and(|h| h.checking) {
+                    notice(ui, MUTED, "Downloading Forge: it will be ready in a moment.", None);
+                } else {
+                    let what = if self.forge.exe.is_none() { "sixm-server.exe wasn't found." } else { "The forge resource wasn't found." };
+                    if notice(ui, WARN, what, Some("Choose it in Settings")) {
+                        acts.push(Act::Tab(Tab::Settings));
+                    }
                 }
             }
         });

@@ -10,6 +10,7 @@ macro_rules! say {
 mod forge;
 mod gui;
 mod hub;
+mod install;
 mod portable_host;
 mod vodka;
 
@@ -1077,6 +1078,10 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+    // A downloaded launcher installs itself and carries on from there.
+    if install::run() {
+        return ExitCode::SUCCESS;
     }
     match gui::run() {
         Ok(()) => ExitCode::SUCCESS,

@@ -244,7 +244,7 @@ gameroo-hub publish --hub https://hub.example.com --token-file hub-token.txt --k
   --launcher target\release\sixm-launcher.exe --launcher-release 3 ^
   --client target\release\sixm.dll --client-release 18801 ^
   --server target\release\sixm-server.exe --server-release 18801 ^
-  --package dist\GameRoo-Launcher.zip ^
+  --package dist\GameRoo-Launcher.exe ^
   --resource forge=..\gta-gamemode-base\resources\forge --resource-version 2026.12.14-1 ^
   --notes "Forge: snapping fixes"
 ```
