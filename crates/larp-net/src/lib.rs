@@ -636,6 +636,11 @@ mod tests {
         let heard = wait_for(&near, |v| !v.voice.is_empty());
         assert_eq!(heard.voice.len(), 1);
         assert_eq!((heard.voice[0].0, heard.voice[0].1, &heard.voice[0].2[..]), (id_of(&a), 1, &[1u8, 2, 3][..]));
+        let (listeners, team) = handle.voice_audience(id_of(&a));
+        assert!(!team);
+        assert!(listeners.contains(&id_of(&near)));
+        assert!(!listeners.contains(&id_of(&far)));
+        assert!(!listeners.contains(&id_of(&a)));
         assert_eq!(near.take_voice().len(), 1);
         wait_for(&older, |v| !v.voice.is_empty());
         older.take_voice();

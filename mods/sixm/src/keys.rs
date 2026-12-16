@@ -97,7 +97,7 @@ const ACTIONS: [(Action, &str, &str, u32, u32); N] = [
     (PageUp, "page_up", "Previous page / tab", vk::PAGE_UP, pad::LEFT_SHOULDER),
     (PageDown, "page_down", "Next page / tab", vk::PAGE_DOWN, pad::RIGHT_SHOULDER),
     (HotMic, "hotmic", "Hot mic on / off", 0, 0),
-    (VoiceMap, "voicemap", "Voice range map", vk::F11, 0),
+    (VoiceMap, "voicemap", "Cycle voice range", vk::F11, 0),
     (Radio, "radio", "Radio (hold to talk)", 0, 0),
 ];
 const KEYS: &[(&str, u32)] = &[

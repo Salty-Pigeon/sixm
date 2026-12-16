@@ -351,6 +351,8 @@ struct Peer {
     zone: u32,
     /// Voice frames taken from them in the second that began then.
     voice_sent: Option<(Instant, u32)>,
+    // Match listeners to the latest frame only, even when switching to team talk.
+    last_voice: Option<(Instant, bool)>,
     /// Car radio datagrams taken from them in the second that began then.
     radio_sent: Option<(Instant, u32)>,
     voice_mode: u8,
@@ -1037,6 +1039,7 @@ impl Hub {
             _ => (now, 1),
         };
         talker.voice_sent = Some((since, count));
+        talker.last_voice = Some((now, team));
         let (at, zone) = (talker.pos, talker.zone);
         let talk = match policy.routing(&talker.voice_route) {
             Routing::Channels(_, _, _, Some(channel)) if team => Talk::Channel(channel, policy.range(talker.voice_mode)),
@@ -1574,6 +1577,7 @@ impl Handle {
             peer.voice_mode = 1;
             peer.voice_route = None;
             peer.voice_sent = None;
+            peer.last_voice = None;
             peer.voice_heard.clear();
             peer.voice_channels.clear();
             peer.sync_radio(Instant::now());
@@ -1615,6 +1619,23 @@ impl Handle {
         peer.voice_channels.len() != before
     }
 
+    /// The peers selected for the latest voice frame and whether it was team talk.
+    /// Local playback and mute settings stay private to the listener.
+    pub fn voice_audience(&self, id: u32) -> (Vec<u32>, bool) {
+        let h = hub(&self.hub);
+        let Some(sender) = h.peers.get(&id) else { return (Vec::new(), false) };
+        let Some((at, team)) = sender.last_voice else { return (Vec::new(), false) };
+        if at.elapsed() > Duration::from_millis(500) {
+            return (Vec::new(), false);
+        }
+        let ids = h.peers.iter().filter_map(|(&other, peer)| {
+            (peer.zone == sender.zone && peer.voice_heard.iter().any(|&(who, when, _)| {
+                who == id && when == at
+            })).then_some(other)
+        }).collect();
+        (ids, team)
+    }
+
     /// Players may select a mode, never supply their own distance.
     pub fn set_voice_mode(&self, id: u32, mode: u8) -> Option<f32> {
         let mut h = hub(&self.hub);
@@ -1646,6 +1667,7 @@ impl Handle {
         let Some(peer) = h.peers.get_mut(&id) else { return false };
         if peer.voice_route != route {
             peer.voice_route = route;
+            peer.last_voice = None;
             peer.voice_heard.clear();
         }
         true
@@ -3218,6 +3240,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                 receives_looks,
                 zone,
                 voice_sent: None,
+                last_voice: None,
                 radio_sent: None,
                 voice_mode: 1,
                 voice_wideband: false,

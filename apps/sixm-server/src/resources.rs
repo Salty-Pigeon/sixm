@@ -1345,6 +1345,10 @@ impl Host {
                 },
             )?;
             let h = self.handle.clone();
+            vm.function("voice", "audience", move |_, id: u32| {
+                Ok(h.voice_audience(id))
+            })?;
+            let h = self.handle.clone();
             vm.function("voice", "on_channels", move |_, id: u32| {
                 Ok(h.voice_on_channels(id))
             })?;

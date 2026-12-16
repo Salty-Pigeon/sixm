@@ -28,19 +28,24 @@ fn the_server_tells_each_player_their_range_without_changing_it() {
     };
     // A new session is in normal: asking keeps it there.
     ask(0, 4);
-    assert_eq!(vm.eval("return {set[1], sent[1]}").unwrap(), json!([[4, 1], [4, "voice:range", "normal", 30]]));
+    assert_eq!(vm.eval("return {set[1], sent[1]}").unwrap(), json!([[4, 1], [4, "voice:range", "normal", 30, true]]));
     // Choosing shout tells the map at once; asking again keeps shout.
     vm.command("voicerange", 4, &["shout".into()], "voicerange shout").unwrap().unwrap();
-    assert_eq!(vm.eval("return sent[2]").unwrap(), json!([4, "voice:range", "shout", 60]));
+    assert_eq!(vm.eval("return sent[2]").unwrap(), json!([4, "voice:range", "shout", 60, true]));
     ask(5, 4);
-    assert_eq!(vm.eval("return {set[#set], sent[3]}").unwrap(), json!([[4, 2], [4, "voice:range", "shout", 60]]));
+    assert_eq!(vm.eval("return {set[#set], sent[3]}").unwrap(), json!([[4, 2], [4, "voice:range", "shout", 60, true]]));
     // At most once a second.
     ask(5, 4);
     assert_eq!(vm.eval("return #sent").unwrap(), json!(3));
+    // Shout wraps to whisper. A duplicate in the same tick is ignored.
+    for _ in 0..2 {
+        assert!(vm.fire_net("voice:cycle", Some(4), &[]).is_empty());
+    }
+    assert_eq!(vm.eval("return {#sent, sent[4]}").unwrap(), json!([4, [4, "voice:range", "whisper", 8, true]]));
     // Gone, and back in a new session: normal again.
     assert!(vm.fire("player_left", &[json!({"id":4})]).is_empty());
     ask(9, 4);
-    assert_eq!(vm.eval("return sent[4]").unwrap(), json!([4, "voice:range", "normal", 30]));
+    assert_eq!(vm.eval("return sent[5]").unwrap(), json!([4, "voice:range", "normal", 30, true]));
 }
 
 #[test]
@@ -82,16 +87,9 @@ fn the_map_shows_who_is_near_turned_with_the_player_and_takes_nothing() {
     };
     tick(0.0);
     assert_eq!(vm.eval("return #messages").unwrap(), json!(0), "off until asked");
-    // Without the browser UI, F11 says why instead of doing nothing.
-    vm.load("no_nui", "nui_ready = false; pressed = true").unwrap();
-    tick(0.05);
-    assert_eq!(vm.eval("return notes[#notes]").unwrap(), json!("The voice range map needs SixM's browser UI (F9: nui status)."));
-    vm.load("nui", "nui_ready = true; pressed = false").unwrap();
-    tick(0.06);
-    // F11.
-    vm.load("press", "pressed = true").unwrap();
+    // The radar remains available by command.
+    vm.command("voicemap", 0, &[], "voicemap").unwrap().unwrap();
     tick(0.1);
-    vm.load("release", "pressed = false").unwrap();
     assert_eq!(vm.eval("return asked").unwrap(), json!(1), "it asks the server for the range");
     let map = vm.eval("return last().map").unwrap();
     assert_eq!(map["metres"], Json::Null);
@@ -149,9 +147,8 @@ fn someone_straight_above_is_inside_only_within_the_full_distance() {
         let errors = vm.fire("tick", &[]);
         assert!(errors.is_empty(), "{errors:?}");
     };
-    vm.load("press", "pressed = true").unwrap();
+    vm.command("voicemap", 0, &[], "voicemap").unwrap().unwrap();
     tick(0.1);
-    vm.load("release", "pressed = false").unwrap();
     assert!(vm.fire_net("voice:range", None, &[json!("normal"), json!(30)]).is_empty());
     tick(0.4);
     let map = vm.eval("return last().map").unwrap();
@@ -195,9 +192,8 @@ fn the_map_sends_again_only_what_would_draw_differently() {
         assert!(errors.is_empty(), "{errors:?}");
     };
     let count = || vm.eval("return #messages").unwrap();
-    vm.load("press", "pressed = true").unwrap();
+    vm.command("voicemap", 0, &[], "voicemap").unwrap().unwrap();
     tick(0.1);
-    vm.load("release", "pressed = false").unwrap();
     assert!(vm.fire_net("voice:range", None, &[json!("normal"), json!(30)]).is_empty());
     tick(0.4);
     assert_eq!(vm.eval("return last().map.rows[1].inside").unwrap(), json!(true));
@@ -255,9 +251,8 @@ fn the_count_inside_is_everyone_not_only_the_rows_that_fit() {
         let errors = vm.fire("tick", &[]);
         assert!(errors.is_empty(), "{errors:?}");
     };
-    vm.load("press", "pressed = true").unwrap();
+    vm.command("voicemap", 0, &[], "voicemap").unwrap().unwrap();
     tick(0.1);
-    vm.load("release", "pressed = false").unwrap();
     assert!(vm.fire_net("voice:range", None, &[json!("normal"), json!(30)]).is_empty());
     tick(0.4);
     let map = vm.eval("return last().map").unwrap();
@@ -296,9 +291,8 @@ fn someone_heard_over_a_channel_from_far_away_is_not_on_the_map_or_inside() {
         let errors = vm.fire("tick", &[]);
         assert!(errors.is_empty(), "{errors:?}");
     };
-    vm.load("press", "pressed = true").unwrap();
+    vm.command("voicemap", 0, &[], "voicemap").unwrap().unwrap();
     tick(0.1);
-    vm.load("release", "pressed = false").unwrap();
     assert!(vm.fire_net("voice:range", None, &[json!("normal"), json!(30)]).is_empty());
     tick(0.4);
     let map = vm.eval("return last().map").unwrap();
@@ -319,6 +313,7 @@ fn joining_a_channel_does_not_change_the_range_the_server_tells() {
         function notice() end
         voice = {
             set_mode=function(id, mode) return 30 end,
+            on_channels=function() return false end,
             join=function(id, channel) table.insert(joined, {id, channel}); return true end,
             leave=function(id, channel) table.insert(joined, {id, -channel}); return true end,
         }
@@ -329,5 +324,33 @@ fn joining_a_channel_does_not_change_the_range_the_server_tells() {
     let errors = vm.fire_net("voice:ask", Some(4), &[]);
     assert!(errors.is_empty(), "{errors:?}");
     assert!(vm.fire("voice:leave", &[json!(4), json!(7)]).is_empty());
-    assert_eq!(vm.eval("return {joined, sent}").unwrap(), json!([[[4, 7], [4, -7]], [[4, "voice:range", "normal", 30]]]));
+    assert_eq!(vm.eval("return {joined, sent}").unwrap(), json!([[[4, 7], [4, -7]], [[4, "voice:range", "normal", 30, true]]]));
+}
+
+#[test]
+fn voice_key_cycles_and_listeners_only_show_while_talking() {
+    let vm = vm(Limits::CLIENT, r#"
+        live, pressed, clock = false, true, 0
+        function now() return clock end
+        function me() return {id=1} end
+        function player() return nil end
+        function players() return {} end
+        function IsNuiReady() return true end
+        function SendNUIMessage(m) hud=m; return true end
+        function net.emit(event) request=event end
+        input = {action_pressed=function(k) return pressed and k=="voicemap" end}
+        voice = {talking=function() return live end}
+    "#, CLIENT);
+    assert!(vm.fire_net("voice:range", None, &[json!("normal"), json!(30), json!(true)]).is_empty());
+    assert!(vm.fire("tick", &[]).is_empty());
+    assert_eq!(vm.eval("return {request,hud.type,hud.live}").unwrap(), json!(["voice:cycle","voice-hud",false]));
+    vm.load("speak", "pressed=false; live=true; clock=1").unwrap();
+    assert!(vm.fire("tick", &[]).is_empty());
+    assert_eq!(vm.eval("return request").unwrap(), json!("voice:audience"));
+    assert!(vm.fire_net("voice:listeners", None, &[json!(["Near"]), json!(true)]).is_empty());
+    assert!(vm.fire("tick", &[]).is_empty());
+    assert_eq!(vm.eval("return {hud.names,hud.team}").unwrap(), json!([["Near"],true]));
+    vm.load("stop", "live=false").unwrap();
+    assert!(vm.fire("tick", &[]).is_empty());
+    assert_eq!(vm.eval("return hud.names == nil and not hud.live").unwrap(), json!(true));
 }
