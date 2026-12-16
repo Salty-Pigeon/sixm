@@ -92,6 +92,36 @@ pub fn clean_suggested(modes: &[String]) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// What the webhook is sent for a new map: a Discord message with one embed.
+/// Nothing in it can ping anyone.
+pub fn announcement(name: &str, by: &str, description: &str, modes: &[String]) -> Value {
+    let mut fields = vec![json!({ "name": "By", "value": by, "inline": true })];
+    if !modes.is_empty() {
+        fields.push(json!({ "name": "Suggested for", "value": modes.join(", "), "inline": true }));
+    }
+    let mut embed = json!({
+        "title": format!("New community map: {name}"),
+        "color": 0x00f1_c40f,
+        "fields": fields,
+        "footer": { "text": "Try it and vote in the launcher's Forge tab, under Community." },
+    });
+    if !description.is_empty() {
+        embed["description"] = json!(description);
+    }
+    json!({ "allowed_mentions": { "parse": [] }, "embeds": [embed] })
+}
+
+/// Sends `body` to the webhook. The address is a secret, so errors leave it out.
+fn announce(url: &str, body: &str) -> Result<(), String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(10))).http_status_as_error(false).build().into();
+    match agent.post(url).header("Content-Type", "application/json").send(body.as_bytes()) {
+        Ok(r) if r.status().is_success() => Ok(()),
+        Ok(r) => Err(format!("answered {}", r.status())),
+        Err(ureq::Error::Timeout(_)) => Err("timed out".into()),
+        Err(_) => Err("could not be reached".into()),
+    }
+}
+
 fn community(hub: &Hub) -> Result<&Community, Response> {
     hub.community.as_ref().ok_or_else(|| error(StatusCode::NOT_FOUND, "community maps are off on this hub"))
 }
@@ -198,10 +228,12 @@ pub async fn put(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<Soc
         let id = id.clone();
         blocking(&hub, move |a| {
             a.db(|db| {
+                let mut fresh = false;
                 match db.community_owner(&id)? {
                     Some(owner) if owner != uid => return Err(Fail::new(403, None, "Someone else submitted this map: make your own copy (Duplicate) to submit it.")),
                     Some(_) => {}
                     None => {
+                        fresh = true;
                         if !super_admin && db.community_count(uid)? >= MAX_PER_PLAYER {
                             return Err(Fail::new(409, None, "You have 10 maps in the community list: withdraw one first."));
                         }
@@ -210,14 +242,15 @@ pub async fn put(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<Soc
                         }
                     }
                 }
-                Ok(())
+                Ok(fresh)
             })
         })
         .await
     };
-    if let Err(r) = checked {
-        return r;
-    }
+    let fresh = match checked {
+        Ok(fresh) => fresh,
+        Err(r) => return r,
+    };
     if let Err(e) = c.write(&id, &bytes) {
         return error(StatusCode::INTERNAL_SERVER_ERROR, format!("could not save the map: {e}"));
     }
@@ -229,6 +262,15 @@ pub async fn put(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<Soc
     match saved {
         Ok(()) => {
             println!("community map {id} (\"{name}\") submitted by account {uid}");
+            // Only a new map is announced: an update would say it twice.
+            if let (true, Some(url)) = (fresh, hub.config.community_webhook.clone()) {
+                let body = announcement(&name, &u.display_name, &description, &modes).to_string();
+                tokio::task::spawn_blocking(move || {
+                    if let Err(e) = announce(&url, &body) {
+                        eprintln!("community webhook: {e}");
+                    }
+                });
+            }
             reply(StatusCode::OK, json!({ "ok": true, "id": id, "name": name }))
         }
         Err(r) => r,

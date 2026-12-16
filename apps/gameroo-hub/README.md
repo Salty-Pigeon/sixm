@@ -39,6 +39,7 @@ Build it with `cargo build --release -p gameroo-hub`.
    accounts = true                  # player accounts (default true)
    registration_open = true         # new accounts may be made (default true)
    source = "https://github.com/Salty-Pigeon/sixm"   # linked beside the download; omit for no link
+   community_webhook = "https://discord.com/api/webhooks/<id>/<token>"   # a Discord webhook told of each new community map; omit to tell nobody
    ```
 
    - `trusted_proxy` takes IPs or CIDRs, comma separated, or `loopback`.

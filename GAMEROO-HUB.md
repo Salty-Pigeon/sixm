@@ -351,6 +351,8 @@ Forge maps players submit from the launcher's Forge tab (a map's Submit to commu
 
 Limits: as for maps, and at most 10 maps an account (super admins: any) and 1000 in all. `403` someone else's map, or a vote on your own; `409` over a limit.
 
+With `community_webhook` set in `hub.toml` (a Discord webhook's address), the hub posts each new map there: its name, who made it, the description and the suggested gamemodes. An update to a map is not posted again. The post is sent after the answer to the launcher, so a webhook that is down never fails a submission; the hub's log says when a post didn't go.
+
 Kept as `data_dir/community/<id>.json`; the list and votes are the `community_maps` and `community_votes` tables in `accounts.db` (schema step 5). Deleting an account deletes its maps' entries and its votes.
 
 ### Storage
@@ -383,6 +385,7 @@ extra_server_keys = []
 max_file_mib = 128
 accounts = true                  # player accounts; false: the account routes answer 404
 registration_open = true         # false: no new accounts (sign-in still works)
+community_webhook = "https://discord.com/api/webhooks/<id>/<token>"   # told of each new community map; omit to tell nobody
 ```
 
 ## The `gameroo-hub` binary

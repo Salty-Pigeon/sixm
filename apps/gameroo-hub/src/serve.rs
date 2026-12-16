@@ -91,7 +91,7 @@ struct Slot {
 }
 
 pub struct Hub {
-    config: Config,
+    pub(crate) config: Config,
     proxies: Vec<Net>,
     admin_hash: [u8; 32],
     channels: RwLock<BTreeMap<String, Live>>,

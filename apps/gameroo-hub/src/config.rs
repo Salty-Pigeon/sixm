@@ -43,6 +43,10 @@ pub struct Config {
     /// address): linked beside the download. None: no link.
     #[serde(default)]
     pub source: Option<String>,
+    /// A Discord webhook (an `https://` address) told of each new community
+    /// map. None: nobody is told.
+    #[serde(default)]
+    pub community_webhook: Option<String>,
 }
 
 fn yes() -> bool {
@@ -96,6 +100,10 @@ impl Config {
         }
         if self.name.trim().is_empty() || self.name.chars().count() > 64 {
             return Err("name: 1-64 characters".into());
+        }
+        self.community_webhook = self.community_webhook.take().map(|w| w.trim().to_owned()).filter(|w| !w.is_empty());
+        if self.community_webhook.as_deref().is_some_and(|w| !w.starts_with("https://")) {
+            return Err("community_webhook: an https:// address".into());
         }
         self.proxies()?;
         Ok(())
@@ -204,5 +212,10 @@ mod tests {
         assert!(toml::from_str::<Config>(&format!("{good}typo = 1\n")).is_err());
         let mut bad: Config = toml::from_str(&good.replace("127.0.0.1", "not an ip")).unwrap();
         assert!(bad.check().is_err());
+        let mut hook: Config = toml::from_str(&format!("{good}community_webhook = \" https://example.com/hook \"\n")).unwrap();
+        hook.check().unwrap();
+        assert_eq!(hook.community_webhook.as_deref(), Some("https://example.com/hook"));
+        let mut plain: Config = toml::from_str(&format!("{good}community_webhook = \"http://example.com/hook\"\n")).unwrap();
+        assert!(plain.check().is_err(), "the webhook's address is a secret: https only");
     }
 }

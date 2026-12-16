@@ -37,6 +37,7 @@ fn config(data: PathBuf, accounts: bool, registration_open: bool) -> Config {
         accounts,
         registration_open,
         source: None,
+        community_webhook: None,
     }
 }
 
@@ -577,4 +578,64 @@ fn players_submit_community_maps_and_vote_on_them() {
     assert_eq!(call("DELETE", &at("m-dock"), &new_ip(), Some(&boss), None).0, 200);
     assert_eq!(hub.get("/v1/community", None).1["maps"], json!([]));
     assert_eq!(hub.get("/v1/community/m-yard", None).0, 404);
+}
+
+/// A stand-in for the webhook: answers 204 and passes on each request's body.
+fn webhook() -> (String, std::sync::mpsc::Receiver<Value>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/hook", listener.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            let body = loop {
+                let Ok(n) = stream.read(&mut buf) else { break None };
+                if n == 0 {
+                    break None;
+                }
+                got.extend_from_slice(&buf[..n]);
+                let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                let head = String::from_utf8_lossy(&got[..end]).to_ascii_lowercase();
+                let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+                if got.len() >= end + 4 + len {
+                    break Some(got[end + 4..end + 4 + len].to_vec());
+                }
+            };
+            let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            if let Some(body) = body {
+                let _ = tx.send(serde_json::from_slice(&body).unwrap_or(Value::Null));
+            }
+        }
+    });
+    (url, rx)
+}
+
+#[test]
+fn a_new_community_map_is_told_to_the_webhook_once() {
+    let (url, told) = webhook();
+    let dir = folder("community-webhook");
+    let data = dir.join("data");
+    let mut config = config(data.clone(), true, true);
+    config.community_webhook = Some(url);
+    let at = serve::spawn(config).unwrap();
+    let hub = Hub { url: format!("http://{at}"), data, dir };
+    let (maker, _) = hub.register("Maker", "maker@example.com", PW);
+    let map = json!({ "format": "gameroo-forge-map", "version": 1, "id": "m-yard", "name": "Yard", "objects": [], "markers": [] });
+    let put = |description: &str| {
+        let body = json!({ "map": map, "description": description, "modes": ["tdm", "gg"] });
+        call("PUT", &format!("{}/v1/community/m-yard", hub.url), &new_ip(), Some(&maker), Some(&body)).0
+    };
+    assert_eq!(put("Close quarters @everyone"), 200);
+    let v = told.recv_timeout(std::time::Duration::from_secs(10)).expect("the webhook is told of a new map");
+    assert_eq!(v["allowed_mentions"], json!({ "parse": [] }), "nothing in it pings");
+    let embed = &v["embeds"][0];
+    assert_eq!(embed["title"], json!("New community map: Yard"));
+    assert_eq!(embed["description"], json!("Close quarters @everyone"));
+    assert_eq!(embed["fields"][0]["value"], json!("Maker"));
+    assert_eq!(embed["fields"][1]["value"], json!("tdm, gg"));
+    // An update is not news.
+    assert_eq!(put("Closer quarters"), 200);
+    assert!(told.recv_timeout(std::time::Duration::from_millis(800)).is_err(), "an update is not announced again");
 }
