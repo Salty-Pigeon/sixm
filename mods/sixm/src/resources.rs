@@ -2753,6 +2753,11 @@ impl Runtime {
         vm.function("ped", "weapon", move |_, ()| {
             Ok(crate::gamemode::weapon(&mm))
         })?;
+        // `ped.shooting()`: a shot leaves our weapon this frame.
+        let mm = m.clone();
+        vm.function("ped", "shooting", move |_, ()| {
+            Ok(game::player_ped(&mm).is_some_and(|ped| crate::world::shooting(&mm, ped)))
+        })?;
         let mm = m.clone();
         vm.function("ped", "weapon_model", move |_, ()| {
             Ok(crate::gamemode::weapon_model(&mm))

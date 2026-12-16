@@ -896,6 +896,39 @@ pub fn aim(m: &Mod, owner: &str, max: f32) -> Option<Aim> {
     Some(Aim { at, normal, model, id })
 }
 
+/// How many props one `props.shot` call looks at.
+pub const MAX_SHOT: usize = 64;
+
+/// `props.shot(ids)`: which of these props of `owner` our own player has
+/// damaged (shot, struck) since each was last asked about. The game keeps
+/// the mark until it is cleared, so a prop is reported once a hit, however
+/// late it is asked. Only a made, solid prop can be hit. EXPERIMENTAL:
+/// `HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY` is seen on peds and cars; whether a
+/// frozen object keeps the mark is not checked.
+pub fn shot(m: &Mod, owner: &str, ids: &[u32]) -> Vec<u32> {
+    let Some(me) = game::player_ped(m) else { return Vec::new() };
+    let made: Vec<(u32, Guid)> = with(|p| {
+        let Some(o) = p.owners.get(owner) else { return Vec::new() };
+        ids.iter()
+            .take(MAX_SHOT)
+            .filter_map(|id| match o.props.get(id) {
+                Some(Prop { phase: Phase::Ready(g), spec, .. }) if spec.collision => Some((*id, *g)),
+                _ => None,
+            })
+            .collect()
+    });
+    made.into_iter()
+        .filter(|(_, g)| {
+            let hit = world::damaged_by(m, *g, me);
+            if hit {
+                world::clear_damage(m, *g);
+            }
+            hit
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
 /// `props.dimensions(hex)`: the model's box from its middle. EXPERIMENTAL
 /// (`GET_MODEL_DIMENSIONS(model, &min, &max)`, as `ride` reads it).
 pub fn dimensions(m: &Mod, model: u64) -> Option<[f32; 6]> {
@@ -1154,6 +1187,14 @@ pub fn register(vm: &sixm_script::Vm, m: &Mod, owner: &str) -> Result<(), String
         t.set("model", a.model.map(|v| format!("{v:016x}")))?;
         t.set("id", a.id)?;
         Ok(Value::Table(t))
+    })?;
+    let (mm, o) = (m.clone(), owner.to_owned());
+    vm.function("props", "shot", move |_, ids: Vec<f64>| {
+        if ids.len() > MAX_SHOT {
+            return Err(mlua::Error::runtime(format!("at most {MAX_SHOT} props a call")));
+        }
+        let ids: Vec<u32> = ids.into_iter().filter_map(prop_id).collect();
+        Ok(shot(&mm, &o, &ids))
     })?;
     let mm = m.clone();
     vm.function("props", "dimensions", move |lua, hex: String| match dimensions(&mm, model_arg(&hex)?) {
