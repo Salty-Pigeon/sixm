@@ -45,7 +45,7 @@ Rollback protection:
   "published": 1765700000,
   "notes": "Forge: snapping fixes",
   "launcher": { "release": 3, "file": { "name": "GameRoo-Launcher.exe", "sha256": "…", "size": 123 } },
-  "package":  { "file": { "name": "GameRoo-Launcher.zip", "sha256": "…", "size": 123 } },
+  "package":  { "file": { "name": "GameRoo-Launcher.exe", "sha256": "…", "size": 123 } },
   "client":   { "release": 18801, "file": { "name": "sixm.dll", "sha256": "…", "size": 123 } },
   "server":   { "release": 18801, "file": { "name": "sixm-server.exe", "sha256": "…", "size": 123 } },
   "resources": {
@@ -65,7 +65,7 @@ Rollback protection:
 - `channel`: `[a-z0-9-]{1,32}`. The launcher asks for `stable`. A tester can switch to another channel in the Developer settings.
 - `launcher.release` is a plain counter, `LAUNCHER_RELEASE` in the launcher. The launcher replaces itself when the counter is higher.
 - `client.release` is the existing `RELEASE` number (`BUILD * 100 + FORK_RELEASE`). It is written to the same `.sixm-launcher-state.json` the GitHub path writes.
-- `package` is the zip a new player downloads from the hub's front page.
+- `package` is the file a new player downloads from the hub's front page: the launcher alone (`GameRoo-Launcher.exe`), or a zip of it.
 - `resources.<name>`:
   - `<name>` is `[a-z0-9_]{1,32}`;
   - the file is a zip of the resource folder's contents.
@@ -391,7 +391,7 @@ registration_open = true         # false: no new accounts (sign-in still works)
 - `gameroo-hub token` prints a new admin token and the hash to put in `hub.toml`.
 - `gameroo-hub publish` runs on the release PC, where the key is. Options:
   - `--hub URL --token-file F --key F --channel stable`
-  - `[--launcher EXE --launcher-release N] [--package ZIP]`
+  - `[--launcher EXE --launcher-release N] [--package FILE]`
   - `[--client DLL --client-release N] [--server EXE --server-release N]`
   - `[--resource NAME=DIR --resource-version V]...`
   - `[--add-server key=…,name=…,join=…,fingerprint=…[,region=…]] [--remove-server KEY]`
@@ -468,11 +468,24 @@ Launcher self-update:
 
 If the folder is read-only, the banner explains why instead of updating.
 
+### Installing
+
+The download is the launcher alone. Started from wherever it was saved (`install.rs`), it:
+1. Copies itself to `%LOCALAPPDATA%\GameRooLauncher\app\GameRoo Launcher.exe` and adds a Start menu shortcut.
+2. Starts the installed copy and exits. The window says where it now lives and that the download can be deleted.
+
+- A launcher already installed is started instead, unless the downloaded one is a newer release.
+- The download itself is never deleted or changed.
+- It stays where it is when a `content\` folder sits beside it (the portable zip), when it was built without a hub, or when it runs from cargo's `target` folder.
+- If installing fails, it runs from where it is and says why.
+- To remove it, delete the `GameRooLauncher` folder and the shortcut. There is no uninstaller.
+
 ### Content
 
 The `forge` resource and `sixm-server.exe` go into `%LOCALAPPDATA%\GameRooLauncher\content\`:
 - Each version gets its own folder, `<kind>\<sha256>\`, and `current.json` points at the live one.
-- When the hub can't be reached, a `content\` seed shipped beside the exe in the package is used.
+- The launcher that comes alone has neither until its first check of the hub; the Forge tab says it is downloading.
+- A launcher from the portable zip has a `content\` seed beside the exe, used until the hub delivers newer.
 - When the Forge workspace is prepared, the resource code is replaced but its `data/`, the player's maps, is kept.
 
 ### Settings
@@ -503,7 +516,7 @@ Publishing maps: signed in as a super admin, a map's card in the Forge tab shows
 
 `tools/gameroo_publish.ps1` runs the whole release:
 1. Builds the NUI, the mod, the server and the launcher (with `GAMEROO_HUB`).
-2. Packages the zip.
+2. Takes the package named with `-Package` (made by `apps/sixm-launcher/package.ps1`).
 3. Publishes with `gameroo-hub publish`, using the key, `hub.txt` and `hub-token.txt` from `%USERPROFILE%\.gameroo-release\`.
 4. Takes the forge resource from `..\gta-gamemode-base\resources\forge`.
 

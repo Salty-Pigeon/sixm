@@ -1,8 +1,11 @@
 GAMEROO LAUNCHER
 ================
 
-1. Extract the whole ZIP to a folder of its own (right-click, Extract All).
-2. Double-click GameRoo Launcher.exe.
+1. Run the GameRoo-Launcher.exe you downloaded. It installs itself (find
+   GameRoo Launcher in the Start menu from then on) and downloads the rest.
+   From the portable ZIP instead: extract the whole ZIP to a folder of its
+   own (right-click, Extract All) and keep the content folder beside it.
+2. Double-click GameRoo Launcher.
 3. On PLAY, press Play on a server. The launcher installs or updates
    GameRoo's SixM, starts the game and joins. If the game is already
    running, it joins from the running game.
@@ -14,7 +17,8 @@ GameRoo's SixM installs beside any other SixM and never replaces it.
 Extra LARP mods: SETTINGS, Open mods folder. Something wrong? SETTINGS,
 Check setup, and the Activity log at the bottom of the window.
 
-Keep the content folder beside the launcher.
+To remove an installed launcher: delete the GameRooLauncher folder in
+%LOCALAPPDATA% and the Start menu shortcut.
 
 GameRoo is built on SixM by traidy2222 and its contributors
 (https://github.com/traidy2222/sixm), and is a modified version of it.

@@ -5,7 +5,7 @@
 #   ... -Notes "Forge: snapping fixes"             what players see in Settings
 #   ... -Only client,forge                         publish just these parts
 #                                                  (launcher, client, server, forge)
-#   ... -Package dist\GameRoo-Launcher.zip         the zip new players download
+#   ... -Package dist\GameRoo-Launcher.exe         the file new players download
 #   ... -SkipBuild                                 publish what is built already
 #   ... -DryRun                                    print the manifest, publish nothing
 #   ... -New                                       the channel's first release

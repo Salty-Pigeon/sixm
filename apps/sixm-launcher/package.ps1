@@ -1,7 +1,9 @@
-# Makes the portable Windows launcher ZIP, dist\GameRoo-Launcher.zip. Build
+# Makes the launcher players download, dist\GameRoo-Launcher.exe: the
+# launcher alone, which installs itself and gets the rest from the hub. Build
 # with tools/build_launcher.ps1 first (with GAMEROO_HUB for a release).
 #
-# It holds GameRoo Launcher.exe (the built sixm-launcher.exe), README.txt, LICENSE and a content\ seed,
+# -Zip: the portable ZIP instead, dist\GameRoo-Launcher.zip, which runs from
+# where it is unpacked. It holds GameRoo Launcher.exe (the built sixm-launcher.exe), README.txt, LICENSE and a content\ seed,
 # used until the hub delivers newer: content\forge\ (the forge resource,
 # without data\ or store.json) and content\server\sixm-server.exe (the
 # release build). Either is left out, with a warning, when it isn't there.
@@ -13,7 +15,8 @@
 [CmdletBinding()]
 param(
     [string]$ForgeResource = $env:GAMEROO_FORGE_RESOURCE,
-    [switch]$AllowNoHub
+    [switch]$AllowNoHub,
+    [switch]$Zip
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
@@ -32,6 +35,14 @@ $server = Join-Path $target 'release/sixm-server.exe'
 if (!$ForgeResource) { $ForgeResource = Join-Path $root '../gta-gamemode-base/resources/forge' }
 $dist = Join-Path $root 'dist'
 [void][IO.Directory]::CreateDirectory($dist)
+if (!$Zip) {
+    # The hub's file names have no spaces; the launcher installs under its own name.
+    $single = Join-Path $dist 'GameRoo-Launcher.exe'
+    if (Test-Path -LiteralPath $single) { throw 'dist\GameRoo-Launcher.exe already exists; move it aside before packaging.' }
+    Copy-Item -LiteralPath $exe -Destination $single
+    Write-Output $single
+    return
+}
 $zip = Join-Path $dist 'GameRoo-Launcher.zip'
 if (Test-Path -LiteralPath $zip) { throw 'Launcher ZIP already exists; move it aside before packaging.' }
 # Both: Windows PowerShell 5.1 has ZipArchiveMode only in the first.

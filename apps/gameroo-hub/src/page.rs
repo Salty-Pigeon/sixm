@@ -169,10 +169,16 @@ pub fn front(name: &str, stable: Option<&Channel>, live: &[LiveEntry], queued: &
     match stable {
         Some(m) => {
             if let Some(p) = &m.package {
-                html.push_str("<p class=\"lead\">Download the launcher, unzip it anywhere, and run it: it keeps the game up to date.</p>\n<a class=\"button\" href=\"/download\">Download</a>\n");
+                // The launcher alone installs itself; a zip is unpacked first.
+                let how = if p.file.name.to_ascii_lowercase().ends_with(".zip") {
+                    "Download the launcher, unzip it anywhere, and run it: it keeps the game up to date."
+                } else {
+                    "Download the launcher and run it: it installs itself and keeps the game up to date."
+                };
+                html.push_str(&format!("<p class=\"lead\">{how}</p>\n<a class=\"button\" href=\"/download\">Download</a>\n"));
                 // What a careful player checks before running a download.
                 html.push_str(&format!(
-                    "<p class=\"about\">SHA-256 of {}: <code>{}</code><br>The launcher isn't signed yet, so Windows may say it doesn't know the app: choose \u{201c}More info\u{201d}, then \u{201c}Run anyway\u{201d}.",
+                    "<p class=\"about\">SHA-256 of {}: <code>{}</code><br>The launcher isn't signed yet, so Windows may say it doesn't know the app: choose \u{201c}More info\u{201d}, then \u{201c}Run anyway\u{201d}. Your browser may hold the download back for the same reason: open its downloads list and choose to keep the file.",
                     escape(&p.file.name),
                     escape(&p.file.sha256)
                 ));
@@ -537,6 +543,12 @@ mod tests {
         let html = front("Roo", Some(&m), &[], &|_| 0, None, Some("https://example.com/roo?a=1&b=2"));
         assert!(html.contains(&format!("SHA-256 of Roo.zip: <code>{}</code>", "c".repeat(64))) && html.contains("Run anyway"));
         assert!(html.contains("href=\"https://example.com/roo?a=1&amp;b=2\""));
+        // A zip is unpacked; the launcher alone is just run.
+        assert!(html.contains("unzip it anywhere") && html.contains("choose to keep the file"));
+        m.package.as_mut().unwrap().file.name = "Roo.exe".into();
+        let alone = front("Roo", Some(&m), &[], &|_| 0, None, None);
+        assert!(alone.contains("it installs itself") && !alone.contains("unzip") && alone.contains("SHA-256 of Roo.exe"));
+        m.package.as_mut().unwrap().file.name = "Roo.zip".into();
         for none in [None, Some("javascript:alert(1)"), Some("http://example.com")] {
             assert!(!front("Roo", Some(&m), &[], &|_| 0, None, none).contains("Open source"));
         }
