@@ -393,6 +393,7 @@ fn main(m: Mod, provider: *const ()) {
         timed(&ticker, "tp", || tp::tick(&ticker));
         sky_cam::tick(&ticker);
         killer_cam::tick(&ticker);
+        props::view_tick(&ticker);
         fx_trace::tick(&ticker);
         far_cars::finish_frame(&ticker);
         timed(&ticker, "skin", || skin::tick(&ticker));
@@ -462,6 +463,7 @@ fn main(m: Mod, provider: *const ()) {
         tp::stop(&unloader);
         sky_cam::stop(&unloader);
         killer_cam::stop(&unloader);
+        props::unview(&unloader, None);
         fx_trace::stop(&unloader);
         // The mod going must not leave our own character hidden.
         protection::drain(&unloader);

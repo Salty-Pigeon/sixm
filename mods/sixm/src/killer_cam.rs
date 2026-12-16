@@ -335,6 +335,12 @@ fn hand_back(m: &Mod, mut k: Cam, ease: i32) {
     with_ready(|| camera::render_script_cams(m, false, ease > 0, ease, true, false, 0));
 }
 
+/// Whether the camera is here at all, handing back too: `props.view`
+/// gives way to it.
+pub fn busy() -> bool {
+    cam().is_some()
+}
+
 /// Back to the game's camera at once and the camera gone: a respawn, the
 /// sky camera starting, sixm unloading.
 pub fn stop(m: &Mod) {

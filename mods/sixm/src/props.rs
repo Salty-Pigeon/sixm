@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use larp_mod_api::{Args, Guid, Mod, Result4, Vector3, game, natives as n};
+use larp_mod_api::{Args, Guid, Mod, Result4, Vector3, game, natives as n, script::camera};
 
 use crate::world;
 
@@ -757,6 +757,7 @@ fn ready(m: &Mod, owner: &str, id: u32, prop: &mut Prop, g: Guid, kind: Kind) {
 /// A stopped resource's props go.
 pub fn release(m: &Mod, owner: &str) {
     uncarry(m, Some(owner));
+    unview(m, Some(owner));
     with(|p| {
         let Some(o) = p.owners.remove(owner) else { return };
         for prop in o.props.into_values() {
@@ -942,7 +943,9 @@ pub fn ray(m: &Mod, from: [f32; 3], to: [f32; 3]) -> Option<([f32; 3], [f32; 3])
 fn line(m: &Mod, from: [f32; 3], dir: [f32; 3], max: f32) -> Option<([f32; 3], [f32; 3], Guid)> {
     let cam = Vector3::new(from[0], from[1], from[2]);
     let to = Vector3::new(cam.x + dir[0] * max, cam.y + dir[1] * max, cam.z + dir[2] * max);
-    let ignore = game::player_ped(m).unwrap_or(Guid::NONE);
+    // (with `props.view` up, the prop it is on: the camera is behind it and
+    // the player in it has no collision)
+    let ignore = view_ignore().or_else(|| game::player_ped(m)).unwrap_or(Guid::NONE);
     // Everything but the ground's foliage; GTA V's 7 for the options.
     let handle = m.call(n::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE, &Args::new().vector(cam).vector(to).int(511).guid(ignore).int(7))?.int();
     let (mut hit, mut end, mut normal, mut entity, mut spare) = ([0u64; 2], [f32::NAN; 8], [f32::NAN; 8], [0u64; 4], [0u64; 4]);
@@ -1027,6 +1030,137 @@ pub fn uncarry(m: &Mod, owner: Option<&str>) -> bool {
     }
     m.log("props: the player is let down");
     true
+}
+
+// ---- the view
+
+/// `props.view`'s camera: the game's own direction, from our distance.
+struct ViewCam {
+    owner: String,
+    cam: i32,
+    at: [f32; 3],
+    dist: f32,
+    /// The prop it looks at: not in its own way.
+    ignore: Option<Guid>,
+    until: Instant,
+}
+
+static VIEW: Mutex<Option<ViewCam>> = Mutex::new(None);
+
+/// How near and how far `props.view` may be (m).
+pub const VIEW_MIN: f32 = 0.5;
+pub const VIEW_MAX: f32 = 30.0;
+/// Not asked for this long, the view is the game's again: a script that
+/// stopped never keeps the camera.
+const VIEW_HOLD: Duration = Duration::from_millis(400);
+/// This far in front of what is behind the camera (m).
+const VIEW_SKIN: f32 = 0.25;
+const VIEW_FOV: f32 = 50.0;
+
+fn view_ignore() -> Option<Guid> {
+    VIEW.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|v| v.ignore)
+}
+
+/// Where the camera goes: `dist` behind `at` along `forward`, or as far as
+/// `clear` m of free room lets it (never past `at`).
+pub(crate) fn view_place(at: [f32; 3], forward: [f32; 3], dist: f32, clear: Option<f32>) -> [f32; 3] {
+    let d = match clear {
+        Some(c) if c.is_finite() => (c - VIEW_SKIN).clamp(0.05, dist),
+        _ => dist,
+    };
+    [at[0] - forward[0] * d, at[1] - forward[1] * d, at[2] - forward[2] * d]
+}
+
+/// `props.view(x, y, z, distance, id?)`: the picture is taken from
+/// `distance` m behind this place, looking the way the game's own camera
+/// looks (so the mouse and the stick turn it as ever), nearer when
+/// something is in the way; `id`, this resource's prop there, is never in
+/// the way. Asked for every tick: it ends by itself when the asking stops.
+/// A script camera of the sky camera's kind ([`crate::sky_cam`]), which
+/// wins, as the killer camera does. False: no camera this time.
+/// EXPERIMENTAL: that the game's camera keeps turning with the mouse while
+/// a script camera shows is not checked in the game.
+pub fn view(m: &Mod, owner: &str, at: [f32; 3], dist: f32, id: Option<u32>) -> Result<bool, String> {
+    if !at.iter().all(|v| v.is_finite() && v.abs() < LIMIT as f32) || !dist.is_finite() {
+        return Err("not a place".into());
+    }
+    let dist = dist.clamp(VIEW_MIN, VIEW_MAX);
+    if crate::sky_cam::busy() || crate::killer_cam::busy() {
+        unview(m, None);
+        return Ok(false);
+    }
+    let ignore = id.and_then(|id| {
+        with(|p| match p.owners.get(owner).and_then(|o| o.props.get(&id)).map(|prop| &prop.phase) {
+            Some(Phase::Ready(g)) => Some(*g),
+            _ => None,
+        })
+    });
+    let until = Instant::now() + VIEW_HOLD;
+    {
+        let mut v = VIEW.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(v) = v.as_mut().filter(|v| v.owner == owner) {
+            (v.at, v.dist, v.ignore, v.until) = (at, dist, ignore, until);
+            return Ok(true);
+        }
+    }
+    unview(m, None);
+    let cam = crate::sky_cam::with_ready(|| camera::create_camera(m, crate::script_markers::joaat("DEFAULT_SCRIPTED_CAMERA") as i32, true))
+        .flatten()
+        .unwrap_or(-1);
+    if cam == -1 || cam == 0 {
+        return Ok(false);
+    }
+    let fov = camera::get_gameplay_cam_fov(m).filter(|f| (30.0..=90.0).contains(f)).unwrap_or(VIEW_FOV);
+    crate::sky_cam::with_ready(|| {
+        let _ = camera::set_cam_fov(m, cam, fov);
+        let _ = camera::set_cam_active(m, cam, true);
+    });
+    *VIEW.lock().unwrap_or_else(PoisonError::into_inner) = Some(ViewCam { owner: owner.to_owned(), cam, at, dist, ignore, until });
+    view_tick(m);
+    crate::sky_cam::with_ready(|| camera::render_script_cams(m, true, false, 0, true, false, 0));
+    m.log(&format!("props: the view is {owner}'s"));
+    Ok(true)
+}
+
+/// `props.view()`: the game's own camera again. `owner`: only if it is that
+/// resource's doing; `None`: whoever's.
+pub fn unview(m: &Mod, owner: Option<&str>) -> bool {
+    let was = {
+        let mut v = VIEW.lock().unwrap_or_else(PoisonError::into_inner);
+        if v.as_ref().is_some_and(|v| owner.is_none_or(|o| o == v.owner)) { v.take() } else { None }
+    };
+    let Some(was) = was else { return false };
+    // (another camera of sixm's showing keeps the picture: ours just goes)
+    let theirs = crate::sky_cam::busy() || crate::killer_cam::busy();
+    crate::sky_cam::with_ready(|| {
+        if !theirs {
+            let _ = camera::render_script_cams(m, false, false, 0, true, false, 0);
+        }
+        let _ = camera::destroy_cam(m, was.cam, false);
+    });
+    m.log("props: the view is the game's again");
+    true
+}
+
+/// Every frame: the view's camera where the game's own looks from now.
+pub fn view_tick(m: &Mod) {
+    let (cam, at, dist, until) = match VIEW.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+        Some(v) => (v.cam, v.at, v.dist, v.until),
+        None => return,
+    };
+    if Instant::now() > until || crate::sky_cam::busy() || crate::killer_cam::busy() {
+        unview(m, None);
+        return;
+    }
+    let Some(rot) = camera::get_gameplay_cam_rot(m, 2).filter(|r| r.x.is_finite() && r.z.is_finite()) else { return };
+    let dir = forward(rot);
+    let back = [-dir[0], -dir[1], -dir[2]];
+    let clear = line(m, at, back, dist + VIEW_SKIN).map(|(hit, _, _)| {
+        let d = [hit[0] - at[0], hit[1] - at[1], hit[2] - at[2]];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    });
+    let pos = view_place(at, dir, dist, clear);
+    crate::sky_cam::apply(m, cam, crate::sky_cam::Shot { pos, pitch: rot.x, heading: rot.z });
 }
 
 /// How many props one `props.shot` call looks at.
@@ -1331,6 +1465,11 @@ pub fn register(vm: &sixm_script::Vm, m: &Mod, owner: &str) -> Result<(), String
         carry(&mm, &o, id, at).map_err(mlua::Error::runtime)
     })?;
     let (mm, o) = (m.clone(), owner.to_owned());
+    vm.function("props", "view", move |_, (x, y, z, dist, id): (Option<f64>, Option<f64>, Option<f64>, Option<f64>, Option<f64>)| {
+        let (Some(x), Some(y), Some(z), Some(dist)) = (x, y, z, dist) else { return Ok(unview(&mm, Some(&o))) };
+        view(&mm, &o, [x as f32, y as f32, z as f32], dist as f32, id.and_then(prop_id)).map_err(mlua::Error::runtime)
+    })?;
+    let (mm, o) = (m.clone(), owner.to_owned());
     vm.function("props", "shot", move |_, ids: Vec<f64>| {
         if ids.len() > MAX_SHOT {
             return Err(mlua::Error::runtime(format!("at most {MAX_SHOT} props a call")));
@@ -1473,5 +1612,18 @@ mod tests {
         assert_eq!(on_line(&padded, 2, [0.0; 3], dir, 50.0), Some([0.0, 20.0, 0.5]));
         assert_eq!(on_line(&[f32::NAN; 8], 1, [0.0; 3], dir, 50.0), None);
     }
-
+
+    #[test]
+    fn the_view_is_behind_the_place_and_in_front_of_a_wall() {
+        let north = [0.0, 1.0, 0.0];
+        assert_eq!(view_place([1.0, 2.0, 3.0], north, 4.0, None), [1.0, -2.0, 3.0]);
+        // A wall 2 m behind: the camera stops short of it.
+        let p = view_place([1.0, 2.0, 3.0], north, 4.0, Some(2.0));
+        assert!((p[1] - (2.0 - (2.0 - VIEW_SKIN))).abs() < 1e-5, "{p:?}");
+        // Free room past the distance changes nothing; none at all still
+        // leaves the camera on the near side of the place.
+        assert_eq!(view_place([0.0; 3], north, 4.0, Some(9.0)), [0.0, -4.0, 0.0]);
+        assert!(view_place([0.0; 3], north, 4.0, Some(0.0))[1] < 0.0);
+        assert_eq!(view_place([0.0; 3], north, 4.0, Some(f32::NAN)), [0.0, -4.0, 0.0]);
+    }
 }
