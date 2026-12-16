@@ -1489,6 +1489,16 @@ impl Host {
                 sixm_script::to_lua(lua, &tag)
             })?;
         }
+        // Test players on this machine, as many as the host allows (`test_bots`).
+        vm.function("testbots", "max", |_, ()| Ok(crate::test_bots::max()))?;
+        vm.function("testbots", "list", |_, ()| Ok(crate::test_bots::list()))?;
+        vm.function("testbots", "add", |_, name: String| {
+            Ok(match crate::test_bots::add(&name) {
+                Ok(()) => (true, None),
+                Err(why) => (false, Some(why)),
+            })
+        })?;
+        vm.function("testbots", "remove", |_, name: String| Ok(crate::test_bots::remove(&name)))?;
         let h = self.handle.clone();
         vm.function("world", "get", move |lua, ()| {
             let w = h.world();
