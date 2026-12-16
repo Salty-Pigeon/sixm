@@ -491,6 +491,7 @@ The `forge` resource and `sixm-server.exe` go into `%LOCALAPPDATA%\GameRooLaunch
 ### Settings
 
 - Shows the hub status, the channel, installed versions, the manifest's age and notes, and **Check for updates**.
+- Under Game, **Runners found on this PC** lists every `larp.exe` and `vodka.exe` in the usual places (`detect.rs`): VODKA's, AmericasLauncher's, beside the game and the launcher, Desktop, Downloads and Documents, local app data, and each drive's top, `Games` and `Program Files`. **Use** makes one the runner. With none chosen and exactly one found, it is chosen.
 - Developer section, closed by default: a different hub, the channel and direct connect. Forge always runs the launcher's own `forge` resource and `sixm-server.exe` (downloaded, or the seed shipped with it); Repair under GameRoo hub downloads them again.
 
 ### Account

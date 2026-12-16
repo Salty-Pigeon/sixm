@@ -14,6 +14,8 @@ Using VODKA? Tick "Let GameRoo set VODKA's extra mods folder" under
 SETTINGS once; Play then opens VODKA's launcher: press Play there.
 
 GameRoo's SixM installs beside any other SixM and never replaces it.
+Wrong runner, or none? SETTINGS lists the runners found on this PC: press
+Use beside yours, or Choose to pick the file yourself.
 Extra LARP mods: SETTINGS, Open mods folder. Something wrong? SETTINGS,
 Check setup, and the Activity log at the bottom of the window.
 
