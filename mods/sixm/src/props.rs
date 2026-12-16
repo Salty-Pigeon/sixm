@@ -837,6 +837,8 @@ pub struct Aim {
     pub normal: [f32; 3],
     pub model: Option<u64>,
     pub id: Option<u32>,
+    /// Whether what was hit is an object (not a character or a vehicle), if the game said.
+    pub object: Option<bool>,
 }
 
 /// The camera's forward direction for rotation `rot` (radians, x pitch, z
@@ -875,13 +877,15 @@ pub fn aim(m: &Mod, owner: &str, max: f32) -> Option<Aim> {
     }
     let dir = forward(rot);
     let (at, normal, g) = line(m, [cam.x, cam.y, cam.z], dir, max)?;
-    let (model, id) = if g.is_some() && g.high != 0 && world::exists(m, g) {
+    let (model, id, object) = if g.is_some() && g.high != 0 && world::exists(m, g) {
         let id = prop_of(g).filter(|(o, _)| o == owner).map(|(_, id)| id);
-        (world::model_of(m, g).filter(|v| *v != 0), id)
+        // 3 is an object (`held.rs`): not a person, an animal or a car.
+        let object = m.call(n::GET_ENTITY_TYPE, &Args::new().guid(g)).map(|r| r.int() == 3);
+        (world::model_of(m, g).filter(|v| *v != 0), id, object)
     } else {
-        (None, None)
+        (None, None, None)
     };
-    Some(Aim { at, normal, model, id })
+    Some(Aim { at, normal, model, id, object })
 }
 
 /// Longest `props.ray` (m).
@@ -1283,6 +1287,7 @@ pub fn register(vm: &sixm_script::Vm, m: &Mod, owner: &str) -> Result<(), String
         }
         t.set("model", a.model.map(|v| format!("{v:016x}")))?;
         t.set("id", a.id)?;
+        t.set("object", a.object)?;
         Ok(Value::Table(t))
     })?;
     let (mm, o) = (m.clone(), owner.to_owned());
