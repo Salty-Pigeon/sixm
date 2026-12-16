@@ -700,7 +700,7 @@ pub fn unequip(m: &Mod, key: &str) -> Result<(bool, String), String> {
     }
     let item = u64::from_str_radix(&key, 16).map_err(|e| e.to_string())?;
     let ped = me(m)?;
-    let (gone, how) = world::remove_weapon(m, ped, item);
+    let (gone, how) = world::unequip_weapon(m, ped, item);
     m.log(&format!("unequip {key}: {} ({how})", if gone { "gone" } else { "still held" }));
     if gone {
         // Asked for again later, it is given again at once.

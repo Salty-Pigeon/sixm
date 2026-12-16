@@ -35,10 +35,11 @@ pub enum Action {
     PageDown,
     HotMic,
     VoiceMap,
+    Radio,
 }
 use Action::*;
 
-const N: usize = 21;
+const N: usize = 22;
 const ACTIONS: [(Action, &str, &str, u32, u32); N] = [
     (
         Menu,
@@ -97,6 +98,7 @@ const ACTIONS: [(Action, &str, &str, u32, u32); N] = [
     (PageDown, "page_down", "Next page / tab", vk::PAGE_DOWN, pad::RIGHT_SHOULDER),
     (HotMic, "hotmic", "Hot mic on / off", 0, 0),
     (VoiceMap, "voicemap", "Voice range map", vk::F11, 0),
+    (Radio, "radio", "Radio (hold to talk)", 0, 0),
 ];
 const KEYS: &[(&str, u32)] = &[
     ("Enter", vk::ENTER),
@@ -212,6 +214,9 @@ pub enum PadId {
     Xinput(u32),
     /// An SDL pad, by the runner's pointer to it.
     Sdl(usize),
+    /// A pad sixm reads from HID, as the game gets it through GameInput
+    /// (`gameinput_hold`).
+    GameInput,
 }
 
 /// Per pad, the shortcut buttons the game saw go down and that are still
@@ -329,7 +334,7 @@ fn holds(id: &str) -> bool {
 }
 /// The actions held down to talk, which can have the hold keys.
 fn held(a: Action) -> bool {
-    matches!(a, Talk | TeamTalk)
+    matches!(a, Talk | TeamTalk | Radio)
 }
 /// The mouse buttons held that the action `id` can have: larp reports none.
 pub fn mouse_held(id: &str) -> Option<u32> {
@@ -547,6 +552,12 @@ pub fn talk_held(m: &Mod, was: bool) -> bool {
 /// The same, for the team talk key.
 pub fn team_talk_held(m: &Mod, was: bool) -> bool {
     action_held(m, TeamTalk, was)
+}
+/// Whether the Radio key or button is held, as [`talk_held`] says of Talk's.
+/// Nothing but the key, mouse button or pad button the player bound to it
+/// makes this true: no script can.
+pub fn radio_held(m: &Mod, was: bool) -> bool {
+    action_held(m, Radio, was)
 }
 fn action_held(m: &Mod, a: Action, was: bool) -> bool {
     let b = all(m)[a as usize];
@@ -1255,15 +1266,22 @@ mod tests {
         );
     }
     #[test]
-    fn only_talking_takes_the_hold_keys() {
+    fn only_talking_and_the_radio_take_the_hold_keys() {
         for k in HOLD_KEYS {
-            let mut p = defaults();
-            p[Talk as usize].key = k.1;
-            assert!(validate(&p).is_ok(), "{}", k.0);
-            assert_eq!(code(&name_of(k.1)), Some(k.1));
-            p[Chat as usize].key = k.1;
-            p[Talk as usize].key = b'N' as u32;
-            assert!(validate(&p).is_err(), "{}", k.0);
+            for held in [Talk, Radio] {
+                let mut p = defaults();
+                p[held as usize].key = k.1;
+                assert!(validate(&p).is_ok(), "{}", k.0);
+                assert_eq!(code(&name_of(k.1)), Some(k.1));
+                p[Chat as usize].key = k.1;
+                p[held as usize].key = if held == Talk { b'N' as u32 } else { 0 };
+                assert!(validate(&p).is_err(), "{}", k.0);
+            }
+            assert!(
+                takes("radio", k.1) && takes("talk", k.1) && !takes("chat", k.1),
+                "{}",
+                k.0
+            );
         }
         assert_eq!((code("mouse4"), code("CapsLock")), (Some(0x05), Some(0x14)));
         // In order: an action's place in the list is its number.
@@ -1293,7 +1311,64 @@ mod tests {
         assert_eq!(assign(&d, Chat, false, 0).unwrap().0[Chat as usize].key, 0);
         assert!(assign(&d, Console, false, 0).is_err(), "no way left into the console");
         assert!(assign(&d, Menu, false, b'G' as u32).is_err(), "a typing key for the browser");
-        assert!(assign(&d, Chat, false, 0x05).is_err(), "only talking takes the mouse");
+        assert!(assign(&d, Chat, false, 0x05).is_err(), "only talking and the radio take the mouse");
+        // The radio's key is Talk's own to refuse: neither shares it, and giving it one swaps them.
+        let (p, _) = assign(&d, Radio, false, 0x14).unwrap();
+        assert_eq!((p[Radio as usize].key, validate(&p).is_ok()), (0x14, true));
+        let mut same = p.clone();
+        same[Talk as usize].key = 0x14;
+        assert!(validate(&same).is_err(), "Caps Lock on both");
+        let (p, moved) = assign(&p, Radio, false, b'N' as u32).unwrap();
+        assert_eq!(
+            (p[Radio as usize].key, p[Talk as usize].key, moved),
+            (b'N' as u32, 0x14, vec![Talk])
+        );
+    }
+    #[test]
+    fn the_radio_has_no_key_until_one_is_chosen() {
+        let d = defaults();
+        assert_eq!((d[Radio as usize].key, d[Radio as usize].pad), (0, 0));
+        // A saved file from before the radio has no row for it: it gets the row with no key.
+        // (GameRoo: U is team talk's key here, so that one is given none.)
+        let rows = ACTIONS.iter().filter(|r| r.0 != Radio)
+            .map(|(a, id, _, key, pad)| json!({"id":id,"key":match a { Chat => b'U' as u32, TeamTalk => 0, _ => *key },"pad":pad}))
+            .collect::<Vec<_>>();
+        let p = parse_saved(json!({"rows":rows})).unwrap();
+        assert_eq!(
+            (
+                p[Chat as usize].key,
+                p[Radio as usize].key,
+                p[Talk as usize].key
+            ),
+            (b'U' as u32, 0, b'N' as u32)
+        );
+        // And one from before the voice map and the talk key gets all three.
+        let rows = ACTIONS
+            .iter()
+            .filter(|r| !matches!(r.0, Radio | VoiceMap | Talk))
+            .map(|(_, id, _, key, pad)| json!({"id":id,"key":key,"pad":pad}))
+            .collect::<Vec<_>>();
+        let p = parse_saved(json!({"rows":rows})).unwrap();
+        assert_eq!(
+            (
+                p[Talk as usize].key,
+                p[VoiceMap as usize].key,
+                p[Radio as usize].key
+            ),
+            (b'N' as u32, vk::F11, 0)
+        );
+        // A mouse button saved for it is read back.
+        let mut p = defaults();
+        p[Radio as usize].key = 0x05;
+        let saved = ACTIONS
+            .iter()
+            .enumerate()
+            .map(|(i, r)| json!({"id":r.1,"key":p[i].key,"pad":p[i].pad}))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            parse_saved(json!({"rows":saved})).unwrap()[Radio as usize].key,
+            0x05
+        );
     }
     #[test]
     fn quick_confirm_and_back_work_even_after_release() {

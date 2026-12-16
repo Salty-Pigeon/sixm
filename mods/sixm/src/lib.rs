@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use larp_mod_api::{Guid, Mod, Vector3, game};
 
 mod anim;
+mod car_lights;
 mod entry_hook;
 mod game_home;
 mod game_phone;
@@ -43,6 +44,7 @@ mod code_patch;
 mod native_guards;
 mod limp_guard;
 mod native_task_order;
+mod car_doors;
 mod damage;
 mod discord;
 mod paint_factory;
@@ -58,7 +60,11 @@ mod controller;
 #[cfg(windows)]
 mod pad_keys;
 mod pad_source;
+mod hid_pad;
+mod gameinput_hold;
 mod focus_release;
+mod launch;
+mod control_actions;
 mod menu;
 mod modeswitch;
 mod net;
@@ -142,6 +148,7 @@ mod markers;
 mod roam;
 mod resources;
 mod god;
+mod ragdoll;
 mod script_map;
 mod tp;
 mod ui;
@@ -149,20 +156,24 @@ mod game_input;
 mod startup;
 mod update;
 mod vehtrace;
+mod pvplog;
 mod street;
 mod spawn_trace;
 mod walk;
 mod wanted;
 mod world;
+mod labels;
 mod nameplates;
 mod chat_ids;
 mod playerblips;
 mod race;
+mod seat;
 mod race_organizers;
 mod list_menu;
 mod game_interaction;
 mod game_prompt;
 mod script_markers;
+mod world_markers;
 mod sky_cam;
 mod killer_cam;
 mod fx_trace;
@@ -358,6 +369,10 @@ fn main(m: Mod, provider: *const ()) {
         if let Some(note) = sdl_pad::take_note() {
             ticker.log(&note);
         }
+        gameinput_hold::tick();
+        while let Some(note) = hid_pad::take_note().or_else(gameinput_hold::take_note) {
+            ticker.log(&note);
+        }
         story::tick(&ticker);
         protect_story(&ticker);
         if modeswitch::tick(&ticker) {
@@ -401,6 +416,7 @@ fn main(m: Mod, provider: *const ()) {
         low_fps::part(frame, "things", || things::tick(&ticker));
         timed(&ticker, "held", || held::tick(&ticker));
         timed(&ticker, "anim", || anim::tick_own(&ticker));
+        timed(&ticker, "car lights", || car_lights::tick(&ticker));
         timed(&ticker, "phone", || game_phone::tick(&ticker));
         timed(&ticker, "home", || game_home::tick(&ticker));
         timed(&ticker, "text", game_text::tick);
@@ -460,6 +476,7 @@ fn main(m: Mod, provider: *const ()) {
         net::away(&unloader);
         net::disconnect_and_clear(&unloader);
         puppets::finish_unload(&unloader);
+        pvplog::stop(&unloader);
         carinput::tick(&unloader);
         drive::tick(&unloader);
         // The DLL has no more ticks for retirement. As with remote replicas,
@@ -712,6 +729,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "killcam" => killer_cam::command(m, &w.collect::<Vec<_>>()),
         "fxtrace" => fx_trace::command(m, &w.collect::<Vec<_>>()),
         "fight" => combat::option(w.next(), w.next()),
+        "pvplog" => pvplog::command(&w.collect::<Vec<_>>()),
         "puppets" => match w.next() {
             Some("on") => {
                 puppets::set_on(m, true);

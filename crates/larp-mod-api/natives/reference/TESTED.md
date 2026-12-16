@@ -132,12 +132,15 @@ work too, but nobody has written down that it does: try it with `mod call` first
 | `bool IS_THIS_MODEL_A_HELI(uint64_t model)` | True when the 64-bit model is a helicopter. Alphabetical between IS_THIS_MODEL_A_BOAT and IS_THIS_MODEL_A_TRAIN. Checked live 2026-12-11 (seasparrow heli, dodo plane, bombora boat, default car). |
 | `bool IS_THIS_MODEL_A_JETSKI(uint64_t model)` | True when the 64-bit model is a jetski (IS_THIS_MODEL_A_BOAT is true for jetskis too). Alphabetical between IS_THIS_MODEL_A_HELI and IS_THIS_MODEL_A_PLANE. Checked live 2026-12-11 (seashark true, dodo false). |
 | `bool IS_THIS_MODEL_A_PLANE(uint64_t model)` | True when the 64-bit model is a plane. Alphabetical between IS_THIS_MODEL_A_BOAT and IS_THIS_MODEL_A_TRAIN. Checked live 2026-12-11 (seasparrow heli, dodo plane, bombora boat, default car). |
+| `bool IS_VEHICLE_SIREN_ON(Vehicle vehicle)` | 0.2.1). True while the vehicle's emergency lights are on. Tested in the game: it follows the lights, not the sound (it read 0 while only the sound ran). |
+| `void _SET_EMERGENCY_VEHICLE_SIREN_STATE(Vehicle vehicle, int state, int p2, int p3)` | 0.2.1). Sets the emergency light pattern, state 0 (off) to 5. GotTwoApples calls the worker with (state, 0, 0); a lightbar fitted after the state was set can reset it. |
 | `void SET_HELI_BLADES_FULL_SPEED(Vehicle vehicle)` | Spins a helicopter's blades up to full speed at once. Between SET_FORCE_VEHICLE_ENGINE_DAMAGE_BY_BULLET and SET_MISSION_TRAIN_AS_NO_LONGER_NEEDED in handler order. Checked live 2026-12-12: a parked heli copy's still rotor turned. |
 | `void SET_HELI_BLADES_SPEED(Vehicle vehicle, float speed)` | Sets a helicopter's blade speed (0 to 1). Right after SET_HELI_BLADES_FULL_SPEED in handler order. Checked live 2026-12-12: 0.0 stopped a spinning rotor. |
 | `void SET_VEHICLE_BODY_HEALTH(Vehicle vehicle, float health)` | Takes 0 to 1; GET reads 0.2 + 0.8 * health. |
 | `void _SET_VEHICLE_DENSITY_MULTIPLIER_CAP(float cap)` | Caps ambient traffic, moving (title+0xA4A7D1C) and parked (title+0xA4A7D24), until set again: unlike the *_THIS_FRAME multipliers the game never resets it. 0 = no new ambient cars; 1 = the game's own. Checked live 2026-12-12 (both floats took 0.5, then 1.0). |
 | `void SET_VEHICLE_DOOR_BROKEN(Vehicle vehicle, int door, bool p2)` | Does nothing while SET_VEHICLE_CAN_BREAK is false. |
 | `void SET_VEHICLE_ENGINE_ON(Vehicle p0, bool p1, bool p2, bool p3)` | (vehicle, on, instantly, disableAutoStart). Live 2026-12-08: turning off needs disableAutoStart true, or a seated driver starts it again. |
+| `void SET_VEHICLE_SIREN(Vehicle vehicle, bool toggle)` | 0.2.1). Turns the vehicle's siren on or off. Tested in the game on the driver's own car: with true and no siren state set it changed nothing seen or heard, and with a state set it added nothing to it. |
 
 ## WEAPON
 
@@ -145,6 +148,8 @@ work too, but nobody has written down that it does: try it with `mod call` first
 |---|---|
 | `bool GET_CURRENT_PED_WEAPON(Entity p0, Any p1, int p2, bool p3)` | Live 2026-12-08: faults when the out pointer is null: pass a real one. |
 | `Hash _GET_DEFAULT_UNARMED_WEAPON_HASH(Ped ped)` | 0x5595784F for the player: weapon hashes are 32-bit here. |
+| `bool GET_PED_WEAPON_GUID_AT_ATTACH_POINT(Entity p0, Any p1, int p2, int p3)` | Live 2026-12-16 on the own ped: (ped, &guid, place, 0) writes the item's guid, two words seen. The drawn weapon was at place 0, a stowed rifle at 9; 2 and 3 held other items. GET_CURRENT_PED_WEAPON takes the same places. |
 | `Any _GIVE_WEAPON_TO_PED_BY_DESCRIPTOR(Ped ped, uint64_t d0, uint64_t d1, uint64_t weapon, uint64_t ammoModeAndAmmo, uint64_t d4, uint64_t equipModeAndD11, uint64_t p7, int p8)` | THE WORKING WAY TO ARM A PED. Live 2026-12-08: an NPC given the pistol had it (HAS_PED_GOT_WEAPON) and held it after SET_CURRENT_PED_WEAPON. |
 | `bool HAS_PED_GOT_WEAPON(Entity p0, int p1, int p2, bool p3)` | Live 2026-12-08: works with (guid, hash, 0, false). |
+| `int _REMOVE_WEAPON_FROM_PED_BY_GUID(Entity p0, Any p1, int p2)` | Live 2026-12-16 on the own ped: (ped, &guid, 0) takes a drawn or a stowed weapon away; HAS_PED_GOT_WEAPON then says no. Still found in the same tick, gone a second later. The int returned (983040, 1310720) is not understood. |
 | `void SET_CURRENT_PED_WEAPON(Entity p0, int p1, int p2, int p3, int p4, int p5, int p6)` | Live 2026-12-08: works with (guid, hash, 1, 0, 0, 0, 0) for a weapon the ped carries. |

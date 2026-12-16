@@ -21,7 +21,9 @@
 -- emit("voice:leave", id, channel): members hear each other's talk key at
 -- any distance. `on` hears only the server's own scripts, never a player's
 -- client.
-on("voice:join", function(id, channel) voice.join(id, channel) end)
+-- client. A third word says how they are on it: "talk" (the default),
+-- "radio" or "listen".
+on("voice:join", function(id, channel, how) voice.join(id, channel, how) end)
 on("voice:leave", function(id, channel) voice.leave(id, channel) end)
 local modes = {whisper = 0, normal = 1, shout = 2}
 local labels = {[0] = "whisper", [1] = "normal", [2] = "shout"}
