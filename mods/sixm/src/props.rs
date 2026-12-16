@@ -1612,7 +1612,7 @@ mod tests {
         assert_eq!(on_line(&padded, 2, [0.0; 3], dir, 50.0), Some([0.0, 20.0, 0.5]));
         assert_eq!(on_line(&[f32::NAN; 8], 1, [0.0; 3], dir, 50.0), None);
     }
-
+
     #[test]
     fn the_view_is_behind_the_place_and_in_front_of_a_wall() {
         let north = [0.0, 1.0, 0.0];
