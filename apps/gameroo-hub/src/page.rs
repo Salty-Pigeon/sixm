@@ -157,8 +157,9 @@ footer a{color:#8a8a8a}
 ";
 
 /// The page for the `stable` manifest (if there is one) and the live listings.
+/// `queued`: how many wait for the server with that key.
 /// `accounts`: `None` when accounts are off, else whether new ones may be made.
-pub fn front(name: &str, stable: Option<&Channel>, live: &[LiveEntry], accounts: Option<bool>, source: Option<&str>) -> String {
+pub fn front(name: &str, stable: Option<&Channel>, live: &[LiveEntry], queued: &dyn Fn(&str) -> usize, accounts: Option<bool>, source: Option<&str>) -> String {
     let name = escape(name);
     let chip = if accounts.is_some() { "<a class=\"chip\" id=\"chip\" href=\"#account\">Sign in</a>" } else { "" };
     let mut html = format!(
@@ -230,7 +231,11 @@ pub fn front(name: &str, stable: Option<&Channel>, live: &[LiveEntry], accounts:
                             }
                             about.push_str(&format!("<div class=\"who\">Playing: {}</div>", who.join(", ")));
                         }
-                        ("server on", format!("Online · {}/{}", l.live.players.len(), l.live.max_players), about)
+                        let waiting = match queued(&l.key) {
+                            0 => String::new(),
+                            n => format!(" · {n} in queue"),
+                        };
+                        ("server on", format!("Online · {}/{}{waiting}", l.live.players.len(), l.live.max_players), about)
                     }
                     None => ("server off", "Offline".to_owned(), String::new()),
                 };
@@ -518,7 +523,7 @@ mod tests {
         let mut m = Channel::new("stable", 1, 1);
         m.servers.push(gameroo_channel::Server { key: "a".repeat(64), name: "<script>&\"x'".into(), region: Some("<EU>".into()), join: "a.example.com:1".into(), fingerprint: "b".repeat(64) });
         m.notes = "<i>new</i>".into();
-        let html = front("Roo <b>", Some(&m), &[], Some(true), None);
+        let html = front("Roo <b>", Some(&m), &[], &|_| 0, Some(true), None);
         assert!(!html.contains("<script>&") && !html.contains("Roo <b>") && !html.contains("<EU>") && !html.contains("<i>new"));
         assert!(html.contains("Roo &lt;b&gt;") && html.contains("&lt;script&gt;&amp;&quot;x&#39;") && html.contains("Offline") && html.contains("0/1"));
         assert!(html.contains("data-ping=\"https://a.example.com/ping\""));
@@ -529,24 +534,24 @@ mod tests {
         let mut m = Channel::new("stable", 1, 1);
         m.package = Some(gameroo_channel::Package { file: gameroo_channel::FileRef { name: "Roo.zip".into(), sha256: "c".repeat(64), size: 1 } });
         // The file's hash, the unsigned-app note, and the source when it is an https address.
-        let html = front("Roo", Some(&m), &[], None, Some("https://example.com/roo?a=1&b=2"));
+        let html = front("Roo", Some(&m), &[], &|_| 0, None, Some("https://example.com/roo?a=1&b=2"));
         assert!(html.contains(&format!("SHA-256 of Roo.zip: <code>{}</code>", "c".repeat(64))) && html.contains("Run anyway"));
         assert!(html.contains("href=\"https://example.com/roo?a=1&amp;b=2\""));
         for none in [None, Some("javascript:alert(1)"), Some("http://example.com")] {
-            assert!(!front("Roo", Some(&m), &[], None, none).contains("Open source"));
+            assert!(!front("Roo", Some(&m), &[], &|_| 0, None, none).contains("Open source"));
         }
         // No download: nothing to say about it.
-        assert!(!front("Roo", Some(&Channel::new("stable", 1, 1)), &[], None, None).contains("SHA-256"));
+        assert!(!front("Roo", Some(&Channel::new("stable", 1, 1)), &[], &|_| 0, None, None).contains("SHA-256"));
     }
 
     #[test]
     fn the_account_section_follows_the_config() {
         let m = Channel::new("stable", 1, 1);
-        let off = front("Roo", Some(&m), &[], None, None);
+        let off = front("Roo", Some(&m), &[], &|_| 0, None, None);
         assert!(!off.contains("id=\"signin\"") && !off.contains("id=\"chip\""));
-        let closed = front("Roo", Some(&m), &[], Some(false), None);
+        let closed = front("Roo", Some(&m), &[], &|_| 0, Some(false), None);
         assert!(closed.contains("id=\"signin\"") && !closed.contains("id=\"create\"") && !closed.contains("tab-create"));
-        let open = front("Roo", Some(&m), &[], Some(true), None);
+        let open = front("Roo", Some(&m), &[], &|_| 0, Some(true), None);
         assert!(open.contains("id=\"create\" hidden") && open.contains("/page.js") && open.contains("id=\"chip\""));
     }
 

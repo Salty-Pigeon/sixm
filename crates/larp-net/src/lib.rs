@@ -1144,6 +1144,73 @@ mod tests {
         drop((a, c, other, watcher, server));
     }
 
+    /// A full server keeps the slot of a player who left for them, holds the
+    /// slots a queue asks for, owes the next free one to those waiting, and
+    /// has slots of its own for staff.
+    #[test]
+    fn a_full_server_keeps_and_holds_slots() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let slots = server::SlotOptions { staff_slots: 1, keep_left: Duration::from_secs(60), keep_dropped: Duration::from_secs(60), queue_text: Some("Server full. Join the queue in the launcher.".into()) };
+        let options = server::ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 1, slots, ..Default::default() };
+        let server = rt.block_on(server::start(options, |_| {})).unwrap();
+        let handle = server.handle();
+        let addr = server.addr.to_string();
+        let join = |name: &str, id: &Identity| Client::connect(&addr, name, Identity::from_pkcs8(&id_bytes(id)).unwrap()).unwrap();
+        let got_in = |c: &Client| wait_for(c, |v| v.id.is_some() || v.status.contains("refused")).id.is_some();
+        let refused = |c: &Client| wait_for(c, |v| v.id.is_some() || v.status.contains("refused")).status;
+        let (a, b, c, boss) = (Identity::generate().unwrap(), Identity::generate().unwrap(), Identity::generate().unwrap(), Identity::generate().unwrap());
+
+        let first = join("a", &a);
+        assert!(got_in(&first));
+        assert_eq!(handle.slot_count(), server::SlotCount { free: 0, players: vec![a.public_hex()] });
+        assert!(refused(&join("b", &b)).contains("the server is full"));
+        // Staff the queue names have a slot above the most players; only one.
+        handle.set_queue(&[], 0, Some([boss.public_hex()].into()));
+        let staff = join("boss", &boss);
+        assert!(got_in(&staff));
+        assert_eq!(handle.slot_count().free, 0);
+        assert!(refused(&join("b", &b)).contains("the server is full"));
+
+        // a leaves: their slot is kept, so b is still refused, and a gets back in.
+        first.close();
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while handle.slot_count().players.contains(&a.public_hex()) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(handle.slot_count().free, 0, "kept for a");
+        assert!(refused(&join("b", &b)).contains("the server is full"));
+        let back = join("a", &a);
+        assert!(got_in(&back));
+        // Sent away by the server: nothing is kept.
+        let id = back.view().id.unwrap();
+        assert!(handle.kick(id, "test"));
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while handle.slot_count().free == 0 && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(handle.slot_count().free, 1);
+
+        // The queue let b in and c waits: the free slot is b's, and c is told of the queue.
+        handle.set_queue(&[(b.public_hex(), Duration::from_secs(60))], 1, None);
+        assert_eq!(handle.queue_waiting(), 1);
+        assert!(refused(&join("c", &c)).contains("Join the queue"));
+        let second = join("b", &b);
+        assert!(got_in(&second));
+        // The queue is empty again and b left for good: anyone may come.
+        handle.set_queue(&[], 0, None);
+        let id = second.view().id.unwrap();
+        handle.kick(id, "test");
+        let third = join("c", &c);
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        let mut tries = vec![third];
+        while !got_in(tries.last().unwrap()) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+            tries.push(join("c", &c));
+        }
+        assert!(tries.last().unwrap().view().id.is_some(), "c got in once b was out");
+        drop((tries, staff, server));
+    }
+
     /// Joined from the list, a game checks the server's certificate: the
     /// listed fingerprint gets in, another is refused.
     #[test]

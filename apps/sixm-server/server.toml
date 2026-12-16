@@ -61,6 +61,14 @@ key = "sixm-server.key"
 required = false   # true: only players signed in with Fluxer get in
 trust = []         # other signers' keys (hex) whose passes are taken, besides the list's
 
+# [slots]
+# The slots a full server keeps apart. Without this, none are.
+# staff = 2          # slots above max_players that only admins may take
+# keep_left = 120    # seconds a player who closed the game keeps their slot
+# keep_dropped = 180 # and one whose game crashed or lost its connection
+# What a player is told while others wait in a hub's queue (up to 50 characters).
+# queue_text = "Server full. Join the queue in the launcher."
+
 [admin_tag]
 # What admins show before their name in chat and on their nameplate, as
 # "[Admin] Ann: hi". On by default: every player sees who is an admin. Each

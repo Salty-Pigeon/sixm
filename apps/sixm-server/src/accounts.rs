@@ -58,6 +58,8 @@ pub struct Linked {
     pub name: String,
     /// A super admin on the hub: an admin on this server too.
     pub admin: bool,
+    /// The tiers the hub's staff gave the account on top of its level's.
+    pub tier_bonus: u32,
 }
 
 /// What is known of a player's account.
@@ -396,7 +398,7 @@ fn lookup(shared: &Shared, players: Vec<(u32, String)>) {
     for (id, key) in players {
         let status = match found.get(&key) {
             Some(v) if v.is_object() => match (v["account"].as_str(), v["display_name"].as_str()) {
-                (Some(account), Some(name)) if valid_account(account) => Status::Account(Linked { account: account.to_owned(), name: name.to_owned(), admin: v["admin"].as_bool() == Some(true) }),
+                (Some(account), Some(name)) if valid_account(account) => Status::Account(Linked { account: account.to_owned(), name: name.to_owned(), admin: v["admin"].as_bool() == Some(true), tier_bonus: v["tier_bonus"].as_u64().map_or(0, |n| n.min(1000) as u32) }),
                 _ => Status::Guest,
             },
             _ => Status::Guest,
@@ -610,13 +612,14 @@ pub fn linked_table(lua: &Lua, l: &Linked) -> mlua::Result<Value> {
     t.raw_set("account", l.account.as_str())?;
     t.raw_set("name", l.name.as_str())?;
     t.raw_set("admin", l.admin)?;
+    t.raw_set("tier_bonus", l.tier_bonus)?;
     Ok(Value::Table(t))
 }
 
 /// A player's account as an event argument: `{account, name}`, or null.
 pub fn linked_json(status: &Status) -> Json {
     match status {
-        Status::Account(l) => json!({ "account": l.account, "name": l.name, "admin": l.admin }),
+        Status::Account(l) => json!({ "account": l.account, "name": l.name, "admin": l.admin, "tier_bonus": l.tier_bonus }),
         _ => Json::Null,
     }
 }

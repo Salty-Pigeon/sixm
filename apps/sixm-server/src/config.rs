@@ -114,6 +114,8 @@ pub enum OldBuilds {
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default)] pub database: crate::database::Settings,
+    #[serde(default)]
+    slots: SlotsConfig,
     who: Option<Who>,
     open_port: Option<bool>,
     introduce: Option<bool>,
@@ -142,6 +144,19 @@ pub struct Config {
     #[serde(default)]
     admin_tag: AdminTagConfig,
 }
+
+/// `[slots]`: the slots a full server keeps apart.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct SlotsConfig {
+    staff: Option<usize>,
+    keep_left: Option<u64>,
+    keep_dropped: Option<u64>,
+    queue_text: Option<String>,
+}
+
+/// The longest a slot is kept for a player who went (seconds).
+const MAX_KEEP: u64 = 3600;
 
 /// `[admin_tag]`: what admins show before their name in chat.
 #[derive(Deserialize, Default)]
@@ -236,6 +251,25 @@ struct ListConfig {
 }
 
 impl Config {
+    /// `[slots]` checked: staff slots, how long a player who went keeps
+    /// their slot, and what a player is told while a queue waits.
+    pub fn slots(&self) -> Result<larp_net::server::SlotOptions, String> {
+        let s = &self.slots;
+        let keep = |name: &str, v: Option<u64>| match v {
+            Some(n) if n > MAX_KEEP => Err(format!("[slots] {name}: at most {MAX_KEEP} seconds")),
+            n => Ok(std::time::Duration::from_secs(n.unwrap_or(0))),
+        };
+        if s.staff.is_some_and(|n| n > 64) {
+            return Err("[slots] staff: at most 64".into());
+        }
+        let queue_text = match s.queue_text.as_deref().map(str::trim) {
+            Some(t) if t.chars().count() > 50 || t.chars().any(char::is_control) => return Err("[slots] queue_text: one line of at most 50 characters".into()),
+            Some("") | None => None,
+            Some(t) => Some(t.to_owned()),
+        };
+        Ok(larp_net::server::SlotOptions { staff_slots: s.staff.unwrap_or(0), keep_left: keep("keep_left", s.keep_left)?, keep_dropped: keep("keep_dropped", s.keep_dropped)?, queue_text })
+    }
+
     /// `[admin_tag]` checked: a colour it can't read or a word that is
     /// empty, too long or has control characters stops the start.
     pub fn admin_tag(&self) -> Result<AdminTag, String> {
@@ -666,6 +700,23 @@ mod tests {
         let (mut args, flags) = parse(&["sixm-server", "--traffic", "0.25"]);
         apply(&mut args, &flags, toml::from_str("traffic = 1\npeople = 0").unwrap());
         assert_eq!((args.traffic.value(), args.people.value()), (0.25, 0.0));
+    }
+
+    #[test]
+    fn slots_are_kept_only_when_asked_and_checked() {
+        use std::time::Duration;
+        let of = |text: &str| toml::from_str::<Config>(text).unwrap().slots();
+        assert_eq!(of(""), Ok(larp_net::server::SlotOptions::default()), "none without the table");
+        assert_eq!(toml::from_str::<Config>(TEMPLATE).unwrap().slots(), Ok(Default::default()), "the template keeps none");
+        let got = of("[slots]\nstaff = 2\nkeep_left = 120\nkeep_dropped = 180\nqueue_text = \" Server full. Join the queue in the launcher. \"\n").unwrap();
+        assert_eq!((got.staff_slots, got.keep_left, got.keep_dropped), (2, Duration::from_secs(120), Duration::from_secs(180)));
+        assert_eq!(got.queue_text.as_deref(), Some("Server full. Join the queue in the launcher."));
+        assert_eq!(of("[slots]\nqueue_text = \"\"").unwrap().queue_text, None);
+        for bad in ["[slots]\nstaff = 65", "[slots]\nkeep_left = 3601", "[slots]\nkeep_dropped = 99999", "[slots]\nqueue_text = \"a\\nb\""] {
+            assert!(of(bad).is_err(), "{bad}");
+        }
+        assert!(of(&format!("[slots]\nqueue_text = \"{}\"", "x".repeat(51))).is_err());
+        assert!(toml::from_str::<Config>("[slots]\nstaf = 1").is_err(), "a misspelt key is said");
     }
 
     #[test]

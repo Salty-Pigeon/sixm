@@ -448,6 +448,22 @@ fn super_admins_see_every_account() {
     assert_eq!(hub.post(&path(joey_id), Some(&boss), json!({ "disabled": false })).0, 200);
     hub.token("joey", PW);
     assert_eq!(hub.post(&path(9999), Some(&boss), json!({ "disabled": true })).0, 404);
+    // Tiers: one every 10 levels, and what a super admin gives on top.
+    let joey = hub.token("joey", PW);
+    let me = hub.get("/v1/me", Some(&joey)).1;
+    assert_eq!((&me["level"], &me["tier"], &me["tier_bonus"], &me["next_tier_level"]), (&json!(1), &json!(0), &json!(0), &json!(10)));
+    hub.db().write_profile(joey_id, r#"{"level":34}"#, 0, "k", 1).unwrap();
+    let bonus = |id: i64| format!("/v1/staff/users/{id}/tier-bonus");
+    assert_eq!(hub.post(&bonus(joey_id), Some(&joey), json!({ "bonus": 5 })).0, 403, "not by a player");
+    let (s, v) = hub.post(&bonus(joey_id), Some(&boss), json!({ "bonus": 2 }));
+    assert_eq!((s, &v["tier"]), (200, &json!(5)), "{v}");
+    assert_eq!(hub.post(&bonus(joey_id), Some(&boss), json!({ "bonus": 999 })).0, 400);
+    assert_eq!(hub.post(&bonus(joey_id), Some(&boss), json!({ "bonus": -1 })).0, 400);
+    assert_eq!(hub.post(&bonus(9999), Some(&boss), json!({ "bonus": 1 })).0, 404);
+    let me = hub.get("/v1/me", Some(&joey)).1;
+    assert_eq!((&me["level"], &me["tier"], &me["tier_bonus"], &me["next_tier_level"]), (&json!(34), &json!(5), &json!(2), &json!(40)));
+    let listed = hub.get("/v1/staff/users", Some(&boss)).1;
+    assert_eq!((&listed["users"][1]["tier"], &listed["users"][1]["tier_bonus"]), (&json!(5), &json!(2)));
     // The page and its script are served, with no inline script allowed.
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     let mut page = agent.get(&format!("{}/admin", hub.url)).header("X-Forwarded-For", &new_ip()).call().unwrap();

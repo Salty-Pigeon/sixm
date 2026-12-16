@@ -13,6 +13,7 @@ pub mod config;
 pub mod game;
 pub mod maps;
 pub mod page;
+pub mod queue;
 pub mod serve;
 
 pub use config::Config;

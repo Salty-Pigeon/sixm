@@ -126,6 +126,8 @@ enum UserAction {
     Promote { who: String },
     /// Takes super admin away.
     Demote { who: String },
+    /// Gives it tiers on top of the ones its level earns (0 takes them back).
+    TierBonus { who: String, bonus: u32 },
     /// Gives it another display name.
     Rename { who: String, new: String },
     /// Deletes it, its sessions and its SixM key links.
@@ -223,6 +225,8 @@ fn user(config: &std::path::Path, action: UserAction) -> Result<(), String> {
             println!("updated   {}", u.updated);
             println!("disabled  {}", u.disabled);
             println!("role      {}", u.role.name());
+            let level = db.level(u.id).map_err(|e| e.to_string())?;
+            println!("tier      {} (level {level} earns {}, bonus {})", accounts::tier(level, u.tier_bonus), accounts::level_tier(level), u.tier_bonus);
             for s in db.sessions(u.id).map_err(|e| e.to_string())? {
                 println!("session   made {}, last used {}, ends {}  {}", s.created, s.last_used, s.expires, s.label);
             }
@@ -275,6 +279,12 @@ fn user(config: &std::path::Path, action: UserAction) -> Result<(), String> {
             let u = find(&who)?;
             db.set_super_admin(u.id, false, t).map_err(|e| e.to_string())?;
             println!("{}: no longer a super admin. Servers see it the next time the player joins.", u.display_name);
+        }
+        UserAction::TierBonus { who, bonus } => {
+            let u = find(&who)?;
+            db.set_tier_bonus(u.id, bonus, t).map_err(|e| e.to_string())?;
+            let level = db.level(u.id).map_err(|e| e.to_string())?;
+            println!("{}: tier bonus {bonus} (was {}); now tier {}.", u.display_name, u.tier_bonus, accounts::tier(level, bonus));
         }
         UserAction::Rename { who, new } => {
             let u = find(&who)?;

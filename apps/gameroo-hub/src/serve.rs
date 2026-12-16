@@ -46,6 +46,8 @@ pub(crate) enum Class {
     Auth,
     /// Making an account.
     Register,
+    /// A launcher asking after its place in a queue, every few seconds.
+    Queue,
     /// A game server's signed request (also limited per server key).
     Game,
 }
@@ -60,6 +62,7 @@ impl Class {
             Class::Auth => (30.0, 20.0),
             // Twelve an hour, five at once.
             Class::Register => (0.2, 5.0),
+            Class::Queue => (120.0, 60.0),
             Class::Game => (1800.0, 600.0),
         }
     }
@@ -106,6 +109,8 @@ pub struct Hub {
     pub(crate) maps: Option<crate::maps::Maps>,
     /// Community maps (`crate::community`): players submit and vote, with accounts.
     pub(crate) community: Option<crate::community::Community>,
+    /// The queues for full servers (`crate::queue`).
+    pub(crate) queue: crate::queue::Queue,
 }
 
 fn now() -> u64 {
@@ -200,6 +205,7 @@ impl Hub {
         let maps = if config.accounts { Some(crate::maps::Maps::open(&config.data_dir)?) } else { None };
         let community = if config.accounts { Some(crate::community::Community::open(&config.data_dir)?) } else { None };
         let hub = Hub {
+            queue: crate::queue::Queue::open(&config.data_dir),
             accounts,
             maps,
             community,
@@ -289,6 +295,12 @@ impl Hub {
         self.allowed.read().unwrap().contains(key)
     }
 
+    /// Whether `key`'s server is listed now (its heartbeats come).
+    pub(crate) fn is_listed(&self, key: &str) -> bool {
+        let now = now();
+        self.slots.lock().unwrap().get(key).is_some_and(|s| s.entry.is_some() && now.saturating_sub(s.seen) <= KEEP_FOR)
+    }
+
     /// Takes a token from `ip`'s bucket for `class`, or says how long to wait.
     fn take(&self, ip: IpAddr, class: Class) -> Result<(), Response> {
         let (per_min, burst) = class.rate();
@@ -358,6 +370,7 @@ impl Hub {
             a.tidy(now);
         }
         self.game.tidy(now);
+        self.queue.tidy();
         let at = Instant::now();
         self.buckets.lock().unwrap().retain(|(_, class), b| at.duration_since(b.at) < Duration::from_secs(120).max(Duration::from_secs_f64(class.rate().1 * 60.0 / class.rate().0)));
     }
@@ -414,6 +427,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/v1/staff/users/{id}/disabled", post(admin::set_disabled).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
         .route("/v1/staff/users/{id}/role", post(admin::set_role).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
         .route("/v1/staff/users/{id}/credits", post(admin::add_credits).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
+        .route("/v1/staff/users/{id}/tier-bonus", post(admin::set_tier_bonus).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
+        .route("/v1/queue/place", get(crate::queue::place).delete(crate::queue::leave))
+        .route("/v1/queue/{server}", post(crate::queue::join).layer(DefaultBodyLimit::max(crate::queue::MAX_JOIN_BODY)))
+        .route("/v1/game/queue", post(crate::queue::serve).layer(DefaultBodyLimit::max(crate::queue::MAX_SERVER_BODY)))
         .route("/v1/game/lookup", post(game::lookup).layer(DefaultBodyLimit::max(game::MAX_BODY)))
         .route("/v1/game/profile/{account}", get(game::get_profile).put(game::put_profile).layer(DefaultBodyLimit::max(game::MAX_BODY)))
         .with_state(hub)
@@ -445,8 +462,11 @@ pub async fn run(config: Config, listener: tokio::net::TcpListener, stop: impl F
             .await;
         }
     });
+    let stopping = hub.clone();
     let app = router(hub).into_make_service_with_connect_info::<SocketAddr>();
     let served = axum::serve(listener, app).with_graceful_shutdown(stop).await.map_err(|e| e.to_string());
+    // Places in the queues outlive a restart.
+    stopping.queue.tidy();
     tidying.abort();
     sweeping.abort();
     served
@@ -482,7 +502,8 @@ async fn front(State(hub): Shared, ConnectInfo(peer): Peer, headers: HeaderMap) 
     let stable = hub.stable();
     let accounts = hub.config.accounts.then_some(hub.config.registration_open);
     let manifest = stable.as_ref().map(|(m, _)| m);
-    let html = page::front(&hub.config.name, manifest, &hub.listings(), accounts, hub.config.source.as_deref());
+    let queued = |key: &str| hub.queue.counts(key).queued;
+    let html = page::front(&hub.config.name, manifest, &hub.listings(), &queued, accounts, hub.config.source.as_deref());
     page::secured(axum::response::Html(html).into_response(), &manifest.map(page::ping_origins).unwrap_or_default())
 }
 
@@ -571,7 +592,19 @@ async fn servers(State(hub): Shared, ConnectInfo(peer): Peer, headers: HeaderMap
     if let Err(r) = hub.admit(peer, &headers, Class::Read) {
         return r;
     }
-    list_reply(json!({ "servers": hub.listings() }))
+    // Beside what each server signed: its queue, as the hub has it.
+    let servers: Vec<Value> = hub
+        .listings()
+        .into_iter()
+        .map(|e| {
+            let counts = hub.queue.counts(&e.key);
+            let mut v = serde_json::to_value(&e).unwrap_or_default();
+            v["queued"] = counts.queued.into();
+            v["free"] = counts.free.map_or(Value::Null, Value::from);
+            v
+        })
+        .collect();
+    list_reply(json!({ "servers": servers }))
 }
 
 /// The same list in `apps/sixm-list`'s shape (`larp_net::list::fetch`).

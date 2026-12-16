@@ -115,7 +115,7 @@ fn server(hub: &Hub, method: &Method, uri: &Uri, headers: &HeaderMap, body: &[u8
 }
 
 /// The common start of a game route: the address's bucket, accounts on, the signature.
-fn admit(hub: &Hub, peer: SocketAddr, method: &Method, uri: &Uri, headers: &HeaderMap, body: &[u8]) -> Result<String, Response> {
+pub(crate) fn admit(hub: &Hub, peer: SocketAddr, method: &Method, uri: &Uri, headers: &HeaderMap, body: &[u8]) -> Result<String, Response> {
     hub.admit(peer, headers, Class::Game)?;
     if hub.accounts.is_none() {
         return Err(error(StatusCode::NOT_FOUND, "accounts are off on this hub"));

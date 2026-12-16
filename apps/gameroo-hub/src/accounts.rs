@@ -94,7 +94,39 @@ const MIGRATIONS: &[&str] = &[
         at INTEGER NOT NULL,
         PRIMARY KEY (map_id, user_id)
     );",
+    // 6: tiers staff give an account on top of the ones its level earns.
+    "ALTER TABLE users ADD COLUMN tier_bonus INTEGER NOT NULL DEFAULT 0;",
 ];
+
+/// A tier is earned every this many levels.
+pub const LEVELS_PER_TIER: u64 = 10;
+/// The most tiers levels earn (level 100 and up).
+pub const TIER_CAP: u32 = 10;
+/// The most tiers staff may give an account on top.
+pub const MAX_TIER_BONUS: u32 = 20;
+
+/// The tiers `level` earns: one every [`LEVELS_PER_TIER`] levels, up to [`TIER_CAP`].
+pub fn level_tier(level: u64) -> u32 {
+    (level / LEVELS_PER_TIER).min(TIER_CAP as u64) as u32
+}
+
+/// An account's tier: what its level earns, and what staff gave on top.
+pub fn tier(level: u64, bonus: u32) -> u32 {
+    level_tier(level) + bonus.min(MAX_TIER_BONUS)
+}
+
+/// The level at which the next tier comes, if levels earn any more.
+pub fn next_tier_level(level: u64) -> Option<u64> {
+    let have = level_tier(level);
+    (have < TIER_CAP).then(|| (have as u64 + 1) * LEVELS_PER_TIER)
+}
+
+/// The level a profile's JSON says (1 if none: a new player's).
+pub fn level_of(data: &str) -> u64 {
+    let v: serde_json::Value = serde_json::from_str(data).unwrap_or_default();
+    let n = v.get("level").and_then(|l| l.as_u64().or_else(|| l.as_f64().filter(|f| *f >= 1.0 && *f < 1e15).map(|f| f as u64)));
+    n.unwrap_or(1).max(1)
+}
 
 /// A community map as listed: who submitted it, and its votes.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -216,6 +248,8 @@ pub struct User {
     /// An admin on every official server, and of the hub's admin page.
     pub super_admin: bool,
     pub role: Role,
+    /// Tiers staff gave on top of the ones its level earns.
+    pub tier_bonus: u32,
 }
 
 impl User {
@@ -263,6 +297,8 @@ pub struct Linked {
     pub display_name: String,
     /// An admin or super admin: an admin on the server asking.
     pub admin: bool,
+    /// Tiers staff gave on top of the ones its level earns.
+    pub tier_bonus: u32,
 }
 
 /// A session, for the admin's `user show`.
@@ -274,7 +310,7 @@ pub struct Session {
     pub label: String,
 }
 
-const USER_COLUMNS: &str = "id, display_name, email, created, updated, disabled, super_admin, role";
+const USER_COLUMNS: &str = "id, display_name, email, created, updated, disabled, super_admin, role, tier_bonus";
 
 fn user_row(r: &rusqlite::Row) -> rusqlite::Result<User> {
     Ok(User {
@@ -286,7 +322,13 @@ fn user_row(r: &rusqlite::Row) -> rusqlite::Result<User> {
         disabled: r.get::<_, i64>(5)? != 0,
         super_admin: r.get::<_, i64>(6)? != 0,
         role: Role::of(r.get::<_, i64>(6)? != 0, &r.get::<_, String>(7)?),
+        tier_bonus: bonus(r.get(8)?),
     })
+}
+
+/// A stored tier bonus, within what staff may give.
+fn bonus(n: i64) -> u32 {
+    n.clamp(0, MAX_TIER_BONUS as i64) as u32
 }
 
 /// A UNIQUE constraint broken: which one.
@@ -374,7 +416,7 @@ impl Db {
         let login = login.trim();
         let (column, value) = if login.contains('@') { ("email", login.to_lowercase()) } else { ("display_key", display_key(login)) };
         self.conn
-            .query_row(&format!("SELECT {USER_COLUMNS}, password_hash FROM users WHERE {column} = ?1"), [value], |r| Ok((user_row(r)?, r.get(8)?)))
+            .query_row(&format!("SELECT {USER_COLUMNS}, password_hash FROM users WHERE {column} = ?1"), [value], |r| Ok((user_row(r)?, r.get(9)?)))
             .optional()
             .map_err(Fail::db)
     }
@@ -524,6 +566,20 @@ impl Db {
         Ok(())
     }
 
+    /// Sets the tiers staff give an account on top of its level's.
+    pub fn set_tier_bonus(&self, id: i64, bonus: u32, at: u64) -> Result<(), Fail> {
+        if bonus > MAX_TIER_BONUS {
+            return Err(Fail::new(400, Some("bonus"), format!("A tier bonus is 0 to {MAX_TIER_BONUS}.")));
+        }
+        self.conn.execute("UPDATE users SET tier_bonus = ?2, updated = ?3 WHERE id = ?1", params![id, bonus, at as i64]).map_err(Fail::db)?;
+        Ok(())
+    }
+
+    /// `user`'s level, from its game progress (1 if it has none yet).
+    pub fn level(&self, user: i64) -> Result<u64, Fail> {
+        Ok(self.profile(user)?.map_or(1, |p| level_of(&p.data)))
+    }
+
     /// Adds `delta` credits (negative takes them, never below 0) to `user`'s
     /// game progress. Its version goes up, so a game server holding the old
     /// one gets this one back (409) rather than writing over it. The new
@@ -668,15 +724,25 @@ impl Db {
     pub fn linked(&self, key: &str) -> Result<Option<Linked>, Fail> {
         self.conn
             .query_row(
-                "SELECT u.id, u.display_name, u.super_admin, u.role FROM player_keys k JOIN users u ON u.id = k.user_id WHERE k.key = ?1 AND u.disabled = 0",
+                "SELECT u.id, u.display_name, u.super_admin, u.role, u.tier_bonus FROM player_keys k JOIN users u ON u.id = k.user_id WHERE k.key = ?1 AND u.disabled = 0",
                 [key],
                 |r| {
                     let role = Role::of(r.get::<_, i64>(2)? != 0, &r.get::<_, String>(3)?);
-                    Ok(Linked { account: r.get::<_, i64>(0)?.to_string(), display_name: r.get(1)?, admin: role >= Role::Admin })
+                    Ok(Linked { account: r.get::<_, i64>(0)?.to_string(), display_name: r.get(1)?, admin: role >= Role::Admin, tier_bonus: bonus(r.get(4)?) })
                 },
             )
             .optional()
             .map_err(Fail::db)
+    }
+
+    /// The SixM keys of every enabled admin and super admin.
+    pub fn staff_keys(&self) -> Result<Vec<String>, Fail> {
+        let mut st = self
+            .conn
+            .prepare("SELECT k.key FROM player_keys k JOIN users u ON u.id = k.user_id WHERE u.disabled = 0 AND (u.super_admin != 0 OR u.role = 'admin') ORDER BY k.key")
+            .map_err(Fail::db)?;
+        let rows = st.query_map([], |r| r.get(0)).map_err(Fail::db)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Fail::db)
     }
 
     // ---- game progress ----
@@ -879,6 +945,40 @@ mod tests {
     }
 
     #[test]
+    fn a_tier_every_ten_levels_and_what_staff_give() {
+        for (level, earned, next) in [(0, 0, Some(10)), (1, 0, Some(10)), (9, 0, Some(10)), (10, 1, Some(20)), (19, 1, Some(20)), (57, 5, Some(60)), (99, 9, Some(100)), (100, 10, None), (5000, 10, None)] {
+            assert_eq!((level_tier(level), next_tier_level(level)), (earned, next), "level {level}");
+        }
+        assert_eq!(tier(25, 3), 5);
+        assert_eq!(tier(400, 2), TIER_CAP + 2, "what staff give goes on top of the cap");
+        assert_eq!(tier(1, 999), MAX_TIER_BONUS);
+        for (data, level) in [(r#"{"level":23}"#, 23), (r#"{"level":23.0}"#, 23), ("{}", 1), ("not json", 1), (r#"{"level":-4}"#, 1), (r#"{"level":"9"}"#, 1), (r#"{"level":0}"#, 1)] {
+            assert_eq!(level_of(data), level, "{data}");
+        }
+        let d = db("tiers");
+        let a = d.create_user("Alpha", "a@example.com", "h", 0).unwrap();
+        assert_eq!((a.tier_bonus, d.level(a.id).unwrap()), (0, 1));
+        d.write_profile(a.id, r#"{"level":31}"#, 0, "k1", 1).unwrap();
+        d.set_tier_bonus(a.id, 2, 5).unwrap();
+        let a = d.user(a.id).unwrap().unwrap();
+        assert_eq!((a.tier_bonus, a.updated, tier(d.level(a.id).unwrap(), a.tier_bonus)), (2, 5, 5));
+        assert_eq!(d.find("alpha").unwrap().unwrap().1, "h", "the hash is still read from its own column");
+        assert_eq!(d.set_tier_bonus(a.id, MAX_TIER_BONUS + 1, 6).unwrap_err().status, 400);
+        let key = "d".repeat(64);
+        d.link_key(a.id, &key, 1).unwrap();
+        assert_eq!(d.linked(&key).unwrap().unwrap().tier_bonus, 2);
+        // Staff keys: admins and super admins that are enabled.
+        assert!(d.staff_keys().unwrap().is_empty());
+        d.set_role(a.id, Role::Admin, 7).unwrap();
+        assert_eq!(d.staff_keys().unwrap(), vec![key.clone()]);
+        d.set_role(a.id, Role::Mapper, 7).unwrap();
+        d.set_super_admin(a.id, true, 7).unwrap();
+        assert_eq!(d.staff_keys().unwrap(), vec![key]);
+        d.set_disabled(a.id, true, 8).unwrap();
+        assert!(d.staff_keys().unwrap().is_empty());
+    }
+
+    #[test]
     fn profiles_go_up_a_version_a_write() {
         let d = db("profiles");
         let a = d.create_user("Alpha", "a@example.com", "h", 0).unwrap();
@@ -902,7 +1002,7 @@ mod tests {
         // A key's link and unlink.
         let key = "c".repeat(64);
         d.link_key(b.id, &key, 1).unwrap();
-        assert_eq!(d.linked(&key).unwrap(), Some(Linked { account: b.id.to_string(), display_name: "Bravo".into(), admin: false }));
+        assert_eq!(d.linked(&key).unwrap(), Some(Linked { account: b.id.to_string(), display_name: "Bravo".into(), admin: false, tier_bonus: 0 }));
         d.set_super_admin(b.id, true, 2).unwrap();
         assert!(d.linked(&key).unwrap().unwrap().admin);
         assert!(d.user(b.id).unwrap().unwrap().super_admin);

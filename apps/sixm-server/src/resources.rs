@@ -941,6 +941,7 @@ impl Host {
             crate::data::api(&vm, dir.join("data"))?;
             let waiting = crate::accounts::Waiting::default();
             crate::accounts::api(&vm, self.accounts.clone(), waiting.clone())?;
+            crate::queue::api(&vm, self.handle.clone())?;
             if name == "weapons" {
                 vm.set("weapon_list", read(&dir, "weapons.txt")?)?;
             }

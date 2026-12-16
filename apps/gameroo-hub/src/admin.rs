@@ -48,6 +48,7 @@ pub async fn users(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<S
             for u in db.list()? {
                 let keys = db.keys(u.id)?;
                 let profile = db.profile(u.id)?;
+                let level = profile.as_ref().map_or(1, |p| crate::accounts::level_of(&p.data));
                 let progress = profile.as_ref().map_or(Value::Null, |p| {
                     let v: Value = serde_json::from_str(&p.data).unwrap_or_default();
                     json!({
@@ -68,6 +69,8 @@ pub async fn users(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<S
                     "disabled": u.disabled,
                     "super_admin": u.super_admin,
                     "role": u.role,
+                    "tier": crate::accounts::tier(level, u.tier_bonus),
+                    "tier_bonus": u.tier_bonus,
                     "keys": keys.len(),
                     "progress": progress,
                 }));
@@ -191,6 +194,37 @@ pub async fn add_credits(State(hub): State<Arc<Hub>>, ConnectInfo(peer): Connect
     }
 }
 
+#[derive(Deserialize)]
+struct SetTierBonus {
+    bonus: u32,
+}
+
+/// `POST /v1/staff/users/<id>/tier-bonus {bonus}`: the tiers given to an
+/// account on top of the ones its level earns (0 takes them back).
+pub async fn set_tier_bonus(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, UrlPath(id): UrlPath<i64>, body: Bytes) -> Response {
+    if let Err(r) = accounts(&hub).and_then(|_| hub.admit(peer, &headers, Class::Auth)) {
+        return r;
+    }
+    let me = match super_admin(&hub, &headers).await {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let Ok(want) = serde_json::from_slice::<SetTierBonus>(&body) else { return error(StatusCode::BAD_REQUEST, "the body is {\"bonus\": n}") };
+    let done = blocking(&hub, move |a| {
+        a.db(|db| {
+            let u = db.user(id)?.ok_or_else(|| Fail::new(404, None, "no such account"))?;
+            db.set_tier_bonus(u.id, want.bonus, now())?;
+            println!("account {}: tier bonus {} (was {}) by super admin {}", u.id, want.bonus, u.tier_bonus, me.id);
+            Ok(crate::accounts::tier(db.level(u.id)?, want.bonus))
+        })
+    })
+    .await;
+    match done {
+        Ok(tier) => reply(StatusCode::OK, json!({ "ok": true, "tier": tier, "tier_bonus": want.bonus })),
+        Err(r) => r,
+    }
+}
+
 /// `GET /admin` and `GET /admin.js`: the page, script kept out of the HTML so
 /// the page's policy allows no inline script.
 pub async fn page() -> Response {
@@ -268,7 +302,7 @@ h2{margin:36px 0 10px;font-size:24px;letter-spacing:1px;text-transform:uppercase
 <div class="bar"><input id="filter" placeholder="Filter by name or email"><span id="count" class="muted"></span><button id="refresh" class="ghost" type="button">Refresh</button><button id="out" class="ghost" type="button">Sign out</button></div>
 <div id="lerr" class="bad"></div>
 <p class="legend muted">Roles: <b>Player</b>. <b>Map maker</b> publishes maps from Forge. <b>Admin</b> also an admin on every official server. <b>Super admin</b> also this page. Credits given here reach a player in a game when their server next saves.</p>
-<table><thead><tr><th>#</th><th>Name</th><th>Email</th><th>Role</th><th class="num">Level</th><th class="num">Credits</th><th class="num">Games</th><th class="num">Wins</th><th class="num">PCs</th><th>Joined</th><th>Last seen</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+<table><thead><tr><th>#</th><th>Name</th><th>Email</th><th>Role</th><th class="num">Level</th><th class="num">Tier</th><th class="num">Credits</th><th class="num">Games</th><th class="num">Wins</th><th class="num">PCs</th><th>Joined</th><th>Last seen</th><th></th></tr></thead><tbody id="rows"></tbody></table>
 <h2>Community maps</h2>
 <p class="legend muted">Maps players submitted from the launcher's Forge tab, best voted first. Players open them in Forge and vote there. Tick the gamemodes and press Publish to put one in those pools on the official servers (it shows on the launcher's Published list, where map makers can edit it).</p>
 <div id="cerr" class="bad"></div>
@@ -361,6 +395,22 @@ function draw() {
       roleTd.appendChild(sel);
     }
     cell(tr, p.level, "num");
+    const tierTd = cell(tr, u.tier_bonus ? u.tier + " (+" + u.tier_bonus + ")" : u.tier, "num");
+    const bonus = document.createElement("button");
+    bonus.type = "button";
+    bonus.className = "ghost small";
+    bonus.textContent = "±";
+    bonus.title = "Tiers given on top of the ones the level earns";
+    bonus.addEventListener("click", async () => {
+      const text = prompt("Bonus tiers for " + u.display_name + " (0 takes them back):", String(u.tier_bonus || 0));
+      if (text === null) return;
+      const n = Number(text.trim());
+      if (!Number.isInteger(n) || n < 0) { $("lerr").textContent = "Give a whole number of bonus tiers, 0 or more."; return; }
+      bonus.disabled = true;
+      try { await api("POST", "/v1/staff/users/" + u.id + "/tier-bonus", { bonus: n }); await load(); }
+      catch (e) { $("lerr").textContent = e.message; bonus.disabled = false; }
+    });
+    tierTd.appendChild(bonus);
     const credTd = cell(tr, p.credits, "num");
     const give = document.createElement("button");
     give.type = "button";

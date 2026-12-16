@@ -80,7 +80,9 @@ impl BuildPolicy {
 mod bans;
 mod things;
 mod host_rules;
+mod slots;
 pub use host_rules::HostRules;
+pub use slots::{SlotCount, SlotOptions};
 
 /// How a server runs.
 #[derive(Clone, Debug)]
@@ -110,6 +112,9 @@ pub struct ServerOptions {
     /// Fluxer passes: whose are taken, whether one is needed
     /// ([`crate::fluxer`]). `None`, no word of Fluxer.
     pub fluxer: Option<FluxerOptions>,
+    /// Slots kept for players who left, held for a queue's, and staff's own
+    /// ([`SlotOptions`]). The default keeps none.
+    pub slots: SlotOptions,
 }
 
 /// How a server takes Fluxer passes. The server list's are always taken.
@@ -193,7 +198,7 @@ pub fn reach(kind: ImpactKind) -> f32 {
 
 impl Default for ServerOptions {
     fn default() -> Self {
-        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, builds: BuildPolicy::default(), world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false, held: false, wanted: true, fluxer: None }
+        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, builds: BuildPolicy::default(), world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false, held: false, wanted: true, fluxer: None, slots: SlotOptions::default() }
     }
 }
 
@@ -277,6 +282,9 @@ pub use admin_moves::Moves;
 
 struct Peer {
     mobility: admin_moves::Status,
+    /// An admin, or staff by the queue's word, when they came in: they use
+    /// the staff slots first ([`slots`]).
+    staff: bool,
     // For duplicate checks only. Scripts and role checks use info.key.
     claimed_key: String,
     admitted_at: Instant,
@@ -569,6 +577,9 @@ struct Hub {
     /// Zones whose games share none of their own people, traffic and parked
     /// cars: only what players and scripts put there is seen in one.
     quiet_zones: std::collections::BTreeSet<u32>,
+    /// The most players, and the slots kept apart ([`slots`]).
+    max_players: usize,
+    slots: slots::Slots,
 }
 
 impl Hub {
@@ -1486,6 +1497,29 @@ impl Handle {
         hub(&self.hub).peers.values().filter(|p| p.announced).map(|p| p.info.clone()).collect()
     }
 
+    /// For a queue: the slots free for it, and the keys of everyone in.
+    pub fn slot_count(&self) -> SlotCount {
+        let h = hub(&self.hub);
+        let players: Vec<(&str, bool)> = h.peers.values().map(|p| (p.info.key.as_str(), p.staff)).collect();
+        SlotCount {
+            free: h.slots.free(&players, h.max_players, Instant::now()),
+            players: h.peers.values().filter(|p| !p.info.is_guest()).map(|p| p.info.key.clone()).collect(),
+        }
+    }
+
+    /// What a queue says: the keys it let in, each with the time its slot is
+    /// held, how many still wait (each is owed the next free slot), and the
+    /// keys that are staff (`None`: as it last said). All of it replaces
+    /// what it said before.
+    pub fn set_queue(&self, admit: &[(String, Duration)], waiting: usize, staff: Option<std::collections::HashSet<String>>) {
+        hub(&self.hub).slots.set_queue(admit, waiting, staff, Instant::now());
+    }
+
+    /// How many wait in the queue, by its last word.
+    pub fn queue_waiting(&self) -> usize {
+        hub(&self.hub).slots.waiting()
+    }
+
     /// Player `id` and where their last state put them.
     pub fn player(&self, id: u32) -> Option<(PlayerInfo, Option<[f32; 3]>)> {
         hub(&self.hub).peers.get(&id).map(|p| (p.info.clone(), p.pos))
@@ -1645,6 +1679,8 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
         objects: BTreeMap::new(),
         object_relays: BTreeMap::new(),
         quiet_zones: Default::default(),
+        max_players: options.max_players,
+        slots: slots::Slots::new(options.slots.clone()),
         event_limit: options.event_limit,
         character_names,
         fluxer: options.fluxer.clone().map(Arc::new),
@@ -2565,8 +2601,12 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         Some("no name".into())
     } else if !fluxer_names && crate::names::offensive(&name) {
         Some(crate::names::REFUSED.into())
-    } else if hub(&shared).peers.values().filter(|p| p.info.key != key).count() >= max_players {
-        Some("the server is full".into())
+    } else if {
+        // Only what no one may pass: whose slot is kept is known after the proof.
+        let h = hub(&shared);
+        h.peers.values().filter(|p| p.info.key != key).count() >= max_players + h.slots.options.staff_slots
+    } {
+        Some(slots::FULL.into())
     } else if let Some(other) = builds.other_build(build) {
         Some(other)
     } else if builds.refuse {
@@ -2631,6 +2671,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         // After proof, before invitation refusal history or a name claim.
         if h.rules.blocks(&name) { return Err(crate::names::REFUSED.into()); }
         let claimed_key = key;
+        let staff = proven && (is_admin(&admins, &claimed_key, account.as_ref()) || h.slots.staff(&claimed_key));
         let key = if proven {
             let Hub {
                 bans, whitelist, ..
@@ -2653,8 +2694,10 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         drop(admins);
         // The pre-proof check is only a fast rejection. Reserve under this
         // lock together with admission, after proving the player's identity.
-        if h.peers.values().filter(|p| p.info.key != key).count() >= max_players {
-            return Err("the server is full".into());
+        // A slot kept for someone else, or owed to a queue, is not free.
+        {
+            let others: Vec<(&str, bool)> = h.peers.values().filter(|p| p.info.key != key).map(|p| (p.info.key.as_str(), p.staff)).collect();
+            h.slots.admit(&key, staff, &others, max_players, Instant::now())?;
         }
         // Only metadata can make the snapshot impossible. Check it before
         // claiming a name, allocating an ID or disturbing a reconnect.
@@ -2712,10 +2755,12 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
             .map(|a| a.id.clone())
             .filter(|id| crate::fluxer::valid_id(id));
         h.retire_things(id);
+        h.slots.joined(&key);
         let stale = h.peers.insert(
             id,
             Peer {
                 mobility: Default::default(),
+                staff,
                 claimed_key,
                 fluxer: account.clone(),
                 admitted_at: Instant::now(),
@@ -2806,7 +2851,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
     let sent = write_msg(&mut send, &welcome).await;
     drop(welcome);
     if let Err(e) = sent {
-        depart(&shared, &me, conn.stable_id(), &log);
+        depart(&shared, &me, conn.stable_id(), slots::Leave::Dropped, &log);
         return Err(e);
     }
     {
@@ -3385,7 +3430,13 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         }
     }
     // Taken over by the same player's new connection: they are still in.
-    let old = if depart(&shared, &me, conn.stable_id(), &log) { "" } else { "old connection " };
+    // Sent away by the server, gone by choice, or lost: how long their slot is kept.
+    let how = match conn.close_reason() {
+        Some(quinn::ConnectionError::LocallyClosed) => slots::Leave::Removed,
+        _ if ended == goodbye(None) || ended == goodbye(Some(0)) => slots::Leave::Left,
+        _ => slots::Leave::Dropped,
+    };
+    let old = if depart(&shared, &me, conn.stable_id(), how, &log) { "" } else { "old connection " };
     log(format!("#{id} {} {old}out: {ended}", me.name));
     conn.close(0u32.into(), b"bye");
     Ok(())
@@ -3414,7 +3465,7 @@ fn take_if_current<T>(peers: &mut BTreeMap<u32,T>, id: u32, current: impl FnOnce
 
 /// Takes a player out, with what was theirs: false if `connection` is not
 /// theirs any more.
-fn depart(shared: &Shared, me: &PlayerInfo, connection: usize, log: &Log) -> bool {
+fn depart(shared: &Shared, me: &PlayerInfo, connection: usize, how: slots::Leave, log: &Log) -> bool {
     let id = me.id;
     let (handed, removed, scripts) = {
         let mut h = hub(shared);
@@ -3423,6 +3474,8 @@ fn depart(shared: &Shared, me: &PlayerInfo, connection: usize, log: &Log) -> boo
         let zone = peer.zone;
         if me.is_guest() {
             h.ids.remove(&me.key);
+        } else {
+            h.slots.left(&me.key, how, Instant::now());
         }
         h.release_cars((id, connection), zone);
         let (handed, removed) = h.give_up(id, zone);

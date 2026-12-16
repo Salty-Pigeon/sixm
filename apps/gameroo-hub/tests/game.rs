@@ -130,7 +130,7 @@ fn a_server_looks_players_up() {
     let (_, id) = account(&hub, "Alice", &alice);
     let (s, v) = game(&hub, &hub.server, "POST", "/v1/game/lookup", Some(json!({ "keys": [alice.public_hex().to_uppercase(), nobody.public_hex()] })));
     assert_eq!(s, 200, "{v}");
-    assert_eq!(v["players"][alice.public_hex()], json!({ "account": id, "display_name": "Alice", "admin": false }));
+    assert_eq!(v["players"][alice.public_hex()], json!({ "account": id, "display_name": "Alice", "admin": false, "tier_bonus": 0 }));
     assert_eq!(v["players"][nobody.public_hex()], Value::Null);
     assert!(!v.to_string().contains("example.com"), "never the email");
 
@@ -258,4 +258,88 @@ fn disabled_accounts_unlinked_keys_and_the_admin() {
     assert_eq!(player(&hub, "GET", &format!("/v1/players/{key}"), None, None).0, 404);
     // The progress stays with the account.
     assert_eq!(game(&hub, &hub.server, "GET", &path, None).1["version"], 2);
+}
+
+/// A player's queue request with its ticket: status and answer.
+fn place(hub: &Hub, method: &str, ticket: &str) -> (u16, Value) {
+    let url = format!("{}/v1/queue/place", hub.url);
+    let a = agent();
+    let req = if method == "GET" { a.get(&url) } else { a.delete(&url) };
+    let mut r = req.header("X-Forwarded-For", &new_ip()).header("x-gameroo-ticket", ticket).call().unwrap();
+    let text = r.body_mut().read_to_string().unwrap_or_default();
+    (r.status().as_u16(), serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+/// `who` asks for a place in `server`'s queue, as the launcher does.
+fn queue(hub: &Hub, server: &str, who: &Identity) -> (u16, Value) {
+    let (key, time) = (who.public_hex(), now());
+    let sig = who.sign_hex(&gameroo_channel::account::queue_message(server, &key, time));
+    player(hub, "POST", &format!("/v1/queue/{server}"), None, Some(json!({ "key": key, "time": time, "sig": sig })))
+}
+
+#[test]
+fn players_queue_by_tier_and_the_server_lets_them_in() {
+    let hub = start("queue");
+    let server = hub.server.public_hex();
+    let (guest, low, high) = (Identity::generate().unwrap(), Identity::generate().unwrap(), Identity::generate().unwrap());
+    account(&hub, "Lowe", &low);
+    let (_, high_id) = account(&hub, "Hyatt", &high);
+    let wrote = game(&hub, &hub.server, "PUT", &format!("/v1/game/profile/{high_id}"), Some(json!({ "data": { "level": 42 }, "version": 0 })));
+    assert_eq!(wrote.0, 200, "{}", wrote.1);
+
+    // Not while the server is offline, nor for a key that isn't a server's.
+    assert_eq!(queue(&hub, &server, &guest).0, 409);
+    assert_eq!(queue(&hub, &"c".repeat(64), &guest).0, 404);
+    let listing = larp_net::list::Listing { name: "Test".into(), port: 30120, max_players: 2, fingerprint: "b".repeat(64), version: 6, ..Default::default() };
+    let beat = larp_net::list::beat_body(&hub.server, &listing, now()).unwrap();
+    let r = agent().post(&format!("{}/api/heartbeat", hub.url)).header("Content-Type", "application/json").send(beat.as_bytes()).unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+
+    // The key signs for this server and this time.
+    let (key, time) = (guest.public_hex(), now());
+    let join = |sig: String, time: u64| player(&hub, "POST", &format!("/v1/queue/{server}"), None, Some(json!({ "key": key, "time": time, "sig": sig }))).0;
+    assert_eq!(join(low.sign_hex(&gameroo_channel::account::queue_message(&server, &key, time)), time), 401, "another key's signature");
+    assert_eq!(join(guest.sign_hex(&gameroo_channel::account::queue_message(&"c".repeat(64), &key, time)), time), 401, "signed for another server");
+    assert_eq!(join(guest.sign_hex(&gameroo_channel::account::queue_message(&server, &key, time - 900)), time - 900), 400, "an old time");
+
+    // A guest, a new account, then a level 42 one: the order is the other way round.
+    let tickets: Vec<String> = [&guest, &low, &high]
+        .iter()
+        .map(|who| {
+            let (s, v) = queue(&hub, &server, who);
+            assert_eq!(s, 200, "{v}");
+            v["ticket"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    let at = |i: usize| place(&hub, "GET", &tickets[i]).1;
+    let (g, l, h) = (at(0), at(1), at(2));
+    assert_eq!((&h["position"], &h["tier"], &h["guest"], &h["state"]), (&json!(1), &json!(4), &json!(false), &json!("waiting")));
+    assert_eq!((&l["position"], &l["tier"], &l["of"]), (&json!(2), &json!(0), &json!(3)));
+    assert_eq!((&g["position"], &g["guest"]), (&json!(3), &json!(true)));
+    let (_, list) = player(&hub, "GET", "/v1/servers", None, None);
+    assert_eq!((&list["servers"][0]["queued"], &list["servers"][0]["free"]), (&json!(3), &Value::Null));
+
+    // Only an official server may ask; a full one lets nobody in.
+    let ask = |free: u32, players: Vec<String>| game(&hub, &hub.server, "POST", "/v1/game/queue", Some(json!({ "free": free, "players": players })));
+    assert_eq!(game(&hub, &Identity::generate().unwrap(), "POST", "/v1/game/queue", Some(json!({ "free": 1 }))).0, 403);
+    let (s, v) = ask(0, vec![]);
+    assert_eq!((s, &v["admit"], &v["queued"]), (200, &json!([]), &json!(3)));
+    // A slot frees: the highest tier gets it, and keeps it until they join.
+    let (_, v) = ask(1, vec![]);
+    assert_eq!((&v["admit"][0]["key"], &v["admit"][0]["left"], &v["queued"], &v["hold"]), (&json!(high.public_hex()), &json!(180), &json!(2), &json!(180)));
+    assert_eq!(at(2)["state"], json!("ready"));
+    assert_eq!(ask(1, vec![]).1["admit"].as_array().unwrap().len(), 1, "the same slot, not a second one");
+    let (_, list) = player(&hub, "GET", "/v1/servers", None, None);
+    assert_eq!((&list["servers"][0]["queued"], &list["servers"][0]["free"]), (&json!(2), &json!(1)));
+    // They joined: the place is gone and the next waits for a slot.
+    let (_, v) = ask(0, vec![high.public_hex()]);
+    assert_eq!((&v["admit"], &v["queued"]), (&json!([]), &json!(2)));
+    assert_eq!(place(&hub, "GET", &tickets[2]).0, 404);
+    assert_eq!(at(1)["position"], json!(1));
+    // Leaving the queue.
+    assert_eq!(place(&hub, "DELETE", &tickets[1]).1["left"], json!(true));
+    assert_eq!(place(&hub, "GET", &tickets[1]).0, 404);
+    assert_eq!(at(0)["position"], json!(1));
+    assert_eq!(place(&hub, "GET", "not-a-ticket").0, 404);
+    let _ = std::fs::remove_dir_all(&hub.dir);
 }

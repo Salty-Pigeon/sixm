@@ -73,6 +73,7 @@ mod database;
 mod fight_rig;
 mod host_check;
 mod links;
+mod queue;
 mod reach;
 mod resources;
 mod restart;
@@ -1037,8 +1038,15 @@ fn serve(
         // A test rig on one PC ([`larp_net::meet::Ways::usual`]): act as if
         // behind a router, unless we are the one everybody can reach.
         let test = !introduce && std::env::var_os("SIXM_INTRODUCER").is_some();
+        let slots = match config::read(&config_path, config_explicit).and_then(|c| c.unwrap_or_default().slots()) {
+            Ok(s) => s,
+            Err(e) => {
+                stop(e);
+                return None;
+            }
+        };
         let mut server = loop {
-            let options = ServerOptions { bind: at, max_players, builds, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, held, wanted, fluxer: Some(fluxer.clone()), ..ServerOptions::default() };
+            let options = ServerOptions { slots: slots.clone(), bind: at, max_players, builds, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, held, wanted, fluxer: Some(fluxer.clone()), ..ServerOptions::default() };
             match start_with_rules(options, Some(admins.file.with_file_name("bans.json")), admins.keys.clone(), rules.clone(), |line| println!("{} {line}", stamp())).await {
                 Ok(s) => break s,
                 Err(_) if public.is_none() && at.port() != 0 && at.port() < bind.port().saturating_add(9) && std::net::UdpSocket::bind(at).is_err() => at.set_port(at.port() + 1),
@@ -1078,6 +1086,8 @@ fn serve(
             },
             None => None,
         };
+        // The hub's queue for this server, for as long as it runs.
+        let _queue = hub.as_ref().and_then(|h| Identity::from_pkcs8(to.identity.pkcs8()).ok().map(|id| queue::start(h, id, server.handle(), |line| println!("{} {line}", stamp()))));
         let check_dir = resource_dir.clone();
         let mut checking: Option<tokio::task::JoinHandle<()>> = None;
         let settings = config::read(&config_path, config_explicit)

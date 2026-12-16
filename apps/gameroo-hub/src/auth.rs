@@ -257,7 +257,7 @@ pub(crate) async fn signed_in(hub: &Arc<Hub>, headers: &HeaderMap) -> Result<(Us
 
 /// The account as its owner sees it.
 fn me(a: &Accounts, u: &User) -> Result<Value, Fail> {
-    let keys = a.db(|db| db.keys(u.id))?;
+    let (keys, level) = a.db(|db| Ok((db.keys(u.id)?, db.level(u.id)?)))?;
     Ok(json!({
         "id": u.id,
         "display_name": u.display_name,
@@ -266,6 +266,10 @@ fn me(a: &Accounts, u: &User) -> Result<Value, Fail> {
         "super_admin": u.super_admin,
         "role": u.role,
         "publishes_maps": u.publishes_maps(),
+        "level": level,
+        "tier": accounts::tier(level, u.tier_bonus),
+        "tier_bonus": u.tier_bonus,
+        "next_tier_level": accounts::next_tier_level(level),
         "linked_keys": keys,
     }))
 }

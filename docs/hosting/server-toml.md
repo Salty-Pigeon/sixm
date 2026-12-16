@@ -81,6 +81,31 @@ sixm. A `secret` key in this table stops startup. See
 
 [Settings reader](../../apps/sixm-server/src/config.rs) · [Startup defaults](../../apps/sixm-server/src/main.rs) · [Visibility](../../apps/sixm-server/src/reach.rs)
 
+## Slots kept apart
+
+The optional `[slots]` table: slots a full server keeps for someone. Without
+it none are, and the server lets players in up to `max_players` as they come.
+
+- A player who went keeps their slot for a while, so a crash or a restart of
+  the game doesn't cost them their place. Nobody else can take it meanwhile.
+  A player the server kicked or banned keeps nothing, nor does a guest (a game
+  too old to prove its key).
+- Admins have slots of their own above `max_players`. They use those first,
+  so they take no player's slot.
+- On a server listed on a GameRoo hub (`--list <hub>`), the hub runs a queue
+  for the server when it is full: players wait in their launcher, and the
+  server holds a slot for each player the hub lets in. While players wait, one
+  who connects without a place is told `queue_text`.
+
+A value out of range stops startup.
+
+| Key | Type | Default | Allowed values and effect | Example value |
+| --- | --- | --- | --- | --- |
+| `slots.staff` | integer | 0 | 0-64: slots above `max_players` that only admins may take. | `2` |
+| `slots.keep_left` | integer | 0 | 0-3600 seconds: how long a player who closed the game or left keeps their slot. 0 keeps none. | `120` |
+| `slots.keep_dropped` | integer | 0 | 0-3600 seconds: the same for a player whose game crashed, hung or lost its connection. | `180` |
+| `slots.queue_text` | string | none | One line of up to 50 characters: what a player without a place is told while a hub's queue waits. Without it, "the server is full". | `"Server full. Join the queue in the launcher."` |
+
 ## Admin tags in chat
 
 The optional `[admin_tag]` table: the tag an admin's chat lines and nameplate

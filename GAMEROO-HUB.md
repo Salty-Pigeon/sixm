@@ -200,7 +200,7 @@ All bodies and answers are JSON, and bodies are at most 4 KiB. An error is `{"er
 | `POST /v1/auth/register` | `{display_name, email, password, label?}` → `201 {token, user}`. `403` when registration is closed, `409` if the name or email is taken |
 | `POST /v1/auth/login` | `{login, password, label?}`, where `login` is the email or the display name, in any case → `{token, user}` |
 | `POST /v1/auth/logout` | Ends the current session |
-| `GET /v1/me` | `{id, display_name, email, created, linked_keys: [{key, linked}]}` |
+| `GET /v1/me` | `{id, display_name, email, created, level, tier, tier_bonus, next_tier_level, linked_keys: [{key, linked}]}`. Tiers are explained below |
 | `POST /v1/me/display-name` | `{display_name}` → the account, as in `/v1/me` |
 | `POST /v1/me/password` | `{current, new}` → `{ok, sessions_ended}`. Every other session of the account ends. A wrong `current` is `403`, not `401` |
 | `GET /v1/me/key-challenge` | `{challenge, expires}`. One open challenge per account, for 5 minutes, used once |
@@ -209,6 +209,11 @@ All bodies and answers are JSON, and bodies are at most 4 KiB. An error is `{"er
 | `GET /v1/players/<key>` | Public: `{"display_name": ...}`, or `404` if the key isn't linked or its account is disabled. Never the email |
 
 `user` is the same object as `GET /v1/me`. `label` is a short note kept with the session, such as `GameRoo Launcher`.
+
+Tiers:
+- An account earns one tier for every 10 levels, up to tier 10 at level 100. The level is the one in its game progress (1 if it has none).
+- Staff can give an account bonus tiers on top, 0 to 20. `tier` is the two added together, and `tier_bonus` is the staff part.
+- `next_tier_level` is the level that earns the next tier, or `null` at level 100 and above.
 
 Signing in:
 - A wrong password and an unknown account get the same answer: `401 Wrong email/name or password.`
@@ -249,11 +254,50 @@ The path is the one the hub sees, so the hub must be served at the root of its a
 
 | | |
 |---|---|
-| `POST /v1/game/lookup` | `{keys: [hex, ...]}` (at most 64) → `{players: {<key>: {account, display_name} or null}}`. `account` is the account id as a string. Unlinked keys and disabled accounts are `null` |
+| `POST /v1/game/lookup` | `{keys: [hex, ...]}` (at most 64) → `{players: {<key>: {account, display_name, admin, tier_bonus} or null}}`. `account` is the account id as a string, and `tier_bonus` is the tiers staff gave the account. Unlinked keys and disabled accounts are `null` |
 | `GET /v1/game/profile/<account>` | `{data, version}`. An account with no progress yet is `{data: {}, version: 0}`. `404` for no such account or a disabled one |
 | `PUT /v1/game/profile/<account>` | `{data, version}`, where `version` is the one the server loaded → `{version}` (one higher). `data` must be a JSON object of at most 64 KiB. `409 {error, data, version}` with the hub's copy if someone else wrote first |
 
+| `POST /v1/game/queue` | `{free, players: [hex, ...]}` → `{admit: [{key, left}], queued, hold, staff}`. See Queues, below |
+
 Status codes: `400` malformed, or a clock more than 300 s off; `401` missing or bad signature, or a nonce seen before; `403` a key that isn't allowed; `404` accounts off, or no such account; `409` stale version; `413` too big; `429` too many requests; `503` if the hub is holding too many nonces.
+
+### Queues
+
+A full official server has a queue. The player waits in the launcher, and the hub decides who is next.
+
+Order:
+- The highest tier goes first (Tiers, above). The tier is the one the account had when it joined the queue.
+- Within a tier, whoever joined the queue first goes first.
+- A guest (a SixM key linked to no account) goes after every account.
+
+| | |
+|---|---|
+| `POST /v1/queue/<server>` | `{key, time, sig}` → `{ticket, ...place}`. `server` is the server's key. `sig` is the SixM key's signature of `gameroo-queue\n<server>\n<key>\n<time>` (`gameroo_channel::account::queue_message`), and `time` is unix seconds within 300 s of the hub's clock. `404` for a key that isn't an official server's, `409` if the server is offline or its queue is full (200 players), `429` with `Retry-After` after two missed spots |
+| `GET /v1/queue/place` | The ticket goes in `x-gameroo-ticket` → the place: `{state, server, position, of, tier, guest, eta, left}`. `404` once the place is gone |
+| `DELETE /v1/queue/place` | Gives the place up → `{ok, left}` |
+
+A place:
+- `state` is `waiting` or `ready`. `ready` means a slot is held on the server for the key, for `left` more seconds: join now.
+- `position` is 1 for the next player in, and `of` is how many wait.
+- `eta` is a guess at the wait in seconds, from how fast players got in over the last 15 minutes. It is `null` until two players got in.
+
+Rules:
+- A player has one place. Joining the same queue again (a restarted launcher, or another PC on the same account) keeps the place and gives a new ticket. Joining another server's queue gives up the first place.
+- The launcher asks for its place every few seconds. A waiting place nobody asked about for 45 s is dropped.
+- A player let in has 180 s to join. One who doesn't leaves the queue. Two of those in a row and the key can't queue for 5 minutes.
+- The account is the one the key is linked to, as on a game server. No session is needed.
+
+The game server's side (`POST /v1/game/queue`, signed like the other game routes):
+- The server sends `free`, the slots nobody is in and that it holds for nobody the hub didn't name, and `players`, the SixM keys of everyone in it.
+- `admit` lists every key the server should hold a slot for, with the seconds each has `left`. The list is whole each time, so a lost answer loses nothing.
+- A key in `players` has joined: its place ends.
+- `staff` lists the SixM keys of the hub's admins and super admins. A server with staff slots lets them in above its most players, before it has looked their account up.
+- `queued` is how many still wait. A server counts them as slots spoken for, so a player who connects without a place can't take a waiting player's slot.
+
+`GET /v1/servers` also says, beside each listing, `queued` and `free` (the server's last count, or `null` if it hasn't asked in 20 s). They are the hub's word, not signed by the server.
+
+The queues are kept in `data_dir/queue.json`, written when they change (every 30 s at most, and when the hub stops), so a restart keeps everyone's place.
 
 Rate limits: 1800 a minute (600 at once) per IP, and the same again per server key.
 
@@ -367,10 +411,11 @@ registration_open = true         # false: no new accounts (sign-in still works)
   - `disable <who>`: it can't sign in, its sessions end, and `/v1/players` stops naming it
   - `enable <who>`
   - `rename <who> <new>`
+  - `tier-bonus <who> <n>`: gives it `n` tiers (0 to 20) on top of the ones its level earns. 0 takes them back
   - `delete <who>`: also deletes its sessions and key links
   - `promote <who>` / `demote <who>`: makes it a super admin, or not. A super admin:
     - is an admin on every official server (`/v1/game/lookup` says `"admin": true`, and `sixm-server`'s `is_admin` counts it), from the next time the player joins;
-    - can sign in to the hub's admin page, `/admin`. The page lists every account with its email, progress, linked PCs and last sign-in, and can disable or enable an account, except a super admin's. It uses the account routes plus `GET /v1/staff/users` and `POST /v1/staff/users/<id>/disabled`, which answer only a super admin's session.
+    - can sign in to the hub's admin page, `/admin`. The page lists every account with its email, progress, linked PCs and last sign-in, and can disable or enable an account, except a super admin's. It also sets an account's role, credits and bonus tiers. It uses the account routes plus `GET /v1/staff/users` and `POST /v1/staff/users/<id>/disabled`, `/role`, `/credits` and `/tier-bonus`, which answer only a super admin's session.
 - `gameroo-hub show --hub URL [--channel stable] (--release-key HEX | --key F)` prints the live manifest after verifying it. It needs the release key's public half to verify with, because the hub's word for it would prove nothing.
 
 `sixm-server` prints its key at start, on the line after the fingerprint: `server key <hex>`. That is the key `--add-server` needs. With `--list-story` it prints a second line, `server key (story mode) <hex>`.

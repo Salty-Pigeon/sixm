@@ -114,6 +114,15 @@ pub fn link_message(user: i64, challenge: &str) -> Vec<u8> {
     format!("{LINK_DOMAIN}\n{user}\n{challenge}").into_bytes()
 }
 
+/// What a queue join is signed for (`POST /v1/queue/<server>`).
+pub const QUEUE_DOMAIN: &str = "gameroo-queue";
+
+/// The bytes a player's SixM key signs to take a place in `server`'s queue
+/// at `time` (unix seconds). Both keys are hex, in lower case.
+pub fn queue_message(server: &str, key: &str, time: u64) -> Vec<u8> {
+    format!("{QUEUE_DOMAIN}\n{server}\n{key}\n{time}").into_bytes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -119,7 +119,7 @@ fn players_are_looked_up_and_progress_is_written_behind() {
         Outcome::Resolved { id, .. } => *id,
         _ => 0,
     });
-    let alice_is = Status::Account(Linked { account: account.clone(), name: "Alice".into(), admin: false });
+    let alice_is = Status::Account(Linked { account: account.clone(), name: "Alice".into(), admin: false, tier_bonus: 0 });
     assert_eq!(got, vec![Outcome::Resolved { id: 1, status: alice_is.clone() }, Outcome::Resolved { id: 2, status: Status::Guest }]);
     assert_eq!((a.status(1), a.status(2)), (Some(alice_is), Some(Status::Guest)));
     assert!(!a.super_admin(1) && !a.super_admin(2));
