@@ -89,13 +89,18 @@ if (!$SkipBuild) {
     $priorFlags = $env:RUSTFLAGS
     if (!$env:RUSTFLAGS) { $env:RUSTFLAGS = "--remap-path-prefix=$($env:USERPROFILE)=~" }
     try {
-        if ($want.client -or $want.server) {
-            Write-Step 'Building the NUI host, the mod and the server'
-            & (Join-Path $PSScriptRoot 'build_nui.ps1')
-        }
-        if ($want.launcher) {
+        # The launcher's build fetches and hash-checks the pinned host; the
+        # mod's release build embeds that same file (SIXM_HOST_DLL).
+        if ($want.launcher -or $want.client) {
             Write-Step 'Building the launcher'
             & (Join-Path $PSScriptRoot 'build_launcher.ps1')
+        }
+        if ($want.client -or $want.server) {
+            Write-Step 'Building the NUI host, the mod and the server'
+            $priorHostDll = $env:SIXM_HOST_DLL
+            $env:SIXM_HOST_DLL = (Resolve-Path -LiteralPath (Join-Path $target 'portable-host/sixm_host.dll')).Path
+            try { & (Join-Path $PSScriptRoot 'build_nui.ps1') }
+            finally { if ($null -ne $priorHostDll) { $env:SIXM_HOST_DLL = $priorHostDll } else { Remove-Item Env:SIXM_HOST_DLL -ErrorAction SilentlyContinue } }
         }
         Write-Step 'Building sixm-server and gameroo-hub'
         Push-Location $root
