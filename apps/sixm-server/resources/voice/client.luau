@@ -128,7 +128,6 @@ local function set_shown(on: boolean): boolean
     shown = on
     if on then
         next_look = 0
-        next_ask = 0
     else
         hide()
     end
@@ -254,8 +253,59 @@ local function set_listing(on: boolean)
     end
 end
 
-net.on("voice:range", function(label, metres)
+local distance = true
+local preview, next_poll, expires = 0, 0, 0
+local audience, team, sent = nil, false, nil
+
+net.on("voice:listeners", function(names, is_team)
+    if not talking(nil) or type(names) ~= "table" then return end
+    audience, team, expires = names, is_team == true, now() + 0.8
+end)
+
+local function hud_tick(t)
+    if not supported() or not IsNuiReady() then
+        sent = nil
+        return
+    end
+    if not me() or (type(IsTitleOverlayOpen) == "function" and IsTitleOverlayOpen()) then
+        if sent then SendNUIMessage({type = "voice-hud-hide"}) end
+        sent, audience, team = nil, nil, false
+        return
+    end
+    if type(input.action_pressed) == "function" and input.action_pressed("voicemap") then
+        if shown then set_shown(false) end
+        net.emit("voice:cycle")
+        preview = t + 2
+    end
+    if not range and t >= next_ask then
+        next_ask = t + 5
+        net.emit("voice:ask")
+    end
+    if shown or not range then
+        if sent then SendNUIMessage({type = "voice-hud-hide"}) end
+        sent = nil
+        return
+    end
+    local live = talking(nil)
+    if not live or t > expires then audience, team = nil, false end
+    if live and t >= next_poll then
+        next_poll = t + 0.25
+        net.emit("voice:audience")
+    end
+    local key = key_hint() or ""
+    local preset = t < preview
+    local stamp = table.concat({range.label, tostring(range.metres), tostring(distance), key,
+        tostring(live), tostring(team), tostring(preset), if audience then table.concat(audience, "\0") else "-"}, "\1")
+    if sent == stamp then return end
+    if SendNUIMessage({type = "voice-hud", key = key, mode = range.label, metres = range.metres,
+        distance = distance, live = live, team = team, preset = preset, names = audience}) then
+        sent = stamp
+    end
+end
+
+net.on("voice:range", function(label, metres, near)
     if type(label) ~= "string" or type(metres) ~= "number" then return end
+    distance = near ~= false
     range = {label = label, metres = metres}
 end)
 
@@ -294,10 +344,7 @@ end, {help = "shows who you hear talking, top right (on by default): /voicelist 
     complete = {{"on", "off", "status"}}})
 
 on("tick", function()
-    if type(input.action_pressed) == "function" and input.action_pressed("voicemap")
-        and not set_shown(not shown) then
-        ui.notify("The voice range map needs SixM's browser UI (F9: nui status).", 4500)
-    end
+    hud_tick(now())
     list_tick(now())
     if not shown then return end
     -- Not over the game's own map and menus.
@@ -306,10 +353,6 @@ on("tick", function()
         return
     end
     local t = now()
-    if range == nil and t >= next_ask and me() then
-        next_ask = t + 5
-        net.emit("voice:ask")
-    end
     if t >= next_look then
         next_look = t + PERIOD
         draw()

@@ -24,3 +24,63 @@ li.far{color:var(--dim)}
 li i{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--range);margin-right:6px}
 li.far i{background:none;border:1.5px solid var(--dim)}li.on i{background:var(--talk)}
 footer{margin-top:6px;font-size:11px;color:#7d878e;text-align:center}
+
+/* Keep the right edge fixed as the range changes or listeners come and go. */
+#voiceHud {
+  position: fixed;
+  right: clamp(16px, 2vw, 36px);
+  bottom: clamp(18px, 4vh, 44px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  color: #e9e8e4;
+  font: 600 13px/1.15 Bahnschrift, "Segoe UI", sans-serif;
+  text-shadow: 0 1px 3px #000;
+}
+#transmit, #listeners {
+  background: linear-gradient(90deg, transparent, #08080ad9 36px, #08080aed);
+  padding: 6px 10px 6px 34px;
+  border-right: 2px solid #ffffff59;
+}
+#transmit { display: flex; align-items: center; gap: 8px; height: 29px; }
+#rangeKey {
+  border: 1px solid #ffffff70;
+  padding: 1px 4px 0;
+  font: 600 11px/14px Bahnschrift, sans-serif;
+  color: #dededf;
+}
+#channel, #listeners {
+  text-transform: uppercase;
+  letter-spacing: 1.25px;
+  font-family: "Bahnschrift SemiCondensed", Bahnschrift, "Segoe UI", sans-serif;
+}
+#metres { color: #c4c4c9; font-variant-numeric: tabular-nums; }
+#meter { display: flex; align-items: end; gap: 2px; height: 13px; }
+#meter i { width: 3px; height: 5px; background: #ffcb1f; }
+#meter i:nth-child(2) { height: 9px; }
+#meter i:last-child { height: 13px; }
+#meter.whisper i + i, #meter.normal i:last-child { background: #ffffff40; }
+#voiceHud:is(.live,.preview) #transmit, #listeners { border-color: #ffcb1f; }
+#voiceHud:is(.live,.preview) #channel { color: #ffcb1f; }
+#listeners {
+  min-width: 135px;
+  text-align: right;
+  font-size: 11px;
+  color: #ffcb1f;
+  line-height: 17px;
+  animation: voice-in 140ms ease-out;
+}
+#listeners bdi {
+  display: block;
+  max-width: min(220px, 25vw);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 600 14px/19px Bahnschrift, "Segoe UI", sans-serif;
+  color: #fff;
+  text-transform: none;
+  letter-spacing: .2px;
+}
+@keyframes voice-in { from { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) { #listeners { animation: none; } }

@@ -35,6 +35,45 @@ local MOST_CHANNELS = 16
 -- Players on a route: whether anyone hears them by distance.
 local by_distance: { [number]: boolean } = {}
 
+local cycles, polls = {}, {}
+
+local function proximity(id)
+    local near = by_distance[id]
+    return near == true or (near == nil and not voice.on_channels(id))
+end
+
+local function send_range(id, mode)
+    local metres = voice.set_mode(id, mode)
+    if metres then
+        chosen[id] = mode
+        net.emit(id, "voice:range", labels[mode], metres, proximity(id))
+    end
+    return metres
+end
+
+-- The key changes a proximity preset, never the gamemode's routing.
+net.on("voice:cycle", function(src)
+    local t = now()
+    if cycles[src] and t - cycles[src] < 0.12 then return end
+    cycles[src] = t
+    send_range(src, ((chosen[src] or modes.normal) + 1) % 3)
+end)
+
+net.on("voice:audience", function(src)
+    local t = now()
+    if polls[src] and t - polls[src] < 0.18 then return end
+    polls[src] = t
+    if not voice.audience then return end
+    local ids, team = voice.audience(src)
+    local names = {}
+    for _, id in ids do
+        local p = player(id)
+        if p then table.insert(names, p.name) end
+    end
+    table.sort(names)
+    net.emit(src, "voice:listeners", names, team)
+end)
+
 register_command("voicerange", function(src, args)
     if src == 0 then return end
     local label = string.lower(args[1] or "")
@@ -43,15 +82,12 @@ register_command("voicerange", function(src, args)
         notice(src, "Usage: /voicerange whisper | normal | shout")
         return
     end
-    local near = by_distance[src]
-    if near == false or (near == nil and voice.on_channels(src)) then
+    if not proximity(src) then
         notice(src, "Voice here isn't by distance: whoever can hear you hears you anywhere. Hold your talk key to speak.")
         return
     end
-    local metres = voice.set_mode(src, mode)
+    local metres = send_range(src, mode)
     if metres ~= nil then
-        chosen[src] = mode
-        net.emit(src, "voice:range", label, metres)
         notice(src, string.format("Voice range: %s (%g m). Hold your talk key to speak.", label, metres))
     end
 end, {help = "voice distance, where voice is by distance: /voicerange whisper | normal | shout", usage = "/voicerange <whisper | normal | shout>",
@@ -62,9 +98,7 @@ end, {help = "voice distance, where voice is by distance: /voicerange whisper | 
 net.on("voice:ask", function(src)
     if asked[src] ~= nil and now() - asked[src] < 1 then return end
     asked[src] = now()
-    local mode = chosen[src] or modes.normal
-    local metres = voice.set_mode(src, mode)
-    if metres ~= nil then net.emit(src, "voice:range", labels[mode], metres) end
+    send_range(src, chosen[src] or modes.normal)
 end)
 
 local function channel(c: any): number?
@@ -81,6 +115,7 @@ on("voice:route", function(id: any, route: any)
     if route == nil then
         by_distance[id] = nil
         voice.set_route(id, nil, nil)
+        send_range(id, chosen[id] or modes.normal)
         return
     end
     if type(route) ~= "table" or (route.hears ~= nil and type(route.hears) ~= "table") or (route.near ~= nil and type(route.near) ~= "table") then
@@ -113,10 +148,12 @@ on("voice:route", function(id: any, route: any)
     end
     if voice.set_route(id, talk, lists[1], lists[2], team) then
         by_distance[id] = talk ~= nil and table.find(lists[2], talk) ~= nil
+        send_range(id, chosen[id] or modes.normal)
     end
 end)
 
 on("player_left", function(p)
+    cycles[p.id], polls[p.id] = nil, nil
     chosen[p.id], asked[p.id], by_distance[p.id] = nil, nil, nil
 end)
 

@@ -40,15 +40,12 @@ distance (`hears`), or within the talker's /voicerange (`near`); at most 16
 channels heard each. Players hold N to talk and U (Settings can change both)
 to talk on their team channel; without one, U says nothing. When voice starts or restarts,
 every route is dropped and `voice:ready` is emitted: send them again then.
-Players see who is around them and inside their range with F11 (or the key
-they choose in Settings) or /voicemap: a small map in the corner that turns
-with them, lights whoever is talking, and lists the nearest. It only draws;
-it takes no focus and no input. The server tells each player their range when
-they change it, or when the map asks. It needs SixM's browser UI (WebView2). On
-an older client it opens only with /voicemap, keeps north up and does not
-show who is talking. An existing
-server gets it only once this whole folder is copied over the old one: `init`
-leaves files that are already there.
+F11 (rebindable in Settings) cycles normal, shout and whisper. The lower
+right shows the range and its distance. On fixed channels it shows Channel
+and briefly previews the preset for the next proximity round. While speaking,
+Sent to lists the first five recipients of your latest voice frame and a count
+of any others. A player's local volume and mutes are private. The optional
+radar is still available with /voicemap. Both need WebView2.
 
 Whoever a player hears talking is listed in the top right corner, newest on
 top, with how far they are: at most six, the rest waiting their turn ("+N
