@@ -61,6 +61,8 @@ struct Holds {
     fly: BTreeMap<String, Flight>,
     /// `ped.fly(...)`: the last steer a resource gave, and when.
     steer: Option<([f32; 3], f32, Instant)>,
+    /// `ped.fly_velocity(...)`: the last velocity a resource gave, and when.
+    drift: Option<([f32; 3], Instant)>,
     /// `ped.visible` and `ped.player_visible`: who each resource hides.
     hidden: BTreeMap<String, BTreeSet<Who>>,
     /// The peds made invisible, to show again.
@@ -122,6 +124,7 @@ static HOLDS: Mutex<Holds> = Mutex::new(Holds {
     lights: BTreeMap::new(),
     fly: BTreeMap::new(),
     steer: None,
+    drift: None,
     hidden: BTreeMap::new(),
     unseen: BTreeMap::new(),
     hidden_at: None,
@@ -223,6 +226,7 @@ pub fn set_noclip(m: &Mod, owner: &str, on: bool, flight: Option<Flight>) -> Res
         }
         h.flown = None;
         h.steer = None;
+        h.drift = None;
         was && h.noclip.is_empty()
     };
     if landed {
@@ -265,6 +269,21 @@ pub fn set_steer(forward: f32, right: f32, up: f32, fast: f32) -> Result<(), Str
     }
     let c = |v: f32| v.clamp(-1.0, 1.0);
     holds().steer = Some(([c(forward), c(right), c(up)], fast.clamp(0.1, 10.0), Instant::now()));
+    Ok(())
+}
+
+/// Fastest a resource may move a steered noclip, each way (m/s).
+pub const DRIFT_MAX: f32 = 200.0;
+
+/// `ped.fly_velocity(x, y, z)`: this tick's velocity for a steered noclip,
+/// in the world's own directions (m/s), whatever the camera does. Kept for
+/// [`STEER_FOR`] like a steer, and used in place of one while it is fresh.
+pub fn set_drift(x: f32, y: f32, z: f32) -> Result<(), String> {
+    if ![x, y, z].iter().all(|v| v.is_finite()) {
+        return Err("not a number".into());
+    }
+    let c = |v: f32| v.clamp(-DRIFT_MAX, DRIFT_MAX);
+    holds().drift = Some(([c(x), c(y), c(z)], Instant::now()));
     Ok(())
 }
 
@@ -324,6 +343,13 @@ fn fly(m: &Mod, ped: Guid, typing: bool) {
         let speed = h.fly.values().map(|f| f.speed).fold(f32::INFINITY, f32::min);
         (steered, if speed.is_finite() { speed } else { FLY_SPEED }, h.steer)
     };
+    // A fresh velocity is the whole of a steered flight: no camera in it.
+    let drift = holds().drift.filter(|(_, at)| steered && now.duration_since(*at) < STEER_FOR);
+    if let Some((v, _)) = drift {
+        let to = Vector3::new(at.x + v[0] * dt, at.y + v[1] * dt, at.z + v[2] * dt);
+        world::set_coords_heading_no_offset(m, ped, to, rot.z.to_degrees());
+        return;
+    }
     let (fwd, right, up, fast) = if steered {
         match steer {
             Some((v, mult, at)) if now.duration_since(at) < STEER_FOR => (v[0], v[1], v[2], mult),
@@ -454,6 +480,7 @@ pub fn release(m: &Mod, owner: &str) {
         h.lights.remove(owner);
         if h.fly.remove(owner).is_some_and(|f| !f.keys) {
             h.steer = None;
+            h.drift = None;
         }
         (f, i, l)
     };
@@ -825,6 +852,7 @@ mod tests {
             lights: BTreeMap::new(),
             fly: BTreeMap::new(),
             steer: None,
+            drift: None,
             hidden: BTreeMap::new(),
             unseen: BTreeMap::new(),
             hidden_at: None,

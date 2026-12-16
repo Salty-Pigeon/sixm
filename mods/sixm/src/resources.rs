@@ -2728,6 +2728,9 @@ impl Runtime {
                     .map_err(mlua::Error::runtime)
             },
         )?;
+        vm.function("ped", "fly_velocity", move |_, (x, y, z): (f32, f32, f32)| {
+            crate::gamemode::set_drift(x, y, z).map_err(mlua::Error::runtime)
+        })?;
         let mm = m.clone();
         vm.function("ped", "vehicle", move |_, ()| {
             Ok(match crate::gamemode::vehicle(&mm) {

@@ -868,6 +868,37 @@ pub fn aim(m: &Mod, owner: &str, max: f32) -> Option<Aim> {
         return None;
     }
     let dir = forward(rot);
+    let (at, normal, g) = line(m, [cam.x, cam.y, cam.z], dir, max)?;
+    let (model, id) = if g.is_some() && g.high != 0 && world::exists(m, g) {
+        let id = prop_of(g).filter(|(o, _)| o == owner).map(|(_, id)| id);
+        (world::model_of(m, g).filter(|v| *v != 0), id)
+    } else {
+        (None, None)
+    };
+    Some(Aim { at, normal, model, id })
+}
+
+/// Longest `props.ray` (m).
+pub const RAY_MAX: f32 = 1000.0;
+
+/// `props.ray(x1, y1, z1, x2, y2, z2)`: the first thing on the line from
+/// one place to the other, our own player left out: where, and the
+/// surface's normal. EXPERIMENTAL as [`aim`] is: the same probe.
+pub fn ray(m: &Mod, from: [f32; 3], to: [f32; 3]) -> Option<([f32; 3], [f32; 3])> {
+    let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if !len.is_finite() || !(0.01..=RAY_MAX).contains(&len) || !from.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let (at, normal, _) = line(m, from, [d[0] / len, d[1] / len, d[2] / len], len)?;
+    Some((at, normal))
+}
+
+/// The probe both use: from `from` along `dir` (a unit vector) for `max` m.
+/// Where it hit, the normal there (zeros if the game gave none) and what
+/// it hit.
+fn line(m: &Mod, from: [f32; 3], dir: [f32; 3], max: f32) -> Option<([f32; 3], [f32; 3], Guid)> {
+    let cam = Vector3::new(from[0], from[1], from[2]);
     let to = Vector3::new(cam.x + dir[0] * max, cam.y + dir[1] * max, cam.z + dir[2] * max);
     let ignore = game::player_ped(m).unwrap_or(Guid::NONE);
     // Everything but the ground's foliage; GTA V's 7 for the options.
@@ -880,20 +911,12 @@ pub fn aim(m: &Mod, owner: &str, max: f32) -> Option<Aim> {
     if hit[0] as u8 == 0 {
         return None;
     }
-    let from = [cam.x, cam.y, cam.z];
     // Packed floats, or the script vector's padded ones.
     let (at, step) = on_line(&end, 1, from, dir, max).map(|p| (p, 1)).or_else(|| on_line(&end, 2, from, dir, max).map(|p| (p, 2)))?;
     let n3 = [normal[0], normal[step], normal[2 * step]];
     let len = (n3[0] * n3[0] + n3[1] * n3[1] + n3[2] * n3[2]).sqrt();
     let normal = if len.is_finite() && len > 0.1 { [n3[0] / len, n3[1] / len, n3[2] / len] } else { [0.0, 0.0, 0.0] };
-    let g = Guid { low: entity[0], high: entity[1] };
-    let (model, id) = if g.is_some() && g.high != 0 && world::exists(m, g) {
-        let id = prop_of(g).filter(|(o, _)| o == owner).map(|(_, id)| id);
-        (world::model_of(m, g).filter(|v| *v != 0), id)
-    } else {
-        (None, None)
-    };
-    Some(Aim { at, normal, model, id })
+    Some((at, normal, Guid { low: entity[0], high: entity[1] }))
 }
 
 /// How many props one `props.shot` call looks at.
@@ -1195,6 +1218,18 @@ pub fn register(vm: &sixm_script::Vm, m: &Mod, owner: &str) -> Result<(), String
         }
         let ids: Vec<u32> = ids.into_iter().filter_map(prop_id).collect();
         Ok(shot(&mm, &o, &ids))
+    })?;
+    let mm = m.clone();
+    vm.function("props", "ray", move |lua, (x1, y1, z1, x2, y2, z2): (f64, f64, f64, f64, f64, f64)| {
+        if ![x1, y1, z1, x2, y2, z2].iter().all(|v| v.is_finite() && v.abs() < LIMIT) {
+            return Err(mlua::Error::runtime("not a place"));
+        }
+        let Some((at, normal)) = ray(&mm, [x1 as f32, y1 as f32, z1 as f32], [x2 as f32, y2 as f32, z2 as f32]) else { return Ok(Value::Nil) };
+        let t = lua.create_table()?;
+        for (k, v) in ["x", "y", "z"].iter().zip(at).chain(["nx", "ny", "nz"].iter().zip(normal)) {
+            t.set(*k, v)?;
+        }
+        Ok(Value::Table(t))
     })?;
     let mm = m.clone();
     vm.function("props", "dimensions", move |lua, hex: String| match dimensions(&mm, model_arg(&hex)?) {
