@@ -62,6 +62,10 @@
 //! `id` every S seconds; `--die-every S` dies every S seconds (killed by
 //! the `--hit` player, if one is given) and respawns 5 s later; `--own-car`
 //! makes a shared car parked beside where it starts, its own until it leaves.
+//!
+//! `--gameroo` makes it a test player for a server that runs the GameRoo
+//! resource: it joins the rounds, goes to its spawns, dies of real hits and
+//! does what the resource's `GR.bot` asks ([`gameroo_bot`]).
 
 use std::time::{Duration, Instant};
 
@@ -71,6 +75,7 @@ mod config;
 mod data;
 mod database;
 mod fight_rig;
+mod gameroo_bot;
 mod host_check;
 mod links;
 mod queue;
@@ -343,6 +348,16 @@ enum Command {
         /// Those people drive cars in circles instead: shared traffic.
         #[arg(long)]
         cars: bool,
+        /// Play along on a server that runs the GameRoo resource: say it is a
+        /// GameRoo client, go to the spawns it is sent to, lose health to
+        /// hits and die of them, and do what the resource's `GR.bot` asks
+        /// (`gameroo_bot.rs`). Stands at `--at` unless `--walk` or `--path`.
+        #[arg(long)]
+        gameroo: bool,
+        /// The GameRoo client release it says it is (default: the newest this
+        /// build could be, so a server's `min_client` of this build lets it in).
+        #[arg(long, requires = "gameroo")]
+        gameroo_build: Option<u32>,
     },
 }
 
@@ -591,7 +606,7 @@ fn main() {
         Some(Command::Check) => host_check::before(args, &given),
         Some(Command::Open { link }) => links::open(&link),
         Some(Command::Bot {
-            rig, server, name, key, ping, walk, stand, path, model, hat, hold, at, seconds, seat, wait_rider, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, event, event_args, event_every, people, people_churn, cars,
+            rig, server, name, key, ping, walk, stand, path, model, hat, hold, at, seconds, seat, wait_rider, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, event, event_args, event_every, people, people_churn, cars, gameroo, gameroo_build,
         }) => {
             if rig.requested() { return rig.run(&server); }
             let model = model.and_then(|m| u64::from_str_radix(m.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
@@ -609,7 +624,9 @@ fn main() {
                 Err(e) => return eprintln!("{e}"),
             };
             let talk = Talk { line: chat, every: chat_every, event };
-            bot(&server, &name, key, ping, walk, stand || (hold.is_some() && !walk), path.as_deref(), model, hat, hold, &at, seconds, moves, fight, talk, (people, people_churn, cars))
+            let gameroo = gameroo.then(|| gameroo_bot::Gameroo::new(gameroo_build.unwrap_or(larp_net::BUILD * 100 + 99)));
+            let stand = stand || ((hold.is_some() || gameroo.is_some()) && !walk);
+            bot(&server, &name, key, ping, walk, stand, path.as_deref(), model, hat, hold, &at, seconds, moves, fight, talk, (people, people_churn, cars), gameroo)
         }
     }
 }
@@ -1662,6 +1679,7 @@ fn bot(
     fight: Fight,
     talk: Talk,
     (people, churn, cars): (usize, f32, bool),
+    mut gameroo: Option<gameroo_bot::Gameroo>,
 ) {
     // A man from the F3 list, who can sit in a car. The model that stood here
     // before was a crow: it rode on the roof.
@@ -1855,8 +1873,16 @@ fn bot(
             said_mode = true;
             client.emit("sixm:mode", vec![false.into()]);
         }
+        let mut gameroo_does = Vec::new();
         for e in client.events() {
             println!("{} {e}", stamp());
+            if let (Some(g), Some(me)) = (gameroo.as_mut(), v.id) {
+                match &e {
+                    Event::Script { name, args } => gameroo_does.extend(g.on_event(name, args, Instant::now())),
+                    Event::Impact { from, impact } => gameroo_does.extend(g.on_impact(me, *from, impact, Instant::now())),
+                    _ => {}
+                }
+            }
             match e {
                 // An admin's /tp: stand or walk beside the player it names.
                 Event::Script { name, args }
@@ -1900,6 +1926,37 @@ fn bot(
                 _ => {}
             }
         }
+        if let (Some(g), Some(_)) = (gameroo.as_mut(), v.id) {
+            gameroo_does.extend(g.tick(Instant::now()));
+        }
+        for what in gameroo_does {
+            use gameroo_bot::Do;
+            match what {
+                Do::Emit(name, args) => client.emit(&name, args),
+                Do::Move(to) => {
+                    centre = to;
+                    held = None;
+                    println!("{} gameroo: at ({:.1}, {:.1}, {:.1})", stamp(), to[0], to[1], to[2]);
+                }
+                Do::Die(killer, weapon) => {
+                    client.died(killer, weapon);
+                    println!("{} gameroo: died", stamp());
+                }
+                Do::Respawn => {
+                    held = None;
+                    client.respawned();
+                    println!("{} gameroo: respawned", stamp());
+                }
+                // As a game does it: the swing, then the hit.
+                Do::Hit { target, damage } => {
+                    let at = v.states.get(&target).map_or([0.0; 3], |(s, _)| s.pos);
+                    client.melee(Some(target));
+                    client.impact(Impact::hit(target, ImpactKind::Melee, damage, moves.weapon, at));
+                }
+                Do::Say(text) => client.emit("chat:message", vec![text.into()]),
+            }
+        }
+        let gameroo_dead = gameroo.as_ref().is_some_and(|g| g.is_dead());
         let t = start.elapsed().as_secs_f32();
         // BOT_MIRROR=1: do what the player nearest `--at` does, in their clothes.
         if mirror {
@@ -2122,7 +2179,10 @@ fn bot(
             }
             let state = moves.apply(state, start.elapsed().as_secs_f32());
             let mut state = PlayerState { seq, time: start.elapsed().as_millis() as u32, model, ..state };
-            if dead_at.is_some() {
+            if let Some(g) = &gameroo {
+                state.health = g.health();
+            }
+            if dead_at.is_some() || gameroo_dead {
                 state = dead(state, &mut held);
             }
             stood=state.pos;
@@ -2145,7 +2205,10 @@ fn bot(
                 client.look(look.split(',').filter_map(|h| u32::from_str_radix(h.trim(), 16).ok()).collect());
             }
             let mut state = moves.apply(state, start.elapsed().as_secs_f32());
-            if dead_at.is_some() {
+            if let Some(g) = &gameroo {
+                state.health = g.health();
+            }
+            if dead_at.is_some() || gameroo_dead {
                 state = dead(state, &mut held);
             }
             stood=state.pos;
@@ -2159,7 +2222,10 @@ fn bot(
             let heading = t.to_degrees() % 360.0;
             let state = PlayerState { seq, time: start.elapsed().as_millis() as u32, pos, heading, speed: 1.2, health: 200, flags: flags::WALKING, model, ..PlayerState::default() };
             let mut state = moves.apply(state, start.elapsed().as_secs_f32());
-            if dead_at.is_some() {
+            if let Some(g) = &gameroo {
+                state.health = g.health();
+            }
+            if dead_at.is_some() || gameroo_dead {
                 state = dead(state, &mut held);
             }
             stood=state.pos;
