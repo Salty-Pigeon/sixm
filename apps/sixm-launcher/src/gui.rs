@@ -179,6 +179,17 @@ fn window_size(saved: Option<[f32; 2]>) -> [f32; 2] {
     }
 }
 
+/// Room kept on the screen around the window: its own frame, and the taskbar.
+const SCREEN_ROOM: [f32; 2] = [24.0, 104.0];
+
+/// The size a window of `size` must shrink to so it fits a screen of
+/// `screen` (points); `None` when it fits already. A saved size can be from a
+/// bigger screen, and the first size is too tall for a small laptop's.
+fn fit(size: [f32; 2], screen: [f32; 2]) -> Option<[f32; 2]> {
+    let room = [(screen[0] - SCREEN_ROOM[0]).max(320.0), (screen[1] - SCREEN_ROOM[1]).max(240.0)];
+    (size[0] > room[0] || size[1] > room[1]).then(|| [size[0].min(room[0]), size[1].min(room[1])])
+}
+
 /// For an error before (or instead of) the window.
 pub(crate) fn error_box(text: &str) {
     rfd::MessageDialog::new()
@@ -737,6 +748,8 @@ struct App {
     account_open: bool,
     /// A downloaded launcher was restarted into by itself (tried once).
     auto_restarted: bool,
+    /// The window has been checked against the screen's size.
+    fitted: bool,
     /// The runners found on this PC, for SETTINGS to list.
     found: Vec<detect::Found>,
     /// A look for them is under way.
@@ -863,6 +876,7 @@ impl App {
             queue_prompt: false,
             account_open: false,
             auto_restarted: false,
+            fitted: false,
             found: Vec::new(),
             finding: None,
             form: AccountForm::default(),
@@ -4128,6 +4142,23 @@ impl eframe::App for App {
         if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
             self.size = Some([r.width(), r.height()]);
         }
+        // Once, when the screen is known: a window bigger than it is brought inside.
+        if !self.fitted
+            && let (Some(r), Some(screen)) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().monitor_size))
+        {
+            self.fitted = true;
+            let (maximized, full) = ctx.input(|i| (i.viewport().maximized == Some(true), i.viewport().fullscreen == Some(true)));
+            if !maximized
+                && !full
+                && let Some([w, h]) = fit([r.width(), r.height()], [screen.x, screen.y])
+            {
+                // Smaller than the least size on a very small screen: fitting matters more.
+                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(vec2(w.min(MIN_SIZE[0]), h.min(MIN_SIZE[1]))));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(w, h)));
+                let at = egui::pos2(((screen.x - w) / 2.0).max(0.0), ((screen.y - SCREEN_ROOM[1] - h) / 2.0).max(0.0));
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(at));
+            }
+        }
         let busy = self.task.is_some();
         // Enter in a dialog confirms it; read before the dialog's field takes it.
         let enter = ctx.input(|i| i.key_pressed(Key::Enter) && i.modifiers.is_none());
@@ -4213,6 +4244,12 @@ mod tests {
         assert_eq!(window_size(Some(MIN_SIZE)), MIN_SIZE);
         assert_eq!(window_size(Some([1300.0, 820.0])), [1300.0, 820.0]);
         assert_eq!(window_size(Some([9000.0, 9000.0])), [4000.0, 3000.0]);
+        // On the screen: one that fits is left alone; one too big is brought inside,
+        // keeping room for its frame and the taskbar.
+        assert_eq!(fit(DEFAULT_SIZE, [1920.0, 1080.0]), None);
+        assert_eq!(fit([1180.0, 1000.0], [1280.0, 1037.0]), Some([1180.0, 933.0]));
+        assert_eq!(fit(DEFAULT_SIZE, [1366.0, 768.0]), Some([1180.0, 664.0]));
+        assert_eq!(fit([4000.0, 3000.0], [1920.0, 1080.0]), Some([1896.0, 976.0]));
     }
 
     #[test]
