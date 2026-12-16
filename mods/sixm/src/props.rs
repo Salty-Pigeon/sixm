@@ -88,6 +88,8 @@ pub struct Spec {
     pub alpha: u8,
     pub collision: bool,
     pub frozen: bool,
+    /// Which of the model's colour variants an object is; `None`: as made.
+    pub tint: Option<u8>,
 }
 
 /// The fields of a Lua spec, unchecked.
@@ -104,6 +106,7 @@ pub struct Fields {
     pub alpha: Option<f64>,
     pub collision: Option<bool>,
     pub frozen: Option<bool>,
+    pub tint: Option<f64>,
 }
 
 /// A model as 1 to 16 hex digits (an optional `0x`), not zero.
@@ -122,6 +125,17 @@ fn number(name: &str, v: Option<f64>) -> Result<Option<f32>, String> {
     match v {
         Some(v) if !v.is_finite() || v.abs() >= LIMIT => Err(format!("{name} is not a number below 100000")),
         Some(v) => Ok(Some(v as f32)),
+        None => Ok(None),
+    }
+}
+
+/// Most colour variants asked for: more than any model seen has.
+pub const TINT_MAX: u8 = 31;
+
+fn tint(v: Option<f64>) -> Result<Option<u8>, String> {
+    match v {
+        Some(v) if !v.is_finite() => Err("tint is not a number".into()),
+        Some(v) => Ok(Some(v.round().clamp(0.0, f64::from(TINT_MAX)) as u8)),
         None => Ok(None),
     }
 }
@@ -153,6 +167,7 @@ impl Spec {
             alpha: alpha(f.alpha)?.unwrap_or(255),
             collision: f.collision.unwrap_or(true),
             frozen: f.frozen.unwrap_or(true),
+            tint: tint(f.tint)?,
         })
     }
 
@@ -168,12 +183,14 @@ impl Spec {
         s.alpha = alpha(f.alpha)?.unwrap_or(s.alpha);
         s.collision = f.collision.unwrap_or(s.collision);
         s.frozen = f.frozen.unwrap_or(s.frozen);
+        s.tint = tint(f.tint)?.or(s.tint);
         let change = Change {
             pos: s.pos != self.pos,
             rot: s.rot != self.rot,
             alpha: s.alpha != self.alpha,
             collision: s.collision != self.collision,
             frozen: s.frozen != self.frozen,
+            tint: s.tint != self.tint,
         };
         Ok((s, change))
     }
@@ -191,6 +208,7 @@ pub struct Change {
     pub alpha: bool,
     pub collision: bool,
     pub frozen: bool,
+    pub tint: bool,
 }
 
 /// The create natives an object is tried with, in order: `CREATE_OBJECT`,
@@ -440,6 +458,14 @@ fn set_collision(m: &Mod, g: Guid, on: bool) {
     m.call(n::SET_ENTITY_COLLISION, &Args::new().guid(g).bool(on).bool(true));
 }
 
+/// `SET_OBJECT_TINT_INDEX(object, index)`, as the database has it: not
+/// checked in the game.
+fn set_tint(m: &Mod, g: Guid, tint: Option<u8>) {
+    if let Some(t) = tint {
+        m.call(n::SET_OBJECT_TINT_INDEX, &Args::new().guid(g).int(t.into()));
+    }
+}
+
 fn set_alpha(m: &Mod, g: Guid, alpha: u8) {
     if alpha == 255 {
         m.call(n::RESET_ENTITY_ALPHA, &Args::new().guid(g));
@@ -460,6 +486,9 @@ fn settle(m: &Mod, g: Guid, spec: &Spec, kind: Kind) {
     set_frozen(m, g, spec.frozen);
     set_collision(m, g, spec.collision);
     set_alpha(m, g, spec.alpha);
+    if kind == Kind::Object {
+        set_tint(m, g, spec.tint);
+    }
     m.call(n::SET_ENTITY_INVINCIBLE, &Args::new().guid(g).bool(true));
     if kind == Kind::Vehicle {
         // A frozen prop: whole, engine off, nobody gets in.
@@ -482,6 +511,9 @@ fn apply(m: &Mod, g: Guid, spec: &Spec, change: Change) {
     }
     if change.collision {
         set_collision(m, g, spec.collision);
+    }
+    if change.tint {
+        set_tint(m, g, spec.tint);
     }
     if change.alpha {
         set_alpha(m, g, spec.alpha);
@@ -1200,7 +1232,7 @@ fn ask_probe(m: &Mod, model: u64, p: &mut Probe, path: usize) {
 
 /// A probe's entity is set up as a prop would be, and left a while to see.
 fn show(m: &Mod, g: Guid, p: &mut Probe) {
-    let spec = Spec { model: 0, kind: Some(p.kind), pos: [p.at.x, p.at.y, p.at.z], rot: [0.0; 3], alpha: 255, collision: true, frozen: true };
+    let spec = Spec { model: 0, kind: Some(p.kind), pos: [p.at.x, p.at.y, p.at.z], rot: [0.0; 3], alpha: 255, collision: true, frozen: true, tint: None };
     settle(m, g, &spec, p.kind);
     let there = game::coords(m, g).map_or("?".into(), |c| c.to_string());
     p.lines.push(format!("set up as a prop (frozen, in place): now at {there}; deleted in {} s", PROBE_SHOWN.as_secs()));
@@ -1221,6 +1253,7 @@ fn fields(t: &mlua::Table) -> mlua::Result<Fields> {
         ry: num("ry")?,
         rz: num("rz")?,
         alpha: num("alpha")?,
+        tint: num("tint")?,
         collision: t.get("collision")?,
         frozen: t.get("frozen")?,
     })
