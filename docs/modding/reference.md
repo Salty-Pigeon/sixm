@@ -370,7 +370,7 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `peds:pages` | `ticket, flags` | Client. One matching receipt within 3.5 seconds per open. Boolean true exposes a known local shortcut; `no_characters` takes Characters out. Ignore late or duplicate replies. Never use this as shared authority. |
 | `peds:visibility` | `key, role` | Server, local `emit`. Sets who sees a stock F3 row (`characters`, `looks`, `players`, `cars`, `settings`, `controls`, `scale`) to `all`, `admin` or `hidden`. The peds resource emits `peds:started` when it loads, so say it again then. |
 | `voice:cycle` | none | Client to server. Select the next proximity preset, at most once per 120 ms. | `net.emit("voice:cycle")` |
-| `voice:range` | `label, metres, proximity` | Server to client. Selected preset and whether distance applies. | `net.on("voice:range", fn)` |
+| `voice:range` | `label, metres, proximity, dead_chat` | Server to client. Selected preset, whether distance applies and whether the route uses dead chat. | `net.on("voice:range", fn)` |
 | `voice:audience` | none | Client requests its own recipients, at most once per 180 ms. | `net.emit("voice:audience")` |
 | `voice:listeners` | `names, team` | Server replies to the sender with recipient names and team talk status. | `net.on("voice:listeners", fn)` |
 | `voice:join` | `id, channel, how?` | Server, from another server script's `emit` (handled by `voice`). Same as `voice.join`. A player's client cannot send it: `on` hears server scripts only. | `emit("voice:join", id, 3, "radio")` |

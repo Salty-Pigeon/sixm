@@ -253,7 +253,7 @@ local function set_listing(on: boolean)
     end
 end
 
-local distance = true
+local distance, dead_chat = true, false
 local preview, next_poll, expires = 0, 0, 0
 local audience, team, sent = nil, false, nil
 
@@ -272,7 +272,7 @@ local function hud_tick(t)
         sent, audience, team = nil, nil, false
         return
     end
-    if type(input.action_pressed) == "function" and input.action_pressed("voicemap") then
+    if not dead_chat and type(input.action_pressed) == "function" and input.action_pressed("voicemap") then
         if shown then set_shown(false) end
         net.emit("voice:cycle")
         preview = t + 2
@@ -292,24 +292,30 @@ local function hud_tick(t)
         next_poll = t + 0.25
         net.emit("voice:audience")
     end
-    local key = key_hint() or ""
+    local key = if dead_chat then "" else key_hint() or ""
     local preset = t < preview
-    local stamp = table.concat({range.label, tostring(range.metres), tostring(distance), key,
+    local stamp = table.concat({range.label, tostring(range.metres), tostring(distance), tostring(dead_chat), key,
         tostring(live), tostring(team), tostring(preset), if audience then table.concat(audience, "\0") else "-"}, "\1")
     if sent == stamp then return end
     if SendNUIMessage({type = "voice-hud", key = key, mode = range.label, metres = range.metres,
-        distance = distance, live = live, team = team, preset = preset, names = audience}) then
+        deadChat = dead_chat, distance = distance, live = live, team = team, preset = preset, names = audience}) then
         sent = stamp
     end
 end
 
-net.on("voice:range", function(label, metres, near)
+net.on("voice:range", function(label, metres, near, dead)
     if type(label) ~= "string" or type(metres) ~= "number" then return end
+    if dead_chat ~= (dead == true) then
+        dead_chat = dead == true
+        preview, next_poll, audience, team = 0, 0, nil, false
+        if dead_chat and shown then set_shown(false) end
+    end
     distance = near ~= false
     range = {label = label, metres = metres}
 end)
 
 register_command("voicemap", function(_, args: {string})
+    if dead_chat then return end
     local mode = string.lower(args[1] or "")
     if #args > 1 or (mode ~= "" and mode ~= "on" and mode ~= "off" and mode ~= "status") then
         ui.notify("Use /voicemap, /voicemap on, /voicemap off, or /voicemap status.", 4500)

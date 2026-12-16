@@ -35,7 +35,7 @@ local MOST_CHANNELS = 16
 -- Players on a route: whether anyone hears them by distance.
 local by_distance: { [number]: boolean } = {}
 
-local cycles, polls = {}, {}
+local cycles, polls, dead_chat = {}, {}, {}
 
 local function proximity(id)
     local near = by_distance[id]
@@ -46,7 +46,7 @@ local function send_range(id, mode)
     local metres = voice.set_mode(id, mode)
     if metres then
         chosen[id] = mode
-        net.emit(id, "voice:range", labels[mode], metres, proximity(id))
+        net.emit(id, "voice:range", labels[mode], metres, proximity(id), dead_chat[id] == true)
     end
     return metres
 end
@@ -54,6 +54,7 @@ end
 -- The key changes a proximity preset, never the gamemode's routing.
 net.on("voice:cycle", function(src)
     local t = now()
+    if dead_chat[src] then return end
     if cycles[src] and t - cycles[src] < 0.12 then return end
     cycles[src] = t
     send_range(src, ((chosen[src] or modes.normal) + 1) % 3)
@@ -113,7 +114,7 @@ on("voice:route", function(id: any, route: any)
         return
     end
     if route == nil then
-        by_distance[id] = nil
+        dead_chat[id], by_distance[id] = nil, nil
         voice.set_route(id, nil, nil)
         send_range(id, chosen[id] or modes.normal)
         return
@@ -147,13 +148,14 @@ on("voice:route", function(id: any, route: any)
         end
     end
     if voice.set_route(id, talk, lists[1], lists[2], team) then
+        dead_chat[id] = route.dead_chat == true
         by_distance[id] = talk ~= nil and table.find(lists[2], talk) ~= nil
         send_range(id, chosen[id] or modes.normal)
     end
 end)
 
 on("player_left", function(p)
-    cycles[p.id], polls[p.id] = nil, nil
+    cycles[p.id], polls[p.id], dead_chat[p.id] = nil, nil, nil
     chosen[p.id], asked[p.id], by_distance[p.id] = nil, nil, nil
 end)
 

@@ -66,7 +66,8 @@ function renderVoice(d) {
   hud.classList.toggle('preview', d.preset);
   $('rangeKey').textContent = d.key;
   $('rangeKey').hidden = !d.key || d.live;
-  $('channel').textContent = channel && !showRange ? (d.team ? 'Team' : 'Channel')
+  $('meter').hidden = !!d.deadChat;
+  $('channel').textContent = d.deadChat ? 'Dead chat' : channel && !showRange ? (d.team ? 'Team' : 'Channel')
     : (channel ? 'Preset / ' : '') + d.mode;
   $('metres').textContent = showRange ? d.metres + ' m' : '';
   $('metres').hidden = !showRange;
