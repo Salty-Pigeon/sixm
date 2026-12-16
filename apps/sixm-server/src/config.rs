@@ -121,6 +121,7 @@ pub struct Config {
     introduce: Option<bool>,
     bind: Option<String>,
     max_players: Option<usize>,
+    test_bots: Option<usize>,
     same_build: Option<bool>,
     min_build: Option<u32>,
     old_builds: Option<OldBuilds>,
@@ -360,6 +361,7 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
     }
     take!(bind);
     take!(max_players);
+    take!(test_bots);
     if c.same_build.is_some() && !flag("same_build") {
         args.same_build = c.same_build;
     }

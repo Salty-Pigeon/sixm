@@ -84,6 +84,7 @@ mod resources;
 mod restart;
 mod scaffold;
 mod store;
+mod test_bots;
 mod weather;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -196,6 +197,9 @@ struct Args {
     /// Don't let a newer build update the default resources it ships (only missing files are written).
     #[arg(long)]
     no_update_resources: bool,
+    /// How many test bots resources may start on this machine (`testbots.add`); 0: none.
+    #[arg(long, default_value_t = 0)]
+    test_bots: usize,
     /// A player's public key (hex) that may run restricted commands; repeatable.
     #[arg(long)]
     admin: Vec<String>,
@@ -579,6 +583,7 @@ fn main() {
                 Ok(f) => f,
                 Err(e) => return stop(e),
             };
+            test_bots::configure(args.test_bots, &args.bind);
             if let Some(next) = serve(
                 args.bind,
                 args.max_players,
