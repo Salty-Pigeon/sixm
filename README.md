@@ -1,48 +1,55 @@
-# GameRoo (a SixM fork)
+# GameRoo
 
-This repository is **GameRoo's fork of [SixM](https://github.com/traidy2222/sixm)**: SixM's multiplayer mod and server, plus the GameRoo launcher (`apps/sixm-launcher`) and hub (`apps/gameroo-hub`). GameRoo runs round-based gamemodes on its own servers: Team Deathmatch, Gun Game, Trucks vs Bikes, Hot Potato, Ice Cream Man, TTT, Battle Royale and Prop Hunt.
+GameRoo is a set of round-based multiplayer gamemodes played on GameRoo's own servers: Team Deathmatch, Gun Game, Trucks vs Bikes, Hot Potato, Ice Cream Man, TTT, Battle Royale and Prop Hunt. You install one launcher, pick a server and play.
 
-**Play GameRoo:**
+This repository holds everything the launcher installs on your PC, and the service behind it. GameRoo is a fork of [SixM](https://github.com/traidy2222/FasterMP), the multiplayer mod by traidy2222 and its contributors, and most of the code here is theirs. See [Built on SixM](#built-on-sixm).
 
-1. Have Larp working first. GameRoo needs it, and it isn't part of this repository or the download.
-2. Download the launcher from **https://hub.gameroo.com.au** and run it. It installs itself (find it in the Start menu afterwards) and the mod, keeps it up to date and lists the official servers.
-3. The launcher isn't signed yet, so Windows may say it doesn't know the app: choose "More info", then "Run anyway". Your browser may hold the download back for the same reason: open its downloads list and choose to keep the file. The download page shows the file's SHA-256, to check what you got: in PowerShell, `Get-FileHash GameRoo-Launcher.exe`.
+## Play
 
-Everything the launcher installs is built from this repository, under GPL-3.0-or-later (see [LICENSE](LICENSE)). How the fork differs from SixM is in [GAMEROO.md](GAMEROO.md); the hub and the release channel are in [GAMEROO-HUB.md](GAMEROO-HUB.md). The rest of this page is SixM's own README, which still applies to the mod and the server.
+You need a Windows PC, the game, and a working Larp runner (Larp, Neo or VODKA). None of these is part of GameRoo or of this repository.
 
----
+1. Download the launcher from **https://hub.gameroo.com.au** and run it. It installs itself (find it in the Start menu afterwards), installs the mod and keeps both up to date.
+2. On the PLAY tab, press **Play** on a server. The launcher starts the game and joins.
+3. If the server is full, Play reads **Join queue**. Wait in the launcher: it starts the game when your slot is held.
 
-# SixM
+The launcher isn't signed by a Windows publisher yet, so Windows may say it doesn't know the app, and your browser may hold the download back. The download page shows the file's SHA-256. To check the file you got, run `Get-FileHash GameRoo-Launcher.exe` in PowerShell and compare.
 
-A multiplayer mod for PC runners: Larp, VODKA and most others. Join a server, see each other, drive, fight and talk together. Each server's game is made of **resources**: Luau scripts the server sends its players. So anyone can host a server and make their own game mode.
+GameRoo installs beside any other SixM install and never replaces it. To remove it, delete the `GameRooLauncher` folder in `%LOCALAPPDATA%` and the Start menu shortcut.
 
-**Community:** join us on Fluxer at **https://fluxer.gg/5G405E0X** for help, bug reports, servers to play on and news of new builds.
+In the game: **T** opens chat, **F8** opens the settings (keys, voice, your name) and **F11** changes how far your voice carries. More in [playing](docs/players/playing.md), [commands](docs/players/commands.md), [troubleshooting](docs/players/troubleshooting.md) and [what is sent about you](docs/players/privacy.md). Those guides are SixM's, so where they describe installing by hand or a server browser, the launcher does that for you.
 
-SixM isn't tied to one runner. It loads into any runner with a mod loader: Larp and its forks (LarpCity, larp-amd, Frontier, Nerr, Neo, MiniXS...), VODKA, Jaxe, Darner, ReVIctory, OceanDrive and more. Runners without a mod loader (CNF Larp, Gimzzy) can't run it. No runner is part of this repository. SixM is independent and not affiliated with Rockstar Games, Take-Two Interactive or FiveM.
+## What you get
 
-## Download and play
+- **A launcher that does the setup.** It finds your runner, installs and updates the mod, lists the official servers with their players and your ping, and joins the one you pick.
+- **Queues.** A full server has a queue. You keep your place if the launcher restarts.
+- **Accounts, if you want one.** An account gives you a display name on every server and keeps your level, credits and items on any PC. You can play without one as a guest.
+- **Forge, a map editor.** Build a map in the launcher's FORGE tab, submit it for the community to try and vote on, and the good ones go into the gamemodes' map pools.
+- **Voice.** Proximity voice with a range you choose, team voice in team modes, and a separate chat for eliminated players.
+- **Signed updates.** The launcher accepts a release only if GameRoo's release key signed it, and never an older one than it has seen. A server is listed as live only if its own key signed the listing.
 
-**Players: download [SixM-Windows-Launcher.zip](https://github.com/traidy2222/sixm/releases/latest/download/SixM-Windows-Launcher.zip).**
+## What is in this repository
 
-1. Close the game, extract the ZIP and double-click `launcher.bat`.
-2. The launcher finds your runner, puts SixM where that runner loads mods from, and starts the game.
-3. Press **F8** in the game and choose a server.
+| Part | Where | What it is |
+|---|---|---|
+| Launcher | `apps/sixm-launcher` | The GameRoo window: servers, queue, account, Forge, settings and updates |
+| Hub | `apps/gameroo-hub` | The web service the launcher talks to: server list, updates, accounts, queues and maps |
+| Channel format | `crates/gameroo-channel` | The signed release manifest and the rules the launcher and hub share |
+| Mod | `mods/sixm` | SixM's client mod, with GameRoo's additions for its gamemodes |
+| Server | `apps/sixm-server` | SixM's game server, with accounts and queues from the hub |
 
-**By hand instead:** download [sixm-mod-p11.zip](https://github.com/traidy2222/sixm/releases/latest/download/sixm-mod-p11.zip) and copy **both** `sixm.dll` and `sixm_host.dll` into your runner's mods folder (for Larp-based runners usually `bin/mods`). Keep only one copy of each. Which folder each runner uses is in the [launcher guide](apps/sixm-launcher/README.txt).
+- [GAMEROO.md](GAMEROO.md): how the fork differs from SixM, the launcher's command line, and version numbers.
+- [GAMEROO-HUB.md](GAMEROO-HUB.md): the hub's API, the release manifest, accounts, queues and maps, and how to run a hub of your own.
+- [Architecture](docs/dev/architecture.md), [building](docs/dev/building.md) and [code map](docs/dev/code-map.md): SixM's developer guides, which apply to the mod and the server here.
+- [All guides on one page](docs/README.md).
 
-`p11` is the network protocol: a game and a server must have the same one. After that SixM updates itself. New here? Read [getting started](docs/players/getting-started.md). Something doesn't work? See [troubleshooting](docs/players/troubleshooting.md).
+The GameRoo build joins GameRoo's servers only. To host your own server, write your own gamemode or play elsewhere, use [SixM](https://github.com/traidy2222/FasterMP): its [hosting guide](apps/sixm-server/HOSTING.md) and [modding guide](docs/modding/README.md) are in this tree too.
 
-## What next?
+## Built on SixM
 
-| I want to | Start here |
-|---|---|
-| play | [Getting started](docs/players/getting-started.md), [playing together](docs/players/playing.md), [all commands](docs/players/commands.md), [what is sent about you](docs/players/privacy.md) |
-| host a server | [Hosting guide](apps/sixm-server/HOSTING.md), with `sixm-server-p11.zip` from [Releases](https://github.com/traidy2222/sixm/releases/latest) |
-| make mods | [Your first resource](docs/modding/README.md), [script reference](docs/modding/reference.md), [recipes](docs/modding/recipes.md), [porting a FiveM script](docs/modding/fivem.md) |
-| work on SixM | [Contributing](CONTRIBUTING.md), [architecture](docs/dev/architecture.md), [building](docs/dev/building.md), [code map](docs/dev/code-map.md) |
-
-**[All guides on one page](docs/README.md)**
+SixM is the multiplayer mod that makes all of this possible: the netcode, the client mod, the server and its Luau scripting are the work of traidy2222 and the SixM contributors. GameRoo adds the launcher, the hub, and some script functions and voice features for its gamemodes, and merges SixM's new work in as it is released. If you want multiplayer on your own terms, go to [SixM](https://github.com/traidy2222/FasterMP).
 
 ## Licence
 
-SixM is [GPL-3.0-or-later](LICENSE). Some of it is ported from [GotTwoApples](https://github.com/TideOPL/GotTwoApples) by TideOPL. All [third-party notices](docs/dev/attribution.md).
+GameRoo is [GPL-3.0-or-later](LICENSE), as SixM is. The source of every build given to players is published here. Some of SixM is ported from [GotTwoApples](https://github.com/TideOPL/GotTwoApples) by TideOPL. All [third-party notices](docs/dev/attribution.md) and [credits](docs/CREDITS.md).
+
+GameRoo is independent and is not affiliated with Rockstar Games, Take-Two Interactive or FiveM.
