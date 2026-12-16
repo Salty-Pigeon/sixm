@@ -7,6 +7,7 @@ use larp_net::update::{FROM, Manifest, fetch, sha256_hex};
 macro_rules! say {
     ($($arg:tt)*) => { $crate::emit(format!($($arg)*)) };
 }
+mod detect;
 mod forge;
 mod gui;
 mod hub;

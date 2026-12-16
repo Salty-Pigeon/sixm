@@ -20,6 +20,7 @@ use super::{
     BRAND, CLOSE_TO_UPDATE, LAUNCHER_RELEASE, Launched, Opts, Profile, SINK, env_path, game_running, installed_build, launch,
     load_settings, local_app_data, save_profile, settings_file, valid_server, vodka,
 };
+use crate::detect;
 use crate::forge::server::{self, Event, Server, State};
 use crate::forge::store::{self, Backup, Store, Summary};
 use crate::hub::account::{self, Account, KeyLink, Op, Who};
@@ -730,6 +731,10 @@ struct App {
     account_open: bool,
     /// A downloaded launcher was restarted into by itself (tried once).
     auto_restarted: bool,
+    /// The runners found on this PC, for SETTINGS to list.
+    found: Vec<detect::Found>,
+    /// A look for them is under way.
+    finding: Option<std::sync::mpsc::Receiver<Vec<detect::Found>>>,
     form: AccountForm,
     /// The maps published into the official servers' pools, when there is a hub.
     pools: Option<Pools>,
@@ -852,6 +857,8 @@ impl App {
             queue_prompt: false,
             account_open: false,
             auto_restarted: false,
+            found: Vec::new(),
+            finding: None,
             form: AccountForm::default(),
             dev_hub: profile.hub.clone().unwrap_or_default(),
             dev_channel: profile.channel.clone().unwrap_or_default(),
@@ -862,6 +869,7 @@ impl App {
         };
         app.connect();
         app.find_forge();
+        app.find_runners();
         app
     }
 
@@ -1013,6 +1021,39 @@ impl App {
     /// Whether PLAY has the free-text server box: no hub, or direct connect.
     fn server_box(&self) -> bool {
         self.hub.is_none() || self.direct_connect
+    }
+
+    /// Looks for runners on this PC, on a thread: drives and big folders can be slow.
+    fn find_runners(&mut self) {
+        if self.finding.is_some() {
+            return;
+        }
+        let file = |s: &str| Some(PathBuf::from(s.trim())).filter(|p| p.is_absolute());
+        let places = detect::Places::here(&self.local, file(&self.runner), file(&self.game));
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.finding = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(detect::find(&places));
+        });
+    }
+
+    fn poll_runners(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.finding else { return };
+        match rx.try_recv() {
+            Ok(found) => {
+                self.finding = None;
+                // The only one there is, with none chosen: that is the runner.
+                if self.runner.trim().is_empty()
+                    && let [only] = found.as_slice()
+                {
+                    self.runner = only.exe.display().to_string();
+                    self.note(Tone::Good, format!("Runner found ({}): {}", only.from, self.runner));
+                }
+                self.found = found;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(150)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.finding = None,
+        }
     }
 
     fn poll_hub(&mut self, ctx: &egui::Context) {
@@ -2163,6 +2204,44 @@ impl App {
                     {
                         self.game = f;
                     }
+                }
+                // The runners found on this PC: one press to use one.
+                rule(ui);
+                let looking = self.finding.is_some();
+                let mut look = false;
+                ui.horizontal(|ui| {
+                    ui.set_min_height(32.0);
+                    ui.label(caps("Runners found on this PC"));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        look = ui.add_enabled(!looking, quiet(if looking { "Looking…" } else { "Look again" })).clicked();
+                    });
+                });
+                if self.found.is_empty() {
+                    let none = if looking {
+                        "Looking in the usual places…"
+                    } else {
+                        "None found in the usual places (VODKA, AmericasLauncher, beside the game, Desktop, Downloads, Documents, \
+                         Games and Program Files). Choose yours above."
+                    };
+                    ui.add(egui::Label::new(RichText::new(none).color(MUTED).small()).wrap());
+                }
+                let mut chosen = None;
+                for f in &self.found {
+                    let path = f.exe.display().to_string();
+                    let used = path.eq_ignore_ascii_case(self.runner.trim());
+                    setting_row(ui, &format!("{} ({})", f.kind(), f.from), &path, MUTED, |ui| {
+                        if used {
+                            pill(ui, GOOD, "In use");
+                        } else if ui.add(ghost("Use")).clicked() {
+                            chosen = Some(path.clone());
+                        }
+                    });
+                }
+                if let Some(path) = chosen {
+                    self.runner = path;
+                }
+                if look {
+                    self.find_runners();
                 }
             });
             ui.add_space(S3);
@@ -4026,6 +4105,7 @@ impl eframe::App for App {
         self.poll(&ctx);
         self.poll_server(&ctx);
         self.poll_hub(&ctx);
+        self.poll_runners(&ctx);
         self.poll_account(&ctx);
         self.poll_queue(&ctx);
         self.poll_pools(&ctx);
