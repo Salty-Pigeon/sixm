@@ -25,6 +25,7 @@ use crate::forge::store::{self, Backup, Store, Summary};
 use crate::hub::account::{self, Account, KeyLink, Op, Who};
 use crate::hub::community::{self, Community};
 use crate::hub::pools::{self, Pools};
+use crate::hub::queue::{self, Waiter};
 use crate::hub::channel::{age, now};
 use crate::hub::content::{self, Kind};
 use crate::hub::live::{self, Card, Ping, Status};
@@ -627,7 +628,12 @@ enum Act {
     ShowLog,
     Undo(String),
     /// Play on an official server: install or update, start, join it pinned.
+    /// A full one, or one others wait for, goes by its queue first.
     PlayServer(Card),
+    /// Give up the place in the queue.
+    QueueLeave,
+    /// Join the server a slot is held on (the game was running when it came).
+    QueueJoin,
     CheckUpdates,
     /// Stop the Forge server, then start it again (with what is current now).
     ServerRestart,
@@ -715,6 +721,11 @@ struct App {
     hub: Option<Hub>,
     /// The player's GameRoo account (optional), when there is a hub.
     account: Option<Account>,
+    /// The wait for a full server, while there is one.
+    queue: Option<Waiter>,
+    /// A slot is held but the game was running (or the launcher busy): the
+    /// player presses Join now instead of the launcher joining by itself.
+    queue_prompt: bool,
     /// The account panel is open.
     account_open: bool,
     /// A downloaded launcher was restarted into by itself (tried once).
@@ -837,6 +848,8 @@ impl App {
             account: None,
             pools: None,
             community: None,
+            queue: None,
+            queue_prompt: false,
             account_open: false,
             auto_restarted: false,
             form: AccountForm::default(),
@@ -1043,6 +1056,69 @@ impl App {
         self.auto_restarted = true;
         self.note(Tone::Good, "A new launcher was downloaded: restarting into it.".into());
         self.restart(ctx);
+    }
+
+    /// Starts the game (installing or updating first) and joins `card`'s server, pinned.
+    fn play_card(&mut self, card: Card) {
+        self.profile.last_hub_server = Some(card.key.clone());
+        self.note(Tone::Plain, format!("Joining {} ({}).", card.name, card.join));
+        let opts = Opts { join: Some(card.join), pin: Some(card.fingerprint), only_join: true, ..Default::default() };
+        self.start("Play", opts, false);
+        if let Some(t) = self.task.as_mut() {
+            t.server = Some(card.name);
+        }
+    }
+
+    /// Takes a place in the queue for `card`'s server (giving up any other).
+    fn queue_for(&mut self, hub: String, card: Card) {
+        if let Some(old) = self.queue.take() {
+            old.leave();
+        }
+        self.queue_prompt = false;
+        self.profile.last_hub_server = Some(card.key.clone());
+        self.note(Tone::Plain, format!("{} is full: joining its queue. The game starts when it's your turn.", card.name));
+        // The key the game joins with: the one the account's link reads.
+        let keys = super::path(self.profile.local_app_data.clone()).unwrap_or_else(|| self.local.clone());
+        self.queue = Some(Waiter::start(hub, account::identity_file(&keys), card));
+    }
+
+    /// The wait for a full server: asks after the place, and joins when a slot is held.
+    fn poll_queue(&mut self, ctx: &egui::Context) {
+        let Some(w) = self.queue.as_mut() else { return };
+        w.tick();
+        let event = w.poll();
+        let card = w.card.clone();
+        ctx.request_repaint_after(Duration::from_millis(500));
+        match event {
+            Some(queue::Event::Ready) => {
+                attention(ctx);
+                // A game that runs is asked first: it may be mid-match elsewhere.
+                if self.task.is_some() || super::game_running().unwrap_or(false) {
+                    self.queue_prompt = true;
+                    self.note(Tone::Good, format!("Your spot on {} is ready: press Join now.", card.name));
+                } else {
+                    self.note(Tone::Good, format!("Your spot on {} is ready.", card.name));
+                    self.play_card(card);
+                }
+            }
+            Some(queue::Event::Ended(why)) => {
+                self.queue = None;
+                self.queue_prompt = false;
+                if !why.is_empty() {
+                    attention(ctx);
+                    self.note(Tone::Warn, why);
+                }
+                if let Some(h) = self.hub.as_mut() {
+                    h.refresh_live();
+                }
+            }
+            // An older hub: join as before.
+            Some(queue::Event::NoQueue) => {
+                self.queue = None;
+                self.play_card(card);
+            }
+            None => {}
+        }
     }
 
     /// The official servers as cards, if the channel names any yet.
@@ -1644,12 +1720,29 @@ impl App {
                 if self.task.is_some() {
                     return;
                 }
-                self.profile.last_hub_server = Some(card.key.clone());
-                self.note(Tone::Plain, format!("Joining {} ({}).", card.name, card.join));
-                let opts = Opts { join: Some(card.join), pin: Some(card.fingerprint), only_join: true, ..Default::default() };
-                self.start("Play", opts, false);
-                if let Some(t) = self.task.as_mut() {
-                    t.server = Some(card.name);
+                // Full, or others wait: a place in its queue first.
+                match self.hub.as_ref().map(|h| h.url.clone()).filter(|_| queue::needed(&card)) {
+                    Some(hub) => self.queue_for(hub, card),
+                    None => self.play_card(card),
+                }
+            }
+            Act::QueueLeave => {
+                self.queue_prompt = false;
+                if let Some(w) = self.queue.take() {
+                    self.note(Tone::Plain, format!("Left the queue for {}.", w.card.name));
+                    w.leave();
+                }
+                if let Some(h) = self.hub.as_mut() {
+                    h.refresh_live();
+                }
+            }
+            Act::QueueJoin => {
+                if self.task.is_some() {
+                    return;
+                }
+                self.queue_prompt = false;
+                if let Some(card) = self.queue.as_ref().map(|w| w.card.clone()) {
+                    self.play_card(card);
                 }
             }
             Act::CheckUpdates => {
@@ -1871,6 +1964,10 @@ impl App {
         if no_runner && notice(ui, WARN, "No runner chosen yet.", Some("Choose it in Settings")) {
             acts.push(Act::Tab(Tab::Settings));
         }
+        if let Some(w) = &self.queue {
+            ui.add_space(S3);
+            queue_panel(ui, w, self.queue_prompt, busy, acts);
+        }
         ui.add_space(S4);
         // The servers.
         ui.horizontal(|ui| {
@@ -1919,8 +2016,9 @@ impl App {
                     let c = list.remove(i);
                     list.insert(0, c);
                 }
+                let waiting = self.queue.as_ref().map(|w| w.card.key.clone());
                 for (i, c) in list.iter().enumerate() {
-                    server_card(ui, c, featured.is_some() && i == 0, busy, acts);
+                    server_card(ui, c, featured.is_some() && i == 0, busy, waiting.as_deref() == Some(c.key.as_str()), acts);
                     ui.add_space(if featured.is_some() && i == 0 && list.len() > 1 { S2 } else { S1 });
                 }
             }
@@ -3482,6 +3580,9 @@ fn signed_in_form(ui: &mut egui::Ui, f: &mut AccountForm, me: &account::Me, key:
         ui.vertical(|ui| {
             ui.label(display_name(&me.display_name, 28.0).color(TEXT));
             ui.label(RichText::new(&me.email).color(MUTED).small());
+            if let Some(tier) = me.tier_text() {
+                ui.label(RichText::new(tier).color(ACCENT).small()).on_hover_text("A tier every 10 levels. On a full server, higher tiers are let in first.");
+            }
             let pcs = match me.linked_keys.len() {
                 0 => "no linked PCs".to_owned(),
                 1 => "1 linked PC".to_owned(),
@@ -3737,9 +3838,84 @@ fn ping(ui: &mut egui::Ui, p: Ping) {
     .on_hover_text(tip);
 }
 
+/// Draws the player's eye to the launcher: its taskbar button flashes, with the system's sound.
+fn attention(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+    #[cfg(windows)]
+    // SAFETY: MessageBeep takes a sound type and touches nothing of ours.
+    unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0x40);
+    }
+}
+
+/// Seconds as m:ss.
+fn clock(seconds: u64) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// The wait for a full server: the place, the tier it goes by, a guess at
+/// the wait, and Leave; once a slot is held, the time left to join.
+/// `prompt`: the player joins with a button (the game was running).
+fn queue_panel(ui: &mut egui::Ui, w: &Waiter, prompt: bool, busy: bool, acts: &mut Vec<Act>) {
+    let ready = w.ready;
+    Frame::new().fill(CARD).stroke(Stroke::new(1.0, if ready { GOOD } else { ACCENT })).inner_margin(Margin::same(S3 as i8)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let left = (ui.available_width() - 200.0).max(240.0);
+            ui.vertical(|ui| {
+                ui.set_width(left);
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.label(display(if ready { "Your spot is ready" } else { "In the queue" }, 12.0).color(if ready { GOOD } else { ACCENT }));
+                ui.label(display_name(&w.card.name, 26.0).color(TEXT));
+                match &w.place {
+                    None => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new("Taking a place in the queue…").color(MUTED));
+                        });
+                    }
+                    Some(_) if ready => {
+                        let left = w.left().map(|l| format!(" It is held for {} more.", clock(l))).unwrap_or_default();
+                        let said = if prompt { "The game is already running: press Join now to go there." } else { "Starting the game and joining." };
+                        ui.add(egui::Label::new(RichText::new(format!("{said}{left}")).color(MUTED)).wrap());
+                    }
+                    Some(p) => {
+                        ui.label(display(&format!("Position {} of {}", p.position, p.of.max(p.position)), 20.0).color(TEXT));
+                        let wait = queue::wait_text(p.eta).unwrap_or_else(|| "wait not known yet".to_owned());
+                        let rank = if p.guest { "Guest".to_owned() } else { format!("Tier {} priority", p.tier) };
+                        ui.label(RichText::new(format!("{rank}  ·  {wait}  ·  waiting {}", clock(w.since.elapsed().as_secs()))).color(MUTED));
+                        let tip = if p.guest {
+                            "Guests go after every signed-in player. Sign in with a GameRoo account to move up."
+                        } else {
+                            "Higher tiers go first: you earn a tier every 10 levels. Keep the launcher open to keep your place."
+                        };
+                        ui.add(egui::Label::new(RichText::new(tip).color(FAINT).small()).wrap());
+                    }
+                }
+                if let Some(t) = &w.trouble {
+                    ui.add(egui::Label::new(RichText::new(format!("Asking the hub again… ({t})")).color(WARN).small()).wrap());
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = S2;
+                if ready && prompt {
+                    if ui.add_enabled(!busy, primary("Join now", 18.0).min_size(vec2(150.0, 48.0))).clicked() {
+                        acts.push(Act::QueueJoin);
+                    }
+                }
+                let leave = if ready { "Give up spot" } else { "Leave queue" };
+                if ui.add(ghost(leave)).on_hover_text("Gives up your place in this queue").clicked() {
+                    acts.push(Act::QueueLeave);
+                }
+            });
+        });
+    });
+}
+
 /// One official server: what it is, whether it is up, and Play. `featured`:
 /// the server played last, first and larger.
-fn server_card(ui: &mut egui::Ui, c: &Card, featured: bool, busy: bool, acts: &mut Vec<Act>) {
+/// `waiting`: the player has a place in this server's queue.
+fn server_card(ui: &mut egui::Ui, c: &Card, featured: bool, busy: bool, waiting: bool, acts: &mut Vec<Act>) {
     let (color, status) = match c.status {
         Status::Online => (GOOD, "Online"),
         Status::Offline => (BAD, "Offline"),
@@ -3792,15 +3968,31 @@ fn server_card(ui: &mut egui::Ui, c: &Card, featured: bool, busy: bool, acts: &m
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = S4;
                             let size = if featured { vec2(184.0, 60.0) } else { vec2(150.0, 52.0) };
+                            // A full server, or one others wait for, is joined by its queue.
+                            let queued = c.status == Status::Online && queue::needed(c);
+                            let (label, tip) = match (waiting, queued) {
+                                (true, _) => ("In queue", "You have a place in this server's queue: the game starts when it's your turn".to_owned()),
+                                (_, true) => ("Join queue", format!("{} is full. Wait in its queue here: the launcher starts the game and joins when it's your turn", c.name)),
+                                _ => ("Play", format!("Installs or updates SixM, starts the game and joins {}", c.join)),
+                            };
+                            let text = if featured { 24.0 } else { 20.0 };
                             let play = ui
-                                .add_enabled(!busy, primary("Play", if featured { 24.0 } else { 20.0 }).min_size(size))
-                                .on_hover_text(format!("Installs or updates SixM, starts the game and joins {}", c.join))
-                                .on_disabled_hover_text("Working…");
+                                .add_enabled(!busy && !waiting, primary(label, if label == "Play" { text } else { text - 4.0 }).min_size(size))
+                                .on_hover_text(tip.as_str())
+                                .on_disabled_hover_text(if waiting { tip.as_str() } else { "Working…" });
                             if play.clicked() {
                                 acts.push(Act::PlayServer(c.clone()));
                             }
                             if let Some((n, most)) = c.players {
-                                players(ui, n, most, if featured { 38.0 } else { 32.0 });
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    players(ui, n, most, if featured { 38.0 } else { 32.0 });
+                                    if c.queued > 0 {
+                                        ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                                            ui.label(display(&format!("{} in queue", c.queued), 11.0).color(ACCENT));
+                                        });
+                                    }
+                                });
                             }
                         });
                     });
@@ -3835,6 +4027,7 @@ impl eframe::App for App {
         self.poll_server(&ctx);
         self.poll_hub(&ctx);
         self.poll_account(&ctx);
+        self.poll_queue(&ctx);
         self.poll_pools(&ctx);
         self.poll_community(&ctx);
         if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
@@ -3893,6 +4086,9 @@ impl eframe::App for App {
         if self.settings_ok {
             let p = self.chosen();
             let _ = save_profile(&p, &self.file);
+        }
+        if let Some(w) = self.queue.take() {
+            w.close();
         }
         // Forge saves, then the server it runs on stops.
         self.forge.server.stop_blocking(Duration::from_secs(3));

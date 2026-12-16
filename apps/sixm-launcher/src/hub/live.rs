@@ -80,6 +80,10 @@ pub(crate) struct Card {
     pub tags: Vec<String>,
     /// Players in, and the most there may be.
     pub players: Option<(usize, u32)>,
+    /// How many wait in the hub's queue for it, and its free slots by its
+    /// own count, if the hub has one.
+    pub queued: u32,
+    pub free: Option<u32>,
     pub status: Status,
     /// Where to connect and the certificate to expect: the live listing's,
     /// else the manifest's.
@@ -128,6 +132,8 @@ pub(crate) fn cards(m: &Manifest, live: Option<&[LiveServer]>, pings: &HashMap<S
                 description,
                 tags,
                 players,
+                queued: found.map_or(0, |x| x.queued),
+                free: found.and_then(|x| x.free),
                 status,
                 join,
                 fingerprint: found.map_or_else(|| s.fingerprint.clone(), |x| x.live.fingerprint.clone()),
@@ -194,6 +200,8 @@ mod tests {
             seen: 1,
             payload,
             sig: body["sig"].as_str().unwrap().into(),
+            queued: 0,
+            free: None,
         }
     }
 
@@ -225,6 +233,14 @@ mod tests {
         assert_eq!(names, ["Bravo", "Charlie", "Alpha"], "online first, then players; the manifest's names");
         assert_eq!(got[0].status, Status::Online);
         assert_eq!(got[0].players, Some((5, 32)));
+        assert_eq!((got[0].queued, got[0].free), (0, None));
+        // The hub's word on the queue rides beside the signed listing.
+        let mut queued = beat(&b, 5);
+        (queued.queued, queued.free) = (7, Some(0));
+        let got = cards(&m, Some(&verify_live(&[queued], &m)), &HashMap::new());
+        assert_eq!((got[0].queued, got[0].free, got[0].players), (7, Some(0), Some((5, 32))));
+        let live = verify_live(&[beat(&c, 1), beat(&b, 5)], &m);
+        let got = cards(&m, Some(&live), &HashMap::new());
         assert_eq!(got[0].join, "127.0.0.1:30121");
         assert_eq!(got[0].fingerprint, "b".repeat(64));
         assert_eq!(got[0].tags, ["freeroam"]);

@@ -297,6 +297,12 @@ The game server's side (`POST /v1/game/queue`, signed like the other game routes
 
 `GET /v1/servers` also says, beside each listing, `queued` and `free` (the server's last count, or `null` if it hasn't asked in 20 s). They are the hub's word, not signed by the server.
 
+What the launcher does with it (`apps/sixm-launcher/src/hub/queue.rs`):
+- A server's card says how many wait. Play reads "Join queue" when the server has no free slot or others already wait, and the launcher takes a place instead of starting the game. It signs with the SixM key the game joins with, and makes that key if the game never ran.
+- While it waits it shows the place, the tier and the guess at the wait, and asks the hub every 3 s. Leaving the queue, or closing the launcher while still waiting, gives the place up.
+- When the slot is held it flashes its taskbar button, plays a sound, starts the game and joins. If the game already runs it asks first ("Join now") and shows the time left.
+- A hub with no queues (`404`) is joined directly, as before.
+
 The queues are kept in `data_dir/queue.json`, written when they change (every 30 s at most, and when the hub stops), so a restart keeps everyone's place.
 
 Rate limits: 1800 a minute (600 at once) per IP, and the same again per server key.

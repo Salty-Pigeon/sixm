@@ -672,7 +672,7 @@ const RUNNERS: &[&str] = &["larp.exe", "vodka.exe"];
 /// SixM (`nvprofile` sets the driver profile, and can linger after VODKA
 /// updates): they don't count as the game running.
 const VODKA_HELPERS: &[&str] = &["nvprofile"];
-fn game_running() -> Result<bool, String> {
+pub(crate) fn game_running() -> Result<bool, String> {
     running(RUNNERS)
 }
 /// Whether a command line is `vodka.exe` doing one of [`VODKA_HELPERS`].

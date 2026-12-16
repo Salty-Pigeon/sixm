@@ -47,6 +47,26 @@ pub(crate) struct Me {
     /// admin or a super admin (an older hub says only `super_admin`).
     #[serde(default)]
     pub publishes_maps: bool,
+    /// The account's level and tier (GAMEROO-HUB.md, Tiers); an older hub
+    /// says neither.
+    #[serde(default)]
+    pub level: Option<u64>,
+    #[serde(default)]
+    pub tier: Option<u32>,
+    #[serde(default)]
+    pub tier_bonus: u32,
+    /// The level that earns the next tier, while levels still earn one.
+    #[serde(default)]
+    pub next_tier_level: Option<u64>,
+}
+
+impl Me {
+    /// The tier in words: "Tier 3 · level 34 · next tier at level 40".
+    pub fn tier_text(&self) -> Option<String> {
+        let (tier, level) = (self.tier?, self.level?);
+        let next = self.next_tier_level.map(|l| format!(" · next tier at level {l}")).unwrap_or_default();
+        Some(format!("Tier {tier} · level {level}{next}"))
+    }
 }
 
 /// What went wrong: the hub's status (0: no answer), the field it was

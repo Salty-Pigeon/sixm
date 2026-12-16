@@ -50,6 +50,12 @@ pub struct LiveEntry {
     /// The heartbeat's payload as the server signed it, and its signature.
     pub payload: String,
     pub sig: String,
+    /// How many wait in the hub's queue for it: the hub's word, not signed.
+    #[serde(default)]
+    pub queued: u32,
+    /// Its free slots by its own last count, if it gave the hub one lately.
+    #[serde(default)]
+    pub free: Option<u32>,
 }
 
 /// `GET /v1/servers`'s body.
@@ -68,6 +74,10 @@ pub struct LiveServer {
     /// gave one; otherwise the hub saw where the heartbeat came from, which
     /// is not signed (the signed `fingerprint` still pins the server).
     pub live: Live,
+    /// The hub's queue for it ([`LiveEntry::queued`], [`LiveEntry::free`]):
+    /// the hub's word, good for showing and for choosing to queue, no more.
+    pub queued: u32,
+    pub free: Option<u32>,
 }
 
 fn text(v: Option<&Value>, most: usize) -> String {
@@ -142,7 +152,7 @@ pub fn verify_live(entry: &LiveEntry, manifest: &Channel) -> Result<LiveServer, 
     let time = p.get("time").and_then(Value::as_u64).ok_or_else(|| fail("no time"))?;
     let from = host_of(&entry.live.join).filter(|h| is_host(h));
     let live = listing_of(&p, from).map_err(Error::Live)?;
-    Ok(LiveServer { key, time, live })
+    Ok(LiveServer { key, time, live, queued: entry.queued.min(100_000), free: entry.free })
 }
 
 #[cfg(test)]
@@ -159,7 +169,7 @@ mod tests {
         let beat: Value = serde_json::from_str(&beat_body(id, l, 100).unwrap()).unwrap();
         let payload = beat["payload"].as_str().unwrap().to_owned();
         let p: Value = serde_json::from_str(&payload).unwrap();
-        LiveEntry { live: listing_of(&p, host_of(hub_join)).unwrap(), key: id.public_hex(), seen: 100, payload, sig: beat["sig"].as_str().unwrap().into() }
+        LiveEntry { live: listing_of(&p, host_of(hub_join)).unwrap(), key: id.public_hex(), seen: 100, payload, sig: beat["sig"].as_str().unwrap().into(), queued: 0, free: None }
     }
 
     fn manifest_with(key: &str) -> Channel {

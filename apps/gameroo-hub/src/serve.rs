@@ -593,15 +593,14 @@ async fn servers(State(hub): Shared, ConnectInfo(peer): Peer, headers: HeaderMap
         return r;
     }
     // Beside what each server signed: its queue, as the hub has it.
-    let servers: Vec<Value> = hub
+    let servers: Vec<LiveEntry> = hub
         .listings()
         .into_iter()
-        .map(|e| {
+        .map(|mut e| {
             let counts = hub.queue.counts(&e.key);
-            let mut v = serde_json::to_value(&e).unwrap_or_default();
-            v["queued"] = counts.queued.into();
-            v["free"] = counts.free.map_or(Value::Null, Value::from);
-            v
+            e.queued = counts.queued as u32;
+            e.free = counts.free;
+            e
         })
         .collect();
     list_reply(json!({ "servers": servers }))
@@ -671,7 +670,7 @@ async fn heartbeat(State(hub): Shared, ConnectInfo(peer): Peer, headers: HeaderM
         Err(e) => return error(StatusCode::BAD_REQUEST, e),
     };
     let join = live.join.clone();
-    let entry = LiveEntry { live, key: key.to_owned(), seen: now, payload: payload.to_owned(), sig: sig.to_owned() };
+    let entry = LiveEntry { live, key: key.to_owned(), seen: now, payload: payload.to_owned(), sig: sig.to_owned(), queued: 0, free: None };
     slots.insert(key.to_owned(), Slot { time, seen: now, entry: Some(entry) });
     reply(StatusCode::OK, json!({ "ok": true, "join": join, "keep_for": KEEP_FOR }))
 }
