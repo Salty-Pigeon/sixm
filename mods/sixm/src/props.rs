@@ -492,6 +492,11 @@ fn apply(m: &Mod, g: Guid, spec: &Spec, change: Change) {
 /// to the game to clean up.
 fn delete(m: &Mod, g: Guid, kind: Kind, dead: &mut Vec<(Guid, Instant)>) {
     guids(|map| map.remove(&g));
+    // The player isn't left hanging on something deleted.
+    let carried = CARRY.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|c| c.prop == g);
+    if carried {
+        uncarry(m, None);
+    }
     let gone = match kind {
         Kind::Vehicle => world::try_delete(m, g, true) == Some(true),
         // The game clears the id even when it refuses: asked is all we know.
@@ -719,6 +724,7 @@ fn ready(m: &Mod, owner: &str, id: u32, prop: &mut Prop, g: Guid, kind: Kind) {
 
 /// A stopped resource's props go.
 pub fn release(m: &Mod, owner: &str) {
+    uncarry(m, Some(owner));
     with(|p| {
         let Some(o) = p.owners.remove(owner) else { return };
         for prop in o.props.into_values() {
@@ -917,6 +923,74 @@ fn line(m: &Mod, from: [f32; 3], dir: [f32; 3], max: f32) -> Option<([f32; 3], [
     let len = (n3[0] * n3[0] + n3[1] * n3[1] + n3[2] * n3[2]).sqrt();
     let normal = if len.is_finite() && len > 0.1 { [n3[0] / len, n3[1] / len, n3[2] / len] } else { [0.0, 0.0, 0.0] };
     Some((at, normal, Guid { low: entity[0], high: entity[1] }))
+}
+
+/// Our player, hung on a resource's prop.
+struct Carry {
+    owner: String,
+    prop: Guid,
+    ped: Guid,
+}
+
+static CARRY: Mutex<Option<Carry>> = Mutex::new(None);
+
+/// How far from the prop the player may be hung, each way (m).
+pub const CARRY_REACH: f32 = 10.0;
+
+/// `props.carry(id, x, y, z)`: hangs our own player on `owner`'s prop, `at`
+/// from its middle, so the player goes where the prop is put with no
+/// SET_ENTITY_COORDS of the player's own. (Putting a character somewhere
+/// every tick is what noclip does, and the title's own jobs can be at that
+/// character's contacts at that moment: see `native_guards.rs`. A prop
+/// moved every tick has not shown that.) The player gets no collision
+/// meanwhile. False while the prop isn't made yet. EXPERIMENTAL:
+/// ATTACH_ENTITY_TO_ENTITY's slots are as `held.rs` uses them, a thing on a
+/// character; a character on a thing is not checked in the game.
+pub fn carry(m: &Mod, owner: &str, id: u32, at: [f32; 3]) -> Result<bool, String> {
+    if !at.iter().all(|v| v.is_finite() && v.abs() <= CARRY_REACH) {
+        return Err(format!("the place is within {CARRY_REACH} m of the prop"));
+    }
+    let made = with(|p| match p.owners.get(owner).and_then(|o| o.props.get(&id)).map(|prop| &prop.phase) {
+        Some(Phase::Ready(g)) => Some(*g),
+        _ => None,
+    });
+    let Some(prop) = made else { return Ok(false) };
+    let ped = game::player_ped(m).ok_or("no player yet")?;
+    if world::vehicle_of(m, ped).is_some() {
+        return Err("get out of the vehicle first".into());
+    }
+    uncarry(m, None);
+    set_collision(m, ped, false);
+    let args = Args::new().guid(ped).guid(prop).int(0)
+        .vector(Vector3::new(at[0], at[1], at[2])).vector(Vector3::default())
+        .bool(false).bool(false).bool(false).bool(false).int(2);
+    if m.call(n::ATTACH_ENTITY_TO_ENTITY, &args).is_none() {
+        set_collision(m, ped, true);
+        return Ok(false);
+    }
+    *CARRY.lock().unwrap_or_else(PoisonError::into_inner) = Some(Carry { owner: owner.to_owned(), prop, ped });
+    m.log(&format!("props: the player is carried by {owner}'s prop {id}"));
+    Ok(true)
+}
+
+/// `props.carry()`: lets the player down where they are, solid again.
+/// `owner`: only if it is that resource's doing; `None`: whoever's.
+pub fn uncarry(m: &Mod, owner: Option<&str>) -> bool {
+    let was = {
+        let mut c = CARRY.lock().unwrap_or_else(PoisonError::into_inner);
+        if c.as_ref().is_some_and(|c| owner.is_none_or(|o| o == c.owner)) { c.take() } else { None }
+    };
+    let Some(was) = was else { return false };
+    // (the player they are now may be another: a respawn. Both are let go.)
+    let now = game::player_ped(m);
+    for ped in [Some(was.ped), now.filter(|p| *p != was.ped)].into_iter().flatten() {
+        if world::exists(m, ped) {
+            m.call(n::DETACH_ENTITY, &Args::new().guid(ped).bool(false).bool(false));
+            set_collision(m, ped, true);
+        }
+    }
+    m.log("props: the player is let down");
+    true
 }
 
 /// How many props one `props.shot` call looks at.
@@ -1210,6 +1284,13 @@ pub fn register(vm: &sixm_script::Vm, m: &Mod, owner: &str) -> Result<(), String
         t.set("model", a.model.map(|v| format!("{v:016x}")))?;
         t.set("id", a.id)?;
         Ok(Value::Table(t))
+    })?;
+    let (mm, o) = (m.clone(), owner.to_owned());
+    vm.function("props", "carry", move |_, (id, x, y, z): (Option<f64>, Option<f64>, Option<f64>, Option<f64>)| {
+        let Some(id) = id else { return Ok(uncarry(&mm, Some(&o))) };
+        let Some(id) = prop_id(id) else { return Ok(false) };
+        let at = [x.unwrap_or(0.0) as f32, y.unwrap_or(0.0) as f32, z.unwrap_or(0.0) as f32];
+        carry(&mm, &o, id, at).map_err(mlua::Error::runtime)
     })?;
     let (mm, o) = (m.clone(), owner.to_owned());
     vm.function("props", "shot", move |_, ids: Vec<f64>| {
