@@ -182,6 +182,13 @@ pub fn front(name: &str, stable: Option<&Channel>, live: &[LiveEntry], queued: &
                     escape(&p.file.name),
                     escape(&p.file.sha256)
                 ));
+                // An outside check of this exact file: VirusTotal looks a file up by its hash.
+                if gameroo_channel::is_hex64(&p.file.sha256) {
+                    html.push_str(&format!(
+                        "<br>Scanned by antivirus engines: <a href=\"https://www.virustotal.com/gui/file/{}\" target=\"_blank\" rel=\"noopener noreferrer\">see this file's VirusTotal report</a>.",
+                        p.file.sha256.to_ascii_lowercase()
+                    ));
+                }
                 if let Some(source) = source.filter(|s| s.starts_with("https://")) {
                     html.push_str(&format!("<br>Open source (GPL-3.0-or-later): <a href=\"{}\" rel=\"noopener\">the source code</a>.", escape(source)));
                 }
@@ -543,6 +550,11 @@ mod tests {
         let html = front("Roo", Some(&m), &[], &|_| 0, None, Some("https://example.com/roo?a=1&b=2"));
         assert!(html.contains(&format!("SHA-256 of Roo.zip: <code>{}</code>", "c".repeat(64))) && !html.contains("Run anyway"));
         assert!(html.contains("href=\"https://example.com/roo?a=1&amp;b=2\""));
+        // The outside scan is looked up by the file's hash, so it follows each new download.
+        assert!(html.contains(&format!("href=\"https://www.virustotal.com/gui/file/{}\"", "c".repeat(64))));
+        m.package.as_mut().unwrap().file.sha256 = "\"><script>".into();
+        assert!(!front("Roo", Some(&m), &[], &|_| 0, None, None).contains("virustotal"));
+        m.package.as_mut().unwrap().file.sha256 = "c".repeat(64);
         // A zip is unpacked; the launcher alone is just run.
         assert!(html.contains("unzip it anywhere") && html.contains("not digitally signed"));
         m.package.as_mut().unwrap().file.name = "Roo.exe".into();
