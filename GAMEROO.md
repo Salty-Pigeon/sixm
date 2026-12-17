@@ -29,10 +29,11 @@ bindings, last server) is shared between the two.
 ## What it adds for scripts
 
 Client scripts: `ped.health()`, `ped.max_health()`, `ped.set_health(n)`,
-`ped.kill()`, `ped.freeze(on)`, `ped.invincible(on)`, `ped.vehicle()`,
+`ped.kill()`, `ped.freeze(on)`, `ped.vehicle()`,
 `ped.leave_vehicle()`, and the globals `FORK` (`"gameroo"`) and `FORK_BUILD`.
-They act on the local player only; see `mods/sixm/src/gamemode.rs`. Freezing
-and invincibility are held per resource and end when it stops.
+They act on the local player only; see `mods/sixm/src/gamemode.rs`. Freezing is
+held per resource and ends when it stops. (Being kept from harm is upstream's
+`ped.set`, and the camera its `camera.get`.)
 
 `ped.visible(on)` and `ped.player_visible(id, on)` hide a ped in this game
 only: the local player's, or this game's copy of another player (who then has

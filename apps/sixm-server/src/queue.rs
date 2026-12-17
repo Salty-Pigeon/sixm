@@ -183,7 +183,9 @@ mod tests {
     #[test]
     fn says_its_build_and_its_running_resources() {
         let a = about(true);
-        assert_eq!((a.lock().unwrap()["build"].as_u64(), &a.lock().unwrap()["orders"]), (Some(larp_net::BUILD as u64), &json!(true)));
+        // One lock: two in the same statement would wait on each other.
+        let said = a.lock().unwrap().clone();
+        assert_eq!((said["build"].as_u64(), &said["orders"]), (Some(larp_net::BUILD as u64), &json!(true)));
         let said = json!({ "sixm_status": 1, "resources": [{ "name": "gameroo", "running": true, "version": "0.35", "kib": 900 }, { "name": "old", "running": false, "version": "" }, { "name": "chat", "running": true, "version": "1.2" }] }).to_string();
         assert_eq!(resource_versions(&said), Some(json!({ "gameroo": "0.35", "chat": "1.2" })));
         assert_eq!(resource_versions("(no answer)"), None);
