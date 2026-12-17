@@ -4039,10 +4039,6 @@ impl Runtime {
             crate::gamemode::set_nameless(&owner, id, !on).map_err(mlua::Error::runtime)
         })?;
         let (mm, owner) = (m.clone(), name.clone());
-        vm.function("ped", "invincible", move |_, on: bool| {
-            crate::gamemode::set_invincible(&mm, &owner, on).map_err(mlua::Error::runtime)
-        })?;
-        let (mm, owner) = (m.clone(), name.clone());
         vm.function(
             "ped",
             "noclip",
@@ -4127,15 +4123,8 @@ impl Runtime {
         vm.function("ped", "unequip", move |_, key: String| {
             crate::gamemode::unequip(&mm, &key).map_err(mlua::Error::runtime)
         })?;
-        // Build tools: the camera, world places on the screen, and glows.
-        let mm = m.clone();
-        vm.function("world", "camera", move |lua, ()| {
-            use mlua::IntoLuaMulti;
-            match crate::gamemode::camera(&mm) {
-                Some([x, y, z, heading, pitch]) => (x, y, z, heading, pitch).into_lua_multi(lua),
-                None => Value::Nil.into_lua_multi(lua),
-            }
-        })?;
+        // Build tools: world places on the screen, and glows. (The camera is
+        // upstream's `camera.get`; being kept from harm its `ped.set`.)
         let mm = m.clone();
         vm.function("world", "project", move |_, flat: Vec<f32>| {
             Ok(crate::gamemode::project(&mm, &flat))

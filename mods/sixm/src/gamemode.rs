@@ -204,11 +204,6 @@ pub fn set_frozen(m: &Mod, owner: &str, on: bool) -> Result<(), String> {
     hold(m, owner, Some(on), None)
 }
 
-/// `ped.invincible(on)`.
-pub fn set_invincible(m: &Mod, owner: &str, on: bool) -> Result<(), String> {
-    hold(m, owner, None, Some(on))
-}
-
 /// `ped.noclip(on)`: flies the player through walls with the camera. W A S D
 /// move, Space or E go up, Ctrl or Q go down, Shift goes faster. The player
 /// cannot be hurt while flying. A hold, kept per resource like freezing.
@@ -598,15 +593,6 @@ fn draw_lights(m: &Mod) {
                 .float(l.intensity),
         );
     }
-}
-
-/// `world.camera()`: where the camera is and where it looks: x, y, z, then
-/// heading (degrees, 0 is north, turning to the west) and pitch (degrees).
-pub fn camera(m: &Mod) -> Option<[f32; 5]> {
-    let at = m.call(n::GET_FINAL_RENDERED_CAM_COORD, &Args::new()).map(|r| r.vector())?;
-    let rot = m.call(n::GET_FINAL_RENDERED_CAM_ROT, &Args::new().int(2)).map(|r| r.vector())?;
-    let v = [at.x, at.y, at.z, rot.z, rot.x];
-    finite(&v).then_some(v)
 }
 
 /// `world.project(list)`: world places (x, y, z, x, y, z, ...) as places on
