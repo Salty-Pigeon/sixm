@@ -92,6 +92,23 @@ enum Command {
         #[arg(long)]
         to: PathBuf,
     },
+    /// Run beside the game servers on their machine: start, stop and put
+    /// the previous GameRoo gamemode back when the hub's admin page orders
+    /// it (`keeper.rs`). Runs until stopped.
+    Keeper {
+        #[arg(long)]
+        hub: String,
+        /// A server to keep, as `name=folder`: the folder holds its
+        /// `sixm-server.key` and `resources/gameroo`. Give it once for each.
+        #[arg(long = "server")]
+        servers: Vec<String>,
+        /// The service of a server is this and its name, such as `sixm-au1`.
+        #[arg(long, default_value = "sixm-")]
+        unit_prefix: String,
+        /// Where the kept GameRoo versions go.
+        #[arg(long)]
+        store: PathBuf,
+    },
     /// Print the live manifest after verifying it.
     Show {
         #[arg(long)]
@@ -175,6 +192,11 @@ fn main() {
             publish(&p, &mut std::io::stdout()).map(|_| ())
         })(),
         Command::User { config, action } => user(&config, action),
+        Command::Keeper { hub, servers, unit_prefix, store } => servers
+            .iter()
+            .map(|s| gameroo_hub::keeper::parse_kept(s, &unit_prefix))
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(|kept| gameroo_hub::keeper::keep(&hub, kept, &store)),
         Command::MapsPull { hub, to } => pull_maps(&hub, &to).map(|said| println!("{said}")),
         Command::Show { hub, channel, release_key, key } => (|| {
             let release_key = match (release_key, key) {

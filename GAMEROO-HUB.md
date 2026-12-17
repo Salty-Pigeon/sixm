@@ -365,6 +365,33 @@ What a server says of itself:
 
 Not checked in a running game yet: that players' games reconnect after a restart ordered this way.
 
+### The keeper: stop, start and roll back
+
+A server that is stopped asks the hub nothing, so it can't be told to start. The keeper is a small helper that runs beside the game servers on their machine and does what a server can't do for itself.
+
+```
+gameroo-hub keeper --hub https://hub.example.com --server one=/srv/one --server two=/srv/two --store /var/lib/gameroo-keeper
+```
+
+- `--server name=folder`, once for each server it keeps. The folder holds the server's `sixm-server.key` and `resources/gameroo`. The server's service is `sixm-<name>` (`--unit-prefix` changes the `sixm-`).
+- It runs as root: it reads the servers' keys and runs `systemctl start` and `systemctl stop`. Keep it to machines you run.
+- Every 5 seconds, for each server, it sends `POST /v1/game/keeper`, signed with that server's own key like the other game routes: `{name, running, gameroo: {current, previous}}`. The answer is `{orders: [word, ...]}`. No new key is needed, and the hub never connects to the machine.
+
+The three words a keeper acts on, and nothing else:
+- `start`, `stop`: the server's service.
+- `rollback_gameroo`: the gamemode's folder goes back to the version before it. Its `data/` is kept (players' saves, published maps). A running server is stopped for the swap and started again.
+
+The versions it can go back to:
+- Once a minute the keeper looks at `resources/gameroo`, all but `data/`. A content it has not seen is copied into `--store` as the newest version. The last 6 are kept.
+- Going back takes the version kept before the running one. The version left is set aside (`left-...` in the store), so the next new version follows the good one. Right after the keeper is first installed there is nothing to go back to: it has only seen one version.
+
+On the hub:
+- `POST /v1/staff/servers/<key>/order` also takes `start`, `stop` and `rollback_gameroo`. They go to the server's keeper, which must have asked in the last 30 seconds (`409` otherwise). They are kept and given once like a server's orders.
+- `rollback_gameroo` goes to every server that shares a channel with `<key>`, so the launcher's servers stay on the same gamemode. If one of them has no keeper answering, or they don't keep the same earlier version, nothing is rolled back (`409`). A server in no channel, such as a beta, goes back alone.
+- `GET /v1/staff/servers` also gives `keepers: {<key>: {name, title, running, gameroo: {current, previous}, with: [key, ...]}}`. The admin page uses it to show a stopped server with a **Start** button, and **Stop** and **Roll back to ...** on a running one.
+
+Not checked: a rollback on a server with players on it.
+
 ### Maps
 
 Forge maps published into the official servers' gamemode map pools. A super admin (`gameroo-hub user promote <who>`) publishes from the launcher's Forge tab; each game server pulls them on a timer into its gameroo resource, which plays them. Needs `accounts = true`.
