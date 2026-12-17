@@ -39,6 +39,7 @@ fn config(data: PathBuf, accounts: bool, registration_open: bool) -> Config {
         source: None,
         community_webhook: None,
         supporter: None,
+        email: None,
     }
 }
 

@@ -140,6 +140,9 @@ button.ghost.danger:hover{border-color:#ff6b6b;color:#ff6b6b}
 button:disabled{opacity:.5;cursor:default}
 .err{background:#2a1416;border-left:3px solid #ff6b6b;padding:10px 12px;color:#f0d0d0;font-size:14px}
 .ok{background:#14261a;border-left:3px solid #7bd88f;padding:10px 12px;color:#d0f0d8;font-size:14px;margin-bottom:16px}
+.textlink{align-self:center;background:none;border:0;padding:8px;color:#a8a8a8;font:inherit;font-size:14px;text-decoration:underline;cursor:pointer}
+.textlink:hover{color:#f5c518}
+.row button.go{flex:1;height:42px;margin:0;font-size:15px}
 .foot{margin-top:18px;padding-top:16px;border-top:1px solid #262629;text-align:center}
 .me{display:flex;gap:16px;align-items:center;margin-bottom:20px}
 .avatar{flex:none;width:60px;height:60px;background:#f5c518;color:#0b0b0c;display:flex;align-items:center;justify-content:center;font-size:32px;font-weight:700}
@@ -166,7 +169,7 @@ footer a{color:#8a8a8a}
 /// The page for the `stable` manifest (if there is one) and the live listings.
 /// `queued`: how many wait for the server with that key.
 /// `accounts`: `None` when accounts are off, else whether new ones may be made.
-pub fn front(name: &str, stable: Option<&Channel>, live: &[LiveEntry], queued: &dyn Fn(&str) -> usize, accounts: Option<bool>, source: Option<&str>) -> String {
+pub fn front(name: &str, stable: Option<&Channel>, live: &[LiveEntry], queued: &dyn Fn(&str) -> usize, accounts: Option<bool>, email: bool, source: Option<&str>) -> String {
     let name = escape(name);
     let chip = if accounts.is_some() { "<a class=\"chip\" id=\"chip\" href=\"#account\">Sign in</a>" } else { "" };
     let mut html = format!(
@@ -273,7 +276,7 @@ pub fn front(name: &str, stable: Option<&Channel>, live: &[LiveEntry], queued: &
 
     if let Some(open) = accounts {
         html.push_str("<h2 id=\"account\">Your GameRoo account</h2>\n");
-        html.push_str(&account_section(open));
+        html.push_str(&account_section(open, email));
     }
     html.push_str("<footer>GameRoo hub. Built on <a href=\"https://github.com/traidy2222/sixm\" rel=\"noopener\">SixM</a> by traidy2222 and its contributors.</footer>\n</main><script src=\"/page.js\"></script></body></html>\n");
     html
@@ -291,16 +294,27 @@ fn field(id: &str, label: &str, kind: &str, auto: &str, extra: &str, hint: &str,
 
 /// The account section: why have one, beside Sign in | Create account, or the
 /// account once signed in. Filled in by `/page.js`; without script it says so.
-fn account_section(open: bool) -> String {
+/// `email`: the hub sends reset links, so a forgotten password is asked for here.
+fn account_section(open: bool, email: bool) -> String {
     let seg = if open {
         "<div class=\"seg\" role=\"tablist\"><button type=\"button\" id=\"tab-signin\" class=\"on\">Sign in</button><button type=\"button\" id=\"tab-create\">Create account</button></div>"
     } else {
         "<h3>Sign in</h3>"
     };
     let signin = format!(
-        "<form id=\"signin\">{}{}<div class=\"err\" id=\"s-err\" hidden></div><button class=\"go\" type=\"submit\">Sign in</button></form>",
+        "<form id=\"signin\">{}{}<div class=\"err\" id=\"s-err\" hidden></div><button class=\"go\" type=\"submit\">Sign in</button>{}</form>{}",
         field("s-login", "Email or display name", "text", "username", "", "", false),
         field("s-pass", "Password", "password", "current-password", "", "", true),
+        if email { "<button class=\"textlink\" type=\"button\" id=\"s-forgot\">Forgot your password?</button>" } else { "" },
+        if email {
+            format!(
+                "<form id=\"forgot\" hidden>{}<div class=\"err\" id=\"f-err\" hidden></div><div class=\"ok\" id=\"f-done\" hidden></div>\
+<div class=\"row\"><button class=\"ghost\" type=\"button\" id=\"f-cancel\">Back</button><button class=\"go\" type=\"submit\">Send reset link</button></div></form>",
+                field("f-email", "Your account's email", "email", "email", "", "We'll email you a link to choose a new password. It works for one hour.", false),
+            )
+        } else {
+            String::new()
+        },
     );
     let create = if open {
         format!(
@@ -313,11 +327,13 @@ fn account_section(open: bool) -> String {
     } else {
         String::new()
     };
-    let foot = if open {
-        "Forgot your password? A GameRoo admin can reset it for you."
-    } else {
-        "New accounts can't be made right now. Forgot your password? A GameRoo admin can reset it for you."
+    let foot = match (open, email) {
+        (true, false) => "Forgot your password? A GameRoo admin can reset it for you.",
+        (false, false) => "New accounts can't be made right now. Forgot your password? A GameRoo admin can reset it for you.",
+        (false, true) => "New accounts can't be made right now.",
+        (true, true) => "",
     };
+    let foot = if foot.is_empty() { String::new() } else { format!("<p class=\"hint foot\">{foot}</p>") };
     let pw = format!(
         "<form id=\"pw\" hidden>{}{}{}<p class=\"hint\">Your other devices will be signed out.</p><div class=\"err\" id=\"p-err\" hidden></div>\
 <div class=\"row\"><button class=\"ghost\" type=\"button\" id=\"p-cancel\">Cancel</button><button class=\"go\" type=\"submit\">Save password</button></div></form>",
@@ -332,7 +348,7 @@ fn account_section(open: bool) -> String {
 <li><b>Progress that follows you</b><span>Your level, credits and items are kept on the hub, so they're there on any PC.</span></li>\
 <li><b>Optional</b><span>You can play without one. Sign in here or in the launcher.</span></li></ul></div>\
 <div class=\"card\"><noscript><p>Turn on JavaScript to sign in here, or use the launcher.</p></noscript>\
-<div id=\"out\" hidden>{seg}{signin}{create}<p class=\"hint foot\">{foot}</p></div>\
+<div id=\"out\" hidden>{seg}{signin}{create}{foot}</div>\
 <div id=\"in\" hidden>\
 <div class=\"me\"><div class=\"avatar\" id=\"m-initial\"></div><div><b id=\"m-name\"></b><span id=\"m-email\"></span></div></div>\
 <div class=\"ok\" id=\"m-done\" hidden></div>\
@@ -370,6 +386,65 @@ pub async fn script() -> Response {
     r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/javascript; charset=utf-8"));
     r
 }
+
+/// `GET /reset`: where a reset link leads. Its token is after the `#`: the
+/// script reads it, so no server is ever sent it in an address.
+pub fn reset(name: &str) -> String {
+    let name = escape(name);
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><title>New password · {name}</title>\
+<style>body{{margin:0;background:#0b0b0c;color:#e8e8e8;font-family:Bahnschrift,'DIN Alternate','Arial Narrow',sans-serif}}main{{max-width:420px;margin:14vh auto 0;padding:0 24px}}h1{{font-size:34px;margin:0 0 20px}}\
+p{{color:#a8a8a8;font-size:16px;line-height:1.5}}a{{color:#f5c518}}form{{display:flex;flex-direction:column;gap:8px}}label{{font-size:14px;color:#a8a8a8;margin-top:8px}}\
+input{{height:46px;padding:0 12px;background:#151517;border:1px solid #333;color:#fff;font:inherit;font-size:16px}}input:focus{{outline:none;border-color:#f5c518}}\
+.hint{{font-size:13px;color:#8a8a8a;margin:0}}.err{{background:#2a1416;border-left:3px solid #ff6b6b;padding:10px 12px;color:#f0d0d0;font-size:14px;margin:8px 0 0}}\
+button{{height:50px;margin-top:14px;background:#f5c518;color:#0b0b0c;border:0;font:inherit;font-weight:700;font-size:17px;text-transform:uppercase;letter-spacing:1.5px;cursor:pointer}}button:disabled{{opacity:.6}}</style>\
+</head><body><main><h1>Choose a new password</h1><noscript><p>Turn on JavaScript to choose a new password.</p></noscript>\
+<form id=\"f\" hidden><label for=\"n\">New password</label><input id=\"n\" type=\"password\" autocomplete=\"new-password\" minlength=\"10\" required><p class=\"hint\">At least 10 characters.</p>\
+<label for=\"c\">Confirm new password</label><input id=\"c\" type=\"password\" autocomplete=\"new-password\" required><p class=\"err\" id=\"e\" role=\"alert\" hidden></p><button type=\"submit\">Save password</button></form>\
+<p id=\"done\" hidden>Your password is changed, and every device was signed out. <a href=\"/#account\">Sign in</a> with the new one, here or in the launcher.</p>\
+<p id=\"bad\" hidden>This link isn't complete. Open the link in the email again, or <a href=\"/#account\">ask for a new one</a>.</p>\
+</main><script src=\"/reset.js\"></script></body></html>"
+    )
+}
+
+/// `GET /reset.js`: the reset page's script.
+pub async fn reset_script() -> Response {
+    let mut r = secured(RESET_JS.into_response(), &[]);
+    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/javascript; charset=utf-8"));
+    r
+}
+
+const RESET_JS: &str = r#""use strict";
+const $ = (id) => document.getElementById(id);
+const token = location.hash.slice(1);
+// Once read, the token leaves the address bar and the history.
+history.replaceState(null, "", location.pathname);
+$(token ? "f" : "bad").hidden = false;
+if (token) $("n").focus();
+$("f").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const e = $("e");
+  const show = (text) => { e.textContent = text; e.hidden = false; };
+  e.hidden = true;
+  if ($("n").value !== $("c").value) return show("The passwords don't match.");
+  const b = $("f").querySelector("button");
+  b.disabled = true;
+  try {
+    const r = await fetch("/v1/auth/reset", {
+      method: "POST", cache: "no-store",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify({ token, new: $("n").value }),
+    });
+    let data = {};
+    try { data = await r.json(); } catch (_) {}
+    if (!r.ok) return show(data.error || ("HTTP " + r.status));
+    $("f").hidden = true;
+    $("done").hidden = false;
+  } catch (_) {
+    show("The hub can't be reached: try again in a moment.");
+  } finally { b.disabled = false; }
+});
+"#;
 
 const PAGE_JS: &str = r#""use strict";
 const $ = (id) => document.getElementById(id);
@@ -437,8 +512,24 @@ function mode(create) {
   if ($("create")) $("create").hidden = !create;
   if ($("tab-signin")) $("tab-signin").className = create ? "" : "on";
   if ($("tab-create")) $("tab-create").className = create ? "on" : "";
+  if ($("forgot")) $("forgot").hidden = true;
   say("s-err"); say("c-err");
   (create ? $("c-name") : $("s-login")).focus();
+}
+
+// A forgotten password: the hub emails a link, when it sends email.
+function forgot(open) {
+  $("forgot").hidden = !open;
+  $("signin").hidden = open;
+  if ($("create")) $("create").hidden = true;
+  if ($("tab-signin")) $("tab-signin").className = "on";
+  if ($("tab-create")) $("tab-create").className = "";
+  say("f-err"); say("f-done");
+  if (open) {
+    const typed = $("s-login").value.trim();
+    $("f-email").value = typed.includes("@") ? typed : "";
+    $("f-email").focus();
+  } else $("s-login").focus();
 }
 
 function passwordForm(open) {
@@ -533,6 +624,19 @@ if ($("account")) {
     });
   });
 
+  if ($("forgot")) {
+    $("s-forgot").addEventListener("click", () => forgot(true));
+    $("f-cancel").addEventListener("click", () => forgot(false));
+    $("forgot").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      say("f-done");
+      busy($("forgot"), "f-err", async () => {
+        await api("POST", "/v1/auth/forgot", { email: $("f-email").value.trim() });
+        say("f-done", "If there's an account with that email, a reset link is on its way. Check your spam folder too.");
+      });
+    });
+  }
+
   if ($("create")) $("create").addEventListener("submit", (ev) => {
     ev.preventDefault();
     busy($("create"), "c-err", async () => {
@@ -588,7 +692,7 @@ mod tests {
         let mut m = Channel::new("stable", 1, 1);
         m.servers.push(gameroo_channel::Server { key: "a".repeat(64), name: "<script>&\"x'".into(), region: Some("<EU>".into()), join: "a.example.com:1".into(), fingerprint: "b".repeat(64) });
         m.notes = "<i>new</i>".into();
-        let html = front("Roo <b>", Some(&m), &[], &|_| 0, Some(true), None);
+        let html = front("Roo <b>", Some(&m), &[], &|_| 0, Some(true), false, None);
         assert!(!html.contains("<script>&") && !html.contains("Roo <b>") && !html.contains("<EU>") && !html.contains("<i>new"));
         assert!(html.contains("Roo &lt;b&gt;") && html.contains("&lt;script&gt;&amp;&quot;x&#39;") && html.contains("Offline") && html.contains("0/1"));
         assert!(html.contains("data-ping=\"https://a.example.com/ping\""));
@@ -599,36 +703,41 @@ mod tests {
         let mut m = Channel::new("stable", 1, 1);
         m.package = Some(gameroo_channel::Package { file: gameroo_channel::FileRef { name: "Roo.zip".into(), sha256: "c".repeat(64), size: 1 } });
         // The file's hash, the unsigned-app note, and the source when it is an https address.
-        let html = front("Roo", Some(&m), &[], &|_| 0, None, Some("https://example.com/roo?a=1&b=2"));
+        let html = front("Roo", Some(&m), &[], &|_| 0, None, false, Some("https://example.com/roo?a=1&b=2"));
         assert!(html.contains(&format!("SHA-256 of Roo.zip: <code>{}</code>", "c".repeat(64))) && !html.contains("Run anyway"));
         assert!(html.contains("href=\"https://example.com/roo?a=1&amp;b=2\""));
         // The outside scan is looked up by the file's hash, so it follows each new download.
         assert!(html.contains(&format!("href=\"https://www.virustotal.com/gui/file/{}\"", "c".repeat(64))));
         m.package.as_mut().unwrap().file.sha256 = "\"><script>".into();
-        assert!(!front("Roo", Some(&m), &[], &|_| 0, None, None).contains("virustotal"));
+        assert!(!front("Roo", Some(&m), &[], &|_| 0, None, false, None).contains("virustotal"));
         m.package.as_mut().unwrap().file.sha256 = "c".repeat(64);
         // A zip is unpacked; the launcher alone is just run.
         assert!(html.contains("unzip it anywhere") && html.contains("not digitally signed"));
         m.package.as_mut().unwrap().file.name = "Roo.exe".into();
-        let alone = front("Roo", Some(&m), &[], &|_| 0, None, None);
+        let alone = front("Roo", Some(&m), &[], &|_| 0, None, false, None);
         assert!(alone.contains("installs itself") && alone.contains("Download GameRoo Launcher") && !alone.contains("unzip") && alone.contains("SHA-256 of Roo.exe"));
         m.package.as_mut().unwrap().file.name = "Roo.zip".into();
         for none in [None, Some("javascript:alert(1)"), Some("http://example.com")] {
-            assert!(!front("Roo", Some(&m), &[], &|_| 0, None, none).contains("Open source"));
+            assert!(!front("Roo", Some(&m), &[], &|_| 0, None, false, none).contains("Open source"));
         }
         // No download: nothing to say about it.
-        assert!(!front("Roo", Some(&Channel::new("stable", 1, 1)), &[], &|_| 0, None, None).contains("SHA-256"));
+        assert!(!front("Roo", Some(&Channel::new("stable", 1, 1)), &[], &|_| 0, None, false, None).contains("SHA-256"));
     }
 
     #[test]
     fn the_account_section_follows_the_config() {
         let m = Channel::new("stable", 1, 1);
-        let off = front("Roo", Some(&m), &[], &|_| 0, None, None);
+        let off = front("Roo", Some(&m), &[], &|_| 0, None, false, None);
         assert!(!off.contains("id=\"signin\"") && !off.contains("id=\"chip\""));
-        let closed = front("Roo", Some(&m), &[], &|_| 0, Some(false), None);
+        let closed = front("Roo", Some(&m), &[], &|_| 0, Some(false), false, None);
         assert!(closed.contains("id=\"signin\"") && !closed.contains("id=\"create\"") && !closed.contains("tab-create"));
-        let open = front("Roo", Some(&m), &[], &|_| 0, Some(true), None);
+        let open = front("Roo", Some(&m), &[], &|_| 0, Some(true), false, None);
         assert!(open.contains("id=\"create\" hidden") && open.contains("/page.js") && open.contains("id=\"chip\""));
+        // A forgotten password is asked for here only when the hub sends email.
+        assert!(!open.contains("id=\"forgot\"") && open.contains("A GameRoo admin can reset it"));
+        let mailed = front("Roo", Some(&m), &[], &|_| 0, Some(true), true, None);
+        assert!(mailed.contains("id=\"forgot\" hidden") && mailed.contains("id=\"s-forgot\"") && !mailed.contains("admin can reset") && !mailed.contains("class=\"hint foot\""));
+        assert!(PAGE_JS.contains("/v1/auth/forgot") && RESET_JS.contains("/v1/auth/reset") && reset("Roo").contains("/reset.js"));
         // Supporting is there for the script to show, when the hub takes payments.
         assert!(open.contains("id=\"sup\" hidden") && PAGE_JS.contains("/v1/me/supporter/checkout"));
     }

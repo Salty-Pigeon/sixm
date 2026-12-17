@@ -184,7 +184,7 @@ Accounts are optional. Anyone can play without one, and the launcher never makes
 
 Rules (`gameroo_channel::account`; the hub enforces them and the launcher checks them as the player types):
 - **Display name**: 3 to 20 characters, trimmed. Allowed are ASCII letters, digits, single spaces, `_`, `-` and `.`, with at least one letter or digit. Case doesn't count for uniqueness (`display_key` is the lower-case form). Reserved names, such as `admin`, `gameroo`, `moderator`, `staff`, `support`, `system` and `server`, are refused, whatever their case or punctuation. So is any name starting with `admin`, `gameroo`, `moderator`, `official`, `staff` or `support`.
-- **Email**: only its shape is checked, and it is at most 254 characters. It is stored in lower case and is unique. Nothing is sent to it yet and it is not verified, so there is no reset by email.
+- **Email**: only its shape is checked, and it is at most 254 characters. It is stored in lower case and is unique. It is not verified. Nothing is sent to it unless the hub is set up to send email ([Email](#email)): then it gets password reset links and supporter receipts, and nothing else.
 - **Password**: 10 to 128 characters. It can't be the email, the part before the `@`, or the display name, in any case. It can't be one of a short built-in list of the most common passwords, or one character repeated.
 
 Sessions:
@@ -193,13 +193,15 @@ Sessions:
 - It is sent as `Authorization: Bearer <token>`.
 - A session ends 90 days after it was last used.
 
-All bodies and answers are JSON, and bodies are at most 4 KiB. An error is `{"error": "...", "field": "..."}`. `field` is there when the error is about one field: `display_name`, `email`, `password`, `current`, `new`, `key`, `challenge` or `sig`.
+All bodies and answers are JSON, and bodies are at most 4 KiB. An error is `{"error": "...", "field": "..."}`. `field` is there when the error is about one field: `display_name`, `email`, `password`, `current`, `new`, `token`, `key`, `challenge` or `sig`.
 
 | | |
 |---|---|
 | `POST /v1/auth/register` | `{display_name, email, password, label?}` → `201 {token, user}`. `403` when registration is closed, `409` if the name or email is taken |
 | `POST /v1/auth/login` | `{login, password, label?}`, where `login` is the email or the display name, in any case → `{token, user}` |
 | `POST /v1/auth/logout` | Ends the current session |
+| `POST /v1/auth/forgot` | `{email}` → `{ok}`. Emails a password reset link to the account with that email. The answer is the same when there is no such account. `404` when the hub sends no email ([Email](#email)) |
+| `POST /v1/auth/reset` | `{token, new}` → `{ok}`. `token` is the one in a reset link. Sets the password and ends every session. `400` with `field: "token"` when the link has run out or was used |
 | `GET /v1/me` | `{id, display_name, email, created, level, tier, tier_bonus, supporter_tiers, supporter, next_tier_level, linked_keys: [{key, linked}], staff_servers: [key]}`. Tiers and supporters are explained below. `staff_servers` is the hub's `extra_server_keys` for an admin or super admin, and empty for everyone else |
 | `POST /v1/me/supporter/checkout` | `{quantity}` (1 to 100) → `{url}`: the Stripe page where the account pays. `404` when the hub takes no payments, `502` when Stripe can't be reached |
 | `POST /v1/me/display-name` | `{display_name}` → the account, as in `/v1/me` |
@@ -260,6 +262,27 @@ How a payment goes:
 Setting it up in Stripe: make a webhook endpoint for `https://<hub>/v1/stripe/webhook` with the four events above, and put its signing secret and an API key in `hub.toml`. A restricted key that may only write Checkout Sessions is enough.
 
 Each payment is a row in the `purchases` table of `accounts.db` (schema step 7): the checkout, the payment, the account, what it gave, the amount and whether it was refunded. The rows stay when an account is deleted.
+
+### Email
+
+With an `[email]` table in `hub.toml`, the hub sends mail through [Postmark](https://postmarkapp.com). Without one it sends none, and the routes below answer `404`. It sends three messages, as plain text, each only to the account's own address:
+
+- **A password reset link**, when someone asks for one with the account's email (`POST /v1/auth/forgot`, or *Forgot your password?* on the hub page).
+- **A note that the password changed**, after a reset link was used.
+- **A supporter's receipt**, when a payment comes through ([Supporters](#supporters)): the amount, what it gave and the payment's reference.
+
+How a reset works:
+
+- The link is `https://<hub>/reset#<token>`. The token is after the `#`, so a browser never sends it in an address and no web server or proxy logs it. The page's script reads it and posts it with the new password to `POST /v1/auth/reset`.
+- A link works for one hour, and once. Using it ends every session of the account and every other link sent to it.
+- The hub keeps only a hash of each token, in the `password_resets` table of `accounts.db` (schema step 8).
+- Asking never says whether an account exists: the answer is the same, and the mail goes out after it.
+- An account is sent one link in two minutes and five a day. One address (or IPv6 /64) may ask five times at once and twelve times an hour, then gets `429`.
+- A disabled account is sent nothing.
+
+Mail is sent after the answer, on its own. If Postmark is down, the hub's log says which message didn't go (by account id, never the address); a reset is asked for again, and a payment stands without its receipt.
+
+Setting it up in Postmark: verify the sender's domain (its DKIM and Return-Path DNS records), and put the server's API token and the sender's address in `hub.toml`.
 
 ### Game servers
 
@@ -473,9 +496,15 @@ price_cents = 500                        # what one costs
 currency = "usd"
 tiers = 1                                # what one gives
 credits = 0                              # credits given on top; 0 or left out: none
+
+[email]                          # mail through Postmark (Email, above); omit to send none
+postmark_token = "..."                   # the Postmark server's API token
+from = "GameRoo <noreply@hub.example>"   # a sender address Postmark has verified
+public_url = "https://hub.example"       # this hub's address: where a reset link leads
+stream = "outbound"                      # the Postmark message stream (this is the default)
 ```
 
-`hub.toml` holds the Stripe keys, so only the hub's own user should be able to read it.
+`hub.toml` holds the Stripe keys and the Postmark token, so only the hub's own user should be able to read it.
 
 ## The `gameroo-hub` binary
 
@@ -505,7 +534,7 @@ credits = 0                              # credits given on top; 0 or left out: 
   - `list`
   - `show <who>`: the account, its sessions, its SixM keys and a summary of its game progress
   - `reset-profile <who>`: empties its game progress (level, credits, items). Servers that have it loaded get the empty copy at their next save
-  - `reset-password <who>`: prints a temporary password and ends every session. This is the only way to reset a password, because no email is sent.
+  - `reset-password <who>`: prints a temporary password and ends every session. On a hub that sends no email this is the only way to reset a password; with email ([Email](#email)), players reset their own.
   - `disable <who>`: it can't sign in, its sessions end, and `/v1/players` stops naming it
   - `enable <who>`
   - `rename <who> <new>`

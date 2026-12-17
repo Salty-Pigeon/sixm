@@ -6,7 +6,7 @@
 //! player's browser there, and gives the tiers and credits only when Stripe
 //! tells it, in a signed webhook, that the money came. A refund or a
 //! dispute takes them back. Nothing about the account but its id goes to
-//! Stripe.
+//! Stripe. When the hub sends email (`crate::mail`), the payer gets a receipt.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -201,7 +201,14 @@ fn paid(hub: &Hub, s: &Supporter, session: &Value) -> Result<(), Fail> {
     }
     let a = hub.accounts.as_ref().ok_or_else(|| Fail::new(404, None, "accounts are off on this hub"))?;
     match a.with_db(|db| db.grant_purchase(checkout, payment, user, tiers, credits.clamp(0, 100_000_000), amount, text("currency"), now())) {
-        Ok(true) => println!("supporter: account {user} paid {amount} {}: +{tiers} tiers, +{credits} credits (checkout {checkout})", text("currency")),
+        Ok(true) => {
+            println!("supporter: account {user} paid {amount} {}: +{tiers} tiers, +{credits} credits (checkout {checkout})", text("currency"));
+            // The receipt, when the hub sends email. The payment stands without it.
+            if let (Some(mail), Ok(Some(u))) = (&hub.config.email, a.with_db(|db| db.user(user))) {
+                let reference = if payment.is_empty() { checkout } else { payment };
+                crate::mail::send_later(mail, crate::mail::receipt(&hub.config.name, &u, amount, text("currency"), tiers, credits, reference));
+            }
+        }
         Ok(false) => {}
         // A deleted account: there is nobody to give it to, and asking again won't help.
         Err(e) if e.status == 404 => eprintln!("supporter: checkout {checkout} paid for account {user}, which is gone: refund it by hand"),

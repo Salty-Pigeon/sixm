@@ -81,6 +81,7 @@ fn start(name: &str, stripe: Option<&str>) -> Hub {
             credits: 5000,
             stripe_api: api.into(),
         }),
+        email: None,
     };
     Hub { url: format!("http://{}", serve::spawn(config).unwrap()), data }
 }

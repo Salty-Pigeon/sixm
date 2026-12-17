@@ -45,6 +45,7 @@ Build it with `cargo build --release -p gameroo-hub`.
    - `trusted_proxy` takes IPs or CIDRs, comma separated, or `loopback`.
    - Unknown keys are an error, so a typo doesn't go unnoticed.
    - To take supporter payments through Stripe, add a `[supporter]` table: see Supporters in [GAMEROO-HUB.md](../../GAMEROO-HUB.md).
+   - To send password reset links and supporter receipts through Postmark, add an `[email]` table: see Email in the same file.
 
 3. Run it:
 
