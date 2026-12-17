@@ -421,6 +421,15 @@ fn nothing_can_be_charged_while_payments_are_off_and_free_addons_still_work() {
     assert_eq!(hub.act("staff.version", &warden, json!({ "id": version, "approve": true })).0, 200);
     assert_eq!(hub.act("addon.get", &buyer, json!({ "id": addon })).1["owned"], true);
     assert_eq!(hub.send("GET", &format!("/v1/market/file/addon/{addon}"), Some(&buyer), &[], b"").1, zip(4));
+    // A free addon's file has a public address that a cache in front may keep: only while it is the live version of a live addon.
+    let url = hub.act("file.ticket", &buyer, json!({ "kind": "addon", "id": addon })).1["url"].as_str().unwrap().to_owned();
+    assert!(url.starts_with("/v1/market/dl/") && url.ends_with("/drift.zip"), "{url}");
+    assert_eq!(hub.send("GET", &url, None, &[], b""), (200, zip(4)));
+    assert_eq!(hub.send("GET", &url.replace("drift.zip", "other.zip"), None, &[], b"").0, 404);
+    assert!(hub.act("file.ticket", &warden, json!({ "kind": "version", "id": version })).1["ticket"].is_string(), "one version is still by link");
+    assert_eq!(hub.act("addon.state", &maker, json!({ "id": addon, "hidden": true })).0, 200);
+    assert_eq!(hub.send("GET", &url, None, &[], b"").0, 404, "hidden: no longer public");
+    assert_eq!(hub.act("addon.state", &maker, json!({ "id": addon, "hidden": false })).0, 200);
     assert_eq!(hub.act("addon.report", &buyer, json!({ "id": addon, "reason": "It steals admin rights." })).0, 200);
     assert_eq!(hub.get("/v1/market/staff", Some(&warden)).1["reports"].as_array().unwrap().len(), 1);
     assert_eq!(hub.get("/v1/market/me", Some("no-such-session")).0, 401);

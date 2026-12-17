@@ -189,7 +189,7 @@ function doer(label, f, cls, ask) {
 async function download(kind, id) {
   // A link that works for a minute: the browser saves the file itself, however big.
   const t = await act("file.ticket", { kind, id });
-  const a = h("a", { href: "/v1/market/file/" + kind + "/" + id + "?t=" + t.ticket, download: "" });
+  const a = h("a", { href: t.url || "/v1/market/file/" + kind + "/" + id + "?t=" + t.ticket, download: "" });
   document.body.append(a); a.click(); a.remove();
 }
 function need() {

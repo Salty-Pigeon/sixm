@@ -499,6 +499,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/v1/market/upload/{kind}", put(crate::addons::upload).layer(DefaultBodyLimit::max(crate::addons::MAX_IMAGE)))
         .route("/v1/market/chunk/{upload}", put(crate::addons::chunk).layer(DefaultBodyLimit::max(crate::addons::CHUNK)))
         .route("/v1/market/file/{kind}/{id}", get(crate::addons::download))
+        .route("/v1/market/dl/{sha}/{name}", get(crate::addons::public_file))
         .route("/v1/market/img/{sha}", get(crate::addons::image))
         .route("/v1/market/{what}", get(crate::addons::read).post(crate::addons::act).layer(DefaultBodyLimit::max(64 * 1024)))
         .route("/v1/queue/place", get(crate::queue::place).delete(crate::queue::leave))

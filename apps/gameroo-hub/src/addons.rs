@@ -12,6 +12,7 @@
 //!   PUT  /v1/market/upload/{kind}     cover, shot (a picture)
 //!   PUT  /v1/market/chunk/{upload}    the next piece of a zip (`upload.begin`)
 //!   GET  /v1/market/file/{kind}/{id}  addon, version, delivery: for who may have it
+//!   GET  /v1/market/dl/{sha}/{name}   a free, live addon's file: public and cacheable
 //!   GET  /v1/market/img/{sha}         a cover or screenshot
 //!
 //! Money: the buyer pays the hub's own Stripe account through Checkout (the
@@ -55,6 +56,9 @@ const VT_MAX: u64 = 650 << 20;
 const VT_PLAIN: u64 = 32 << 20;
 /// How long a download link works.
 const TICKET_SECS: u64 = 60;
+/// How long a cache in front may keep a free addon's file. Also how long a
+/// file staff took down can still be had from that cache.
+const PUBLIC_CACHE: &str = "public, max-age=14400";
 const KIND_ADDON: &str = "gameroo-addon";
 const KIND_JOB: &str = "gameroo-job";
 
@@ -510,6 +514,12 @@ fn ticket(hub: &Hub, a: &Accounts, me: &User, v: &Value) -> Result<Value, Fail> 
     if !m.path("zip", &sha).exists() {
         return Err(Fail::new(404, None, "No such file."));
     }
+    // A free addon's file is the same for everyone: its public address, which a cache in front can serve.
+    if kind == "addon"
+        && let Some(name) = a.db(|db| db.mk_public_file(&sha))?
+    {
+        return Ok(json!({ "url": format!("/v1/market/dl/{sha}/{name}") }));
+    }
     let t = hex(&crate::accounts::random::<24>().map_err(|_| Fail::new(500, None, "Try again later."))?);
     let mut all = m.tickets.lock().unwrap();
     all.retain(|_, t| t.3 > now());
@@ -896,13 +906,37 @@ pub async fn download(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInf
         Ok(x) => x,
         Err(r) => return r,
     };
-    let Ok(f) = tokio::fs::File::open(dir.join("zip").join(&sha)).await else { return error(StatusCode::NOT_FOUND, "no such file") };
+    send_zip(&dir.join("zip").join(&sha), &name, "no-store").await
+}
+
+/// `GET /v1/market/dl/{sha}/{name}`: the file of a free addon that is live,
+/// for anyone. The address names the file by its hash, so what it serves
+/// never changes and a cache in front (a CDN) may keep it for a while.
+pub async fn public_file(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, UrlPath((sha, name)): UrlPath<(String, String)>) -> Response {
+    if let Err(r) = hub.admit(peer, &headers, Class::Read) {
+        return r;
+    }
+    let path = match market(&hub) {
+        Ok((m, _)) if gameroo_channel::is_hex64(&sha) => m.path("zip", &sha),
+        Ok(_) => return error(StatusCode::NOT_FOUND, "no such file"),
+        Err(r) => return r,
+    };
+    match blocking(&hub, move |a| a.db(|db| db.mk_public_file(&sha))).await {
+        Ok(Some(real)) if real == name => send_zip(&path, &name, PUBLIC_CACHE).await,
+        Ok(_) => error(StatusCode::NOT_FOUND, "no such file"),
+        Err(r) => r,
+    }
+}
+
+/// The zip at `path`, as a download called `name`.
+async fn send_zip(path: &Path, name: &str, cache: &'static str) -> Response {
+    let Ok(f) = tokio::fs::File::open(path).await else { return error(StatusCode::NOT_FOUND, "no such file") };
     let Ok(meta) = f.metadata().await else { return error(StatusCode::NOT_FOUND, "no such file") };
     let mut r = Body::from_stream(tokio_util::io::ReaderStream::new(f)).into_response();
     let h = r.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/zip"));
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(meta.len()));
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     // The name is [A-Za-z0-9._-] only (`zip_name`), so it needs no quoting.
     if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")) {
