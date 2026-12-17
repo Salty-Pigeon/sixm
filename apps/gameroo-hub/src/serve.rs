@@ -54,8 +54,10 @@ pub(crate) enum Class {
     Game,
     /// The payment service telling of a payment.
     Webhook,
-    /// A file sent to the marketplace.
+    /// A picture sent to the marketplace.
     Upload,
+    /// One piece of a zip sent to the marketplace.
+    Chunk,
 }
 
 impl Class {
@@ -73,6 +75,7 @@ impl Class {
             Class::Game => (1800.0, 600.0),
             Class::Webhook => (600.0, 300.0),
             Class::Upload => (6.0, 12.0),
+            Class::Chunk => (240.0, 120.0),
         }
     }
 }
@@ -441,7 +444,6 @@ type Peer = ConnectInfo<SocketAddr>;
 /// The routes, for `serve` and the tests.
 pub fn router(hub: Arc<Hub>) -> Router {
     let max_file = (hub.config.max_file_mib as usize) << 20;
-    let max_addon = hub.config.addons.as_ref().map_or(1, |a| (a.max_file_mib as usize) << 20);
     Router::new()
         .route("/", get(front))
         .route("/page.js", get(page::script))
@@ -494,7 +496,8 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/supporter/cancelled", get(crate::supporter::cancelled))
         .route("/addons", get(crate::addons::page))
         .route("/addons.js", get(crate::addons::script))
-        .route("/v1/market/upload/{kind}", put(crate::addons::upload).layer(DefaultBodyLimit::max(max_addon)))
+        .route("/v1/market/upload/{kind}", put(crate::addons::upload).layer(DefaultBodyLimit::max(crate::addons::MAX_IMAGE)))
+        .route("/v1/market/chunk/{upload}", put(crate::addons::chunk).layer(DefaultBodyLimit::max(crate::addons::CHUNK)))
         .route("/v1/market/file/{kind}/{id}", get(crate::addons::download))
         .route("/v1/market/img/{sha}", get(crate::addons::image))
         .route("/v1/market/{what}", get(crate::addons::read).post(crate::addons::act).layer(DefaultBodyLimit::max(64 * 1024)))

@@ -60,7 +60,7 @@ pub struct Config {
 
 /// `[addons]`: the addons marketplace. Needs `accounts`; taking money
 /// (`paid`) also needs `[supporter]`, whose Stripe account and webhook it uses.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Addons {
     /// The marketplace's own address (`https://...`): requests to it get the
@@ -72,9 +72,22 @@ pub struct Addons {
     /// Whether addons and jobs may cost money.
     #[serde(default)]
     pub paid: bool,
-    /// The biggest addon or delivery, in MiB.
+    /// The biggest addon or delivery a creator may send, in MiB. Staff's own
+    /// files have no limit.
     #[serde(default = "default_addon_mib")]
     pub max_file_mib: u64,
+    /// GiB of the data disk always left free. An upload that would cut into
+    /// it first removes the files of versions staff haven't approved yet,
+    /// and is refused if that isn't enough.
+    #[serde(default = "default_reserve_gib")]
+    pub reserve_gib: u64,
+    /// A VirusTotal API key: every uploaded version is looked up there (and
+    /// sent there when VirusTotal hasn't seen it), and staff see the result.
+    #[serde(default)]
+    pub virustotal_key: Option<String>,
+    /// VirusTotal's API (the tests put a stand-in here).
+    #[serde(default = "default_virustotal")]
+    pub virustotal_api: String,
     /// Rough rates for showing prices in other currencies (`AUD = 1.5`: one
     /// US dollar is 1.5 of them). Payments are always in US dollars.
     #[serde(default)]
@@ -83,6 +96,14 @@ pub struct Addons {
 
 fn default_fee() -> u32 {
     10
+}
+
+fn default_reserve_gib() -> u64 {
+    50
+}
+
+fn default_virustotal() -> String {
+    "https://www.virustotal.com/api/v3".into()
 }
 
 fn default_addon_mib() -> u64 {
@@ -150,6 +171,20 @@ pub struct Supporter {
     /// Stripe's API (the tests put a stand-in here).
     #[serde(default = "default_stripe")]
     pub stripe_api: String,
+}
+
+/// The key is never printed.
+impl std::fmt::Debug for Addons {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Addons")
+            .field("public_url", &self.public_url)
+            .field("fee_percent", &self.fee_percent)
+            .field("paid", &self.paid)
+            .field("max_file_mib", &self.max_file_mib)
+            .field("reserve_gib", &self.reserve_gib)
+            .field("scans", &self.virustotal_key.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// The keys are never printed.
@@ -273,8 +308,13 @@ impl Config {
             if !(a.public_url.starts_with("https://") || a.public_url.starts_with("http://127.0.0.1:")) || a.public_url.len() < 12 {
                 return Err("addons.public_url: the marketplace's https:// address".into());
             }
-            if a.fee_percent > 50 || !(1..=500).contains(&a.max_file_mib) {
-                return Err("addons: fee_percent 0-50, max_file_mib 1-500".into());
+            if a.fee_percent > 50 || !(1..=102_400).contains(&a.max_file_mib) || a.reserve_gib > 10_000 {
+                return Err("addons: fee_percent 0-50, max_file_mib 1-102400, reserve_gib 0-10000".into());
+            }
+            a.virustotal_key = a.virustotal_key.take().map(|k| k.trim().to_owned()).filter(|k| !k.is_empty());
+            a.virustotal_api = a.virustotal_api.trim().trim_end_matches('/').to_owned();
+            if a.virustotal_key.as_ref().is_some_and(|k| !k.bytes().all(|b| b.is_ascii_alphanumeric())) {
+                return Err("addons.virustotal_key: not a VirusTotal API key".into());
             }
             if a.paid && self.supporter.is_none() {
                 return Err("addons.paid: needs the [supporter] table (its Stripe keys and webhook)".into());

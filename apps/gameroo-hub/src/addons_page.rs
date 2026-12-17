@@ -86,6 +86,25 @@ async function api(method, path, body) {
 const get = (what, q) => api("GET", "/v1/market/" + what + (q ? "?" + new URLSearchParams(q) : ""));
 const act = (action, body) => api("POST", "/v1/market/" + action, body || {});
 const upload = (kind, q, file) => api("PUT", "/v1/market/upload/" + kind + "?" + new URLSearchParams(q), file);
+// A zip goes up in pieces, so it can be any size, and a piece that fails is sent again.
+async function sendZip(kind, q, file, say) {
+  const up = await act("upload.begin", Object.assign({ kind, name: file.name, size: file.size }, q));
+  let at = 0, fails = 0;
+  for (;;) {
+    say("Uploading " + Math.floor(at * 100 / file.size) + "%");
+    try {
+      const out = await api("PUT", "/v1/market/chunk/" + up.upload + "?at=" + at, file.slice(at, at + up.chunk));
+      if (out.done) return out;
+      at = out.received; fails = 0;
+      if (at >= file.size) say("Checking the file");
+    } catch (e) {
+      if (++fails > 5 || (e.status && ![416, 429, 500, 502, 503, 504].includes(e.status))) throw e;
+      await new Promise(r => setTimeout(r, 2000 * fails));
+      at = (await act("upload.state", { id: up.upload })).received;
+    }
+  }
+}
+const limit = () => ME && ME.staff ? "Any size (staff)." : "At most " + size(CFG.max_file_mib * 1048576) + ".";
 
 const usd = c => "$" + (c / 100).toFixed(2);
 function money(c) {
@@ -103,11 +122,11 @@ function left(t) {
   return "in " + Math.ceil(s / 86400) + " days";
 }
 const stars = r => h("span", { class: "stars", title: (Math.round(r * 10) / 10) + " of 5" }, "★".repeat(Math.round(r)) + "☆".repeat(5 - Math.round(r)));
-const size = n => n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
+const size = n => n >= 1073741824 ? (n / 1073741824).toFixed(1) + " GB" : n >= 1048576 ? (n / 1048576).toFixed(n % 1048576 ? 1 : 0) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
 const go = hash => { if (location.hash === "#" + hash) render(); else location.hash = hash; };
 const cap = s => s ? s[0].toUpperCase() + s.slice(1) : "";
 const STATES = {
-  draft: ["Draft", ""], live: ["Live", "good"], hidden: ["Hidden", ""], removed: ["Removed by staff", "bad"], pending: ["Waiting for review", "warn"], rejected: ["Not approved", "bad"],
+  draft: ["Draft", ""], live: ["Live", "good"], hidden: ["Hidden", ""], removed: ["Removed by staff", "bad"], pending: ["Waiting for review", "warn"], rejected: ["Not approved", "bad"], expired: ["File removed", "bad"],
   paid: ["Held", "warn"], released: ["Paid out", "good"], refunded: ["Refunded", ""], split: ["Part refunded", ""], settling: ["Settling", "warn"], chargeback: ["Charged back", "bad"],
   open: ["Open", "good"], assigned: ["In progress", "warn"], done: ["Done", ""], closed: ["Closed", ""],
   sent: ["Waiting", "warn"], accepted: ["Accepted", "good"], declined: ["Not chosen", ""], withdrawn: ["Withdrawn", ""],
@@ -146,14 +165,14 @@ function form(fields, button, send, extra) {
       if (f.need && !v[k]) { errs[k].textContent = f.need; errs[k].hidden = false; input.focus(); return; }
     }
     b.disabled = true;
-    try { await send(v); }
+    try { await send(v, t => { b.textContent = t; }); }
     catch (e) {
       if (e.status === 401) return signedOut();
       const at = e.field && errs[e.field] ? errs[e.field] : general;
       at.textContent = e.message; at.hidden = false;
       if (e.field && inputs[e.field]) inputs[e.field][0].focus();
     }
-    finally { b.disabled = false; }
+    finally { b.disabled = false; b.textContent = button; }
   } } }, rows, general, h("div", { class: "row" }, b, extra));
   return el;
 }
@@ -168,13 +187,10 @@ function doer(label, f, cls, ask) {
   return h("span", { class: "row" }, b, err);
 }
 async function download(kind, id) {
-  const r = await fetch("/v1/market/file/" + kind + "/" + id, { headers: { "Authorization": "Bearer " + token() }, cache: "no-store" });
-  if (!r.ok) { let d = {}; try { d = await r.json(); } catch (_) {} const e = new Error(d.error || "The download failed."); e.status = r.status; throw e; }
-  const name = (/filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "") || [])[1] || "addon.zip";
-  const url = URL.createObjectURL(await r.blob());
-  const a = h("a", { href: url, download: name });
+  // A link that works for a minute: the browser saves the file itself, however big.
+  const t = await act("file.ticket", { kind, id });
+  const a = h("a", { href: "/v1/market/file/" + kind + "/" + id + "?t=" + t.ticket, download: "" });
   document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 function need() {
   if (token()) return true;
@@ -304,9 +320,9 @@ PAGES.edit = async function (id) {
     a.state === "draft" ? h("div", { class: "note" }, "This addon is a draft. Upload its file below: once staff approve it, it goes live.") : null,
     a.state === "removed" ? h("div", { class: "err" }, "Staff removed this addon. ", a.note) : null,
     h("h2", {}, "File"), table(["Version", "Added", "Size", "Status", ""], r.versions.map(v => [v.version, when(v.created), size(v.size), [tag(v.state), v.note ? h("div", { class: "small dim" }, v.note) : null], doer("Download", () => download("version", v.id), "ghost")]), "No file yet."),
-    form([{ k: "file", label: "The addon, as a .zip", type: "file", accept: ".zip,application/zip", need: "Choose the .zip file.", hint: "At most " + CFG.max_file_mib + " MB. Staff check every version before people can download it." },
+    form([{ k: "file", label: "The addon, as a .zip", type: "file", accept: ".zip,application/zip", need: "Choose the .zip file.", hint: limit() + " Staff check every version before people can download it." },
       { k: "version", label: "Version", value: r.versions.length ? "" : "1.0.0", need: "Give it a version, like 1.0.0." }, { k: "notes", label: "What changed", type: "textarea", rows: 3 }],
-      "Upload version", async v => { await upload("version", { id: a.id, version: v.version, notes: v.notes, name: v.file.name }, v.file); render(); }),
+      "Upload version", async (v, say) => { await sendZip("version", { id: a.id, version: v.version, notes: v.notes }, v.file, say); render(); }),
     h("h2", {}, "Pictures"), h("div", { class: "shots" }, a.cover ? h("div", {}, pic(a.cover)) : null, a.shots.map(s => h("div", {}, pic(s), h("button", { type: "button", class: "ghost", style: "position:absolute;right:6px;top:6px;height:30px;background:#0b0b0c", on: { click: async () => { await act("addon.shot.remove", { id: a.id, sha: s }); render(); } } }, "Remove")))),
     h("div", { class: "row", style: "align-items:flex-start;gap:30px" }, img("cover", "Cover picture"), a.shots.length < 5 ? img("shot", "Add a screenshot") : null),
     h("h2", {}, "Details"), details,
@@ -385,8 +401,8 @@ PAGES.job = async function (id, flag) {
   if (j.state === "delivered" && !j.dispute) out.push(h("div", { class: "box" }, m.client ? [h("p", {}, j.amount ? "Check the work. Releasing sends the payment to the creator: it can't be undone. If you do nothing, it is released " + left(j.release_at) + "." : "Check the work, then mark the job done."),
     doer(j.amount ? "Release " + usd(j.amount) : "Mark done", async () => { await act("job.release", { id: j.id }); render(); }, "", j.amount ? "Release the payment to the creator? This can't be undone." : null)] : h("p", {}, j.amount ? "Waiting for the client to release the payment. It is released by itself " + left(j.release_at) + "." : "Waiting for the client to mark it done.")));
   if (m.creator && ["working", "delivered"].includes(j.state)) out.push(h("h2", {}, j.name ? "Deliver again" : "Deliver"), form([
-    { k: "file", label: "The work, as a .zip", type: "file", accept: ".zip,application/zip", need: "Choose the .zip file.", hint: "At most " + CFG.max_file_mib + " MB." },
-    { k: "note", label: "Note to the client", type: "textarea", rows: 4 }], "Deliver", async v => { await upload("delivery", { id: j.id, name: v.file.name, note: v.note }, v.file); render(); }));
+    { k: "file", label: "The work, as a .zip", type: "file", accept: ".zip,application/zip", need: "Choose the .zip file.", hint: limit() },
+    { k: "note", label: "Note to the client", type: "textarea", rows: 4 }], "Deliver", async (v, say) => { await sendZip("delivery", { id: j.id, note: v.note }, v.file, say); render(); }));
   if (m.client && j.amount > 0 && ["working", "delivered"].includes(j.state) && !j.dispute) {
     const box = h("div", { style: "margin-top:20px" });
     box.append(h("button", { type: "button", class: "danger", on: { click: () => box.replaceChildren(h("h2", {}, "Open a dispute"), h("p", { class: "dim" }, "The payment stays held. The creator has " + CFG.answer_days + " days to answer; if you can't agree, staff decide."), form([{ k: "reason", label: "What went wrong?", type: "textarea", rows: 4 }], "Open dispute", async v => { const d = await act("job.dispute", { id: j.id, reason: v.reason }); go("/dispute/" + d.dispute); })) } }, "Something is wrong"));
@@ -453,10 +469,26 @@ PAGES.account = async function (tab) {
 
 PAGES.staff = async function () {
   if (!need()) return [];
-  const s = await get("staff");
+  const s = await get("staff"), u = s.usage || {};
+  // What VirusTotal made of a version's file.
+  const scan = v => {
+    const link = h("a", { href: "https://www.virustotal.com/gui/file/" + v.sha256, target: "_blank", rel: "noopener noreferrer" }, "Open on VirusTotal");
+    const again = doer("Scan again", async () => { await act("staff.rescan", { id: v.id }); render(); }, "ghost");
+    if (!CFG.scans) return h("div", { class: "note small" }, "Virus scan: no scanner is set up on this hub.");
+    if (v.scan === "done") {
+      const bad = v.malicious + v.suspicious, all = bad + v.harmless + v.undetected;
+      return h("div", { class: (bad ? "err" : "note") + " small" }, h("b", {}, "Virus scan: " + (bad ? bad + " of " + all + " scanners flag this file" : "clean, " + all + " scanners")),
+        bad ? " (" + v.malicious + " malicious, " + v.suspicious + " suspicious)" : "", " · checked ", when(v.checked), " · ", link);
+    }
+    if (v.scan === "toobig") return h("div", { class: "note small" }, "Virus scan: too big for VirusTotal (650 MB at most). Check it by hand.");
+    if (v.scan === "failed") return h("div", { class: "err small" }, "Virus scan: VirusTotal gave no result. ", again);
+    return h("div", { class: "note small" }, v.scan === "sent" ? "Virus scan: sent to VirusTotal, waiting for its result." : "Virus scan: waiting its turn (a few minutes).");
+  };
   return [h("h1", {}, "Staff"),
+    h("p", { class: "dim small" }, "Files waiting for review: ", size(u.pending || 0), " · approved and delivered: ", size(u.kept || 0),
+      u.free != null ? [" · disk free: ", size(u.free), " (", size(u.reserve || 0), " always kept free: when an upload needs the room, the biggest waiting files are removed first)"] : null),
     h("h2", {}, "Versions waiting (" + s.versions.length + ")"), s.versions.length ? s.versions.map(v => h("div", { class: "box" }, h("div", { class: "row" }, h("a", { href: "#/addon/" + v.addon_id }, h("b", {}, v.title)), "version " + v.version, h("span", { class: "dim small" }, "by ", v.by, " · ", v.name, " · ", size(v.size), " · ", money(v.price))),
-      v.notes ? h("p", { class: "pre small", style: "margin:8px 0" }, v.notes) : null, h("div", { class: "row", style: "margin:8px 0" }, doer("Download to check", () => download("version", v.id), "ghost"), doer("Approve", async () => { await act("staff.version", { id: v.id, approve: true, note: "" }); render(); }, "", "Approve this version? Open the zip first: people will run it on their servers.")),
+      v.notes ? h("p", { class: "pre small", style: "margin:8px 0" }, v.notes) : null, scan(v), h("div", { class: "row", style: "margin:8px 0" }, doer("Download to check", () => download("version", v.id), "ghost"), doer("Approve", async () => { await act("staff.version", { id: v.id, approve: true, note: "" }); render(); }, "", "Approve this version? Open the zip first: people will run it on their servers.")),
       form([{ k: "note", label: "Or say why not (the creator is told)", type: "textarea", rows: 2 }], "Reject", async x => { await act("staff.version", { id: v.id, approve: false, note: x.note }); render(); }))) : h("p", { class: "dim" }, "Nothing waiting."),
     h("h2", {}, "Reports (" + s.reports.length + ")"), table(["Addon", "By", "Reason", ""], s.reports.map(x => [h("a", { href: "#/addon/" + x.addon_id }, x.title || "(gone)"), x.by, h("span", { class: "pre" }, x.reason), doer("Done", async () => { await act("staff.report", { id: x.id }); render(); }, "ghost")]), "No open reports."),
     h("h2", {}, "Disputes (" + s.disputes.length + ")"), table(["About", "Amount", "Between", "Status", ""], s.disputes.map(d => [d.title || "(gone)", usd(d.amount), d.opener + " and " + d.other, tag(d.state), h("a", { href: "#/dispute/" + d.id }, "Open")]), "No open disputes."),

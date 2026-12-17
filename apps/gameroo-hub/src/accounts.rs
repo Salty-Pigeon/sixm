@@ -131,6 +131,8 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX password_resets_user ON password_resets(user_id);",
     // 9: the addons marketplace (`crate::market`).
     crate::market::SCHEMA,
+    // 10: the marketplace's chunked uploads, virus scans, and held files that run out.
+    crate::market::SCHEMA_UPLOADS,
 ];
 
 /// A tier is earned every this many levels.

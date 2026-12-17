@@ -292,7 +292,10 @@ The site is one page (`/addons`, and `/` for requests that come to the `[addons]
 
 How it works:
 
-- **Listing.** A creator makes a listing, then uploads its file (a zip) as a version. A version is public only after staff (an admin or super admin) approved it; staff download it first. A newer upload replaces one still waiting. Staff can remove a listing, and people can report one.
+- **Listing.** A creator makes a listing, then uploads its file (a zip) as a version. Every version, staff's own included, is public only after staff (an admin or super admin) approved it; staff download it first. A newer upload replaces one still waiting. Staff can remove a listing, and people can report one.
+- **Files.** A zip is sent in pieces of at most 16 MiB and written straight to the disk, so its size isn't held in memory or stopped by a proxy's body limit. A creator's file is at most `max_file_mib`; staff's own files have no limit. A download uses a link that works for one minute (`file.ticket`), so the browser saves the file itself.
+- **Virus scans.** With `virustotal_key` set, each waiting version is looked up on VirusTotal by its sha256. A file VirusTotal doesn't know is sent to it (under its sha256, not its name; files over 650 MiB can't be). Staff see the result beside the version: how many scanners flag it, and a link to the report. A result is kept by sha256, so it outlives the file. Sending a file to VirusTotal shares it with VirusTotal and its partners.
+- **Disk room.** `reserve_gib` of the data disk is always left free. Nothing is removed on a timer. When an upload would cut into the reserve, the versions still waiting for staff lose their files, the biggest first, until it fits: their scans stay, their creators are told, and the same file can be sent again. If that isn't enough the upload is refused (507). Approved files and deliveries are never removed. Files nothing names any more (versions rejected or replaced) are deleted every few minutes.
 - **Getting.** A signed-in account gets a free addon with one click. A paid one is bought through Stripe Checkout; the hub gives it only when Stripe says, in the signed webhook, that the money came. Only an account that has an addon can download or review it (one review each, and one reply from the creator).
 - **Requests and jobs.** A request has a budget. A creator applies with a price, a number of days and a message; only the asker reads applications. Accepting one makes a job and, if it has a price, sends the asker to pay. The creator delivers a zip; the client releases the payment, or it is released by itself 5 days after delivery.
 - **Money.** Payments are in US dollars and go to the hub's own Stripe account (the one in `[supporter]`), where they are held. An addon's payment is released 7 days after the sale. On release the creator's part goes to their own Stripe account (Stripe Connect; they set it up from the site, and Stripe checks who they are) and the hub keeps `fee_percent`. The fee is only taken on what is released, never on what is refunded.
@@ -305,11 +308,12 @@ While `paid` is off (the default) every price must be 0 and Stripe is never call
 | Route | What it does |
 |---|---|
 | `GET /addons`, `GET /addons.js` | The site and its script |
-| `GET /v1/market/config` | `{fee_percent, paid, rates, categories, max_file_mib, ...}` |
+| `GET /v1/market/config` | `{fee_percent, paid, rates, categories, max_file_mib, scans, ...}` |
 | `GET /v1/market/{what}?id=...` | `addons` (`q`, `category`, `price`, `sort`), `addon`, `creator`, `requests`, `request`: public. `me`, `job`, `dispute`: signed in, and only for who it concerns. `staff`: staff |
-| `POST /v1/market/{action}` | Signed in. `addon.save`, `addon.state`, `addon.get`, `addon.review`, `addon.reply`, `addon.report`, `addon.refund`, `addon.shot.remove`, `bio.save`, `request.save`, `request.close`, `apply`, `application.withdraw`, `application.accept`, `job.pay`, `job.cancel`, `job.release`, `job.review`, `job.dispute`, `dispute.message`, `dispute.offer`, `dispute.accept`, `dispute.escalate`, `dispute.withdraw`, `payouts.connect`, `payouts.refresh`; staff: `staff.version`, `staff.addon`, `staff.report`, `staff.decide`, `staff.tick`. An action that needs paying answers `{url}`: Stripe's page |
-| `PUT /v1/market/upload/{kind}?id=...` | The body is the file. `cover` and `shot`: a PNG, JPEG or WebP of at most 2 MiB for addon `id`. `version`: a zip for addon `id` (`version`, `name`, `notes`). `delivery`: a zip for job `id` (`name`, `note`) |
-| `GET /v1/market/file/{kind}/{id}` | `addon` (its live version), `version`, `delivery`: the zip, for an account that may have it |
+| `POST /v1/market/{action}` | Signed in. `addon.save`, `addon.state`, `addon.get`, `addon.review`, `addon.reply`, `addon.report`, `addon.refund`, `addon.shot.remove`, `bio.save`, `request.save`, `request.close`, `apply`, `application.withdraw`, `application.accept`, `job.pay`, `job.cancel`, `job.release`, `job.review`, `job.dispute`, `dispute.message`, `dispute.offer`, `dispute.accept`, `dispute.escalate`, `dispute.withdraw`, `payouts.connect`, `payouts.refresh`, `upload.begin`, `upload.state`, `file.ticket`; staff: `staff.version`, `staff.addon`, `staff.report`, `staff.decide`, `staff.rescan`, `staff.tick`. An action that needs paying answers `{url}`: Stripe's page |
+| `PUT /v1/market/upload/{kind}?id=...` | The body is a picture. `cover` and `shot`: a PNG, JPEG or WebP of at most 2 MiB for addon `id` |
+| `PUT /v1/market/chunk/{upload}?at=...` | The next piece of a zip, at most 16 MiB, starting at byte `at`. First `POST /v1/market/upload.begin` with `{kind, id, name, size}` and what goes with it (`version` and `notes` for a `version` of addon `id`; `note` for the `delivery` of job `id`): it answers `{upload, chunk}`. A piece out of turn gets 416, and `upload.state` says how much has arrived. The last piece answers `{done: true}` |
+| `GET /v1/market/file/{kind}/{id}` | `addon` (its live version), `version`, `delivery`: the zip, for an account that may have it: signed in, or with `?t=` a link from `file.ticket` |
 | `GET /v1/market/img/{sha}` | A cover or screenshot |
 
 ### Game servers
@@ -493,7 +497,7 @@ Everything is kept under `data_dir`:
 - `accounts.db` (with `-wal` and `-shm` beside it): the accounts, in SQLite
 - `maps/`: the published maps (Maps, above)
 - `community/`: the community maps (Community maps, above)
-- `market/zip/<sha256>` and `market/img/<sha256>`: the marketplace's addons, deliveries and pictures (Addons, above); its listings, payments and disputes are the `mk_*` tables in `accounts.db`
+- `market/zip/<sha256>` and `market/img/<sha256>`: the marketplace's addons, deliveries and pictures (Addons, above), and `market/part/<id>`: uploads still arriving; its listings, payments and disputes are the `mk_*` tables in `accounts.db`
 
 Every published manifest, the live one included, is also written to `history/`, and history is written first. At start the hub loads the highest `seq` that verifies, from either the live files or `history/`. So a publish that is cut short between the two files is still picked up.
 
@@ -536,13 +540,15 @@ stream = "outbound"                      # the Postmark message stream (this is 
 public_url = "https://addons.example"    # the marketplace's own address
 fee_percent = 10                         # what the hub keeps of each released payment
 paid = false                             # true: addons and jobs may cost money (needs [supporter])
-max_file_mib = 50                        # the biggest addon or delivery
+max_file_mib = 50                        # the biggest addon or delivery a creator may send (staff: any size)
+reserve_gib = 50                         # disk always left free: unapproved files make way for it
+# virustotal_key = "..."                 # scan every uploaded version, for staff to see
 
 [addons.rates]                   # rough rates for showing prices in other currencies
 AUD = 1.5                                # one US dollar is 1.5 of them; payments stay in US dollars
 ```
 
-`hub.toml` holds the Stripe keys and the Postmark token, so only the hub's own user should be able to read it.
+`hub.toml` holds the Stripe keys, the Postmark token and the VirusTotal key, so only the hub's own user should be able to read it.
 
 ## The `gameroo-hub` binary
 
