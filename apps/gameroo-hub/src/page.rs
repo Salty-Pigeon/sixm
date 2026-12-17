@@ -485,7 +485,7 @@ function showSupport(me) {
   $("sup").hidden = !offer;
   if (!offer) return;
   const tiers = offer.tiers === 1 ? "+1 queue tier" : "+" + offer.tiers + " queue tiers";
-  $("sup-what").textContent = "Each " + price(1) + " gives your account " + tiers + ", kept for good, and " + Number(offer.credits || 0).toLocaleString("en") + " credits in game. Higher tiers get into a full server first. Buy as many as you like.";
+  $("sup-what").textContent = "Supporting GameRoo is how we expand: more and bigger servers, more gamemodes and new features. Each " + price(1) + " gives your account " + tiers + ", kept for good, and " + Number(offer.credits || 0).toLocaleString("en") + " credits in game. Higher tiers get into a full server first. Buy as many as you like.";
   const have = me.supporter_tiers || 0;
   say("sup-have", "You are tier " + (me.tier || 0) + (have ? ", with " + have + " supporter tier" + (have === 1 ? "" : "s") + ". Thank you!" : "."));
   say("sup-err");

@@ -539,7 +539,8 @@ With a hub, the top bar has an account chip that shows **Sign in** or the player
 ### Supporter tab
 
 The fourth tab (Ctrl+4), shown with a hub that has accounts unless the hub has said it takes no payments:
-- It says first what supporting is for: a higher tier, so a higher place in the queue for a full server, on every server and for good. It also says that the same tier goes in joining order, and that a tier bought while waiting counts from the next time the player joins a queue.
+- It says first where the money goes: more and bigger servers, more gamemodes and new features.
+- Then what the supporter gets: a higher tier, so a higher place in the queue for a full server, on every server and for good. It also says that the same tier goes in joining order, and that a tier bought while waiting counts from the next time the player joins a queue.
 - Signed in, it shows the account's tier, where it comes from (level, supporting, staff) and the tier after the payment, a quantity, and the **Support** button that opens the payment page in the browser.
 - Signed out, it asks the player to sign in.
 - After the payment page opens, the launcher asks the hub every few seconds while the tab or the account panel is open, and says thanks once the tiers have come.
