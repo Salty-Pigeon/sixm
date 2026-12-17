@@ -17,7 +17,7 @@ mod vodka;
 
 /// The launcher's own release: a plain counter, raised for every launcher
 /// that goes out on the hub. A channel offering a higher one replaces it.
-pub const LAUNCHER_RELEASE: u32 = 22;
+pub const LAUNCHER_RELEASE: u32 = 23;
 
 /// Where `say!` also goes: the window's log, while a task runs from it.
 static SINK: std::sync::Mutex<Option<std::sync::mpsc::Sender<String>>> = std::sync::Mutex::new(None);
