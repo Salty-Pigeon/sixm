@@ -468,14 +468,17 @@ enum Tab {
     Play,
     Forge,
     Settings,
+    /// Supporting the hub: shown while the hub may take payments.
+    Supporter,
 }
 impl Tab {
-    const ALL: [Tab; 3] = [Tab::Play, Tab::Forge, Tab::Settings];
+    const ALL: [Tab; 4] = [Tab::Play, Tab::Forge, Tab::Settings, Tab::Supporter];
     fn name(self) -> &'static str {
         match self {
             Tab::Play => "play",
             Tab::Forge => "forge",
             Tab::Settings => "settings",
+            Tab::Supporter => "supporter",
         }
     }
     fn from(s: Option<&str>) -> Self {
@@ -578,7 +581,8 @@ enum AccountDo {
     Password,
     SignOut,
     RetryLink,
-    Support(u32),
+    /// Go to the Supporter tab.
+    Supporter,
     Mode(bool),
     Close,
 }
@@ -1018,7 +1022,7 @@ impl App {
                     self.form.done = Some(said.clone());
                     self.note(Tone::Good, said);
                 }
-            } else if self.account_open {
+            } else if self.account_open || self.tab == Tab::Supporter {
                 if asked.elapsed() > Duration::from_secs(6) && a.busy.is_none() {
                     a.check();
                     self.form.support_wait = Some((since, Instant::now(), had));
@@ -1914,6 +1918,16 @@ impl App {
         }
     }
 
+    /// Whether `t` is in the top bar. The Supporter tab is there with a hub
+    /// that has accounts, unless the hub has said it takes no payments.
+    fn tab_shown(&self, t: Tab) -> bool {
+        match (t, &self.account) {
+            (Tab::Supporter, None) => false,
+            (Tab::Supporter, Some(a)) => !matches!(&a.who, Who::SignedIn(me) if me.supporter.is_none()),
+            _ => true,
+        }
+    }
+
     // ---- drawing ----
 
     fn top_bar(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
@@ -1924,7 +1938,7 @@ impl App {
                 ui.label(display("Roo", 26.0).color(ON_ACCENT));
             });
             ui.add_space(S4);
-            for (i, t) in Tab::ALL.into_iter().enumerate() {
+            for (i, t) in Tab::ALL.into_iter().enumerate().filter(|(_, t)| self.tab_shown(*t)) {
                 let resp = tab_button(ui, t.name(), self.tab == t).on_hover_text(format!("Ctrl+{}", i + 1));
                 if resp.clicked() {
                     acts.push(Act::Tab(t));
@@ -2203,6 +2217,151 @@ impl App {
             ui.add_space(S1 / 2.0);
             ui.label(RichText::new(format!("{}.", what.join(", "))).color(FAINT).small());
         });
+    }
+
+    /// The Supporter tab: what supporting gives (a higher place in the queue,
+    /// first of all), the account's tier, and the way to the payment page.
+    fn supporter_tab(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+        title(ui, "Supporter", "Support GameRoo and get into full servers sooner.", |_| {});
+        ui.add_space(S4);
+        let Some(a) = self.account.as_ref() else { return };
+        let f = &mut self.form;
+        let busy = a.busy.is_some_and(|b| b != Op::Check);
+        let me = match &a.who {
+            Who::SignedIn(me) => Some(me),
+            _ => None,
+        };
+        let offer = me.and_then(|m| m.supporter.as_ref());
+        let mut buy = None;
+        // A point: its heading, and what it means.
+        let point = |ui: &mut egui::Ui, head: &str, text: &str| {
+            ui.add_space(S1);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = S1;
+                ui.add_space(2.0);
+                ui.vertical(|ui| {
+                    ui.add_space(5.0);
+                    dot(ui, ACCENT);
+                });
+                ui.vertical(|ui| {
+                    ui.label(display(head, 15.0).color(TEXT));
+                    ui.add(egui::Label::new(RichText::new(text).color(MUTED)).wrap());
+                });
+            });
+        };
+        card(ui, |ui| {
+            ui.label(caps("Your queue priority"));
+            ui.add_space(2.0);
+            let lead = match offer {
+                Some(o) if o.tiers == 1 => format!("Every {} puts you 1 tier higher in the queue, for good.", o.price(1)),
+                Some(o) => format!("Every {} puts you {} tiers higher in the queue, for good.", o.price(1), o.tiers),
+                None => "Every supporter tier puts you higher in the queue, for good.".to_owned(),
+            };
+            ui.add(egui::Label::new(display(&lead, 22.0).color(ACCENT)).wrap());
+            ui.add_space(S1);
+            let (Some(me), Some(offer)) = (me, offer) else {
+                let said = match &a.who {
+                    Who::SignedOut => "Sign in to your GameRoo account to become a supporter: the tiers and credits go on your account.",
+                    _ if a.busy == Some(Op::Check) => "Checking your session…",
+                    _ => "The hub can't be reached right now. Try again in a moment.",
+                };
+                ui.add(egui::Label::new(RichText::new(said).color(TEXT)).wrap());
+                if matches!(a.who, Who::SignedOut) {
+                    ui.add_space(S1);
+                    if ui.add(primary("Sign in or create an account", 15.0)).clicked() {
+                        acts.push(Act::Account);
+                    }
+                }
+                return;
+            };
+            let most = offer.max_quantity.max(1);
+            f.support_quantity = f.support_quantity.clamp(1, most);
+            let tier = me.tier.unwrap_or(me.tier_bonus + me.supporter_tiers);
+            let after = tier + f.support_quantity * offer.tiers;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = S2;
+                ui.label(display(&format!("Tier {tier}"), 30.0).color(TEXT));
+                ui.label(RichText::new("now").color(MUTED));
+                ui.add_space(S2);
+                ui.label(display(&format!("Tier {after}"), 30.0).color(ACCENT));
+                ui.label(RichText::new("after this payment").color(MUTED));
+            });
+            let from_level = tier.saturating_sub(me.tier_bonus + me.supporter_tiers);
+            let mut parts = vec![format!("{from_level} from your level"), format!("{} from supporting", me.supporter_tiers)];
+            if me.tier_bonus > 0 {
+                parts.push(format!("{} given by staff", me.tier_bonus));
+            }
+            ui.label(RichText::new(parts.join("  ·  ")).color(MUTED).small());
+            if let Some(done) = &f.done {
+                ui.add_space(S1);
+                ui.horizontal(|ui| {
+                    dot(ui, GOOD);
+                    ui.add(egui::Label::new(RichText::new(done).color(GOOD).small()).wrap());
+                });
+            }
+            general_error(ui, &f.error, &["display_name", "current", "new"]);
+            ui.add_space(S2);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = S1;
+                if ui.add_enabled(f.support_quantity > 1, ghost("−").min_size(vec2(44.0, 44.0))).clicked() {
+                    f.support_quantity -= 1;
+                }
+                ui.label(display(&format!("× {}", f.support_quantity), 18.0).color(TEXT));
+                if ui.add_enabled(f.support_quantity < most, ghost("+").min_size(vec2(44.0, 44.0))).clicked() {
+                    f.support_quantity += 1;
+                }
+                ui.add_space(S1);
+                let label = format!("Support · {}", offer.price(f.support_quantity));
+                let go = ui.add_enabled(!busy, primary(&label, 18.0).min_size(vec2(220.0, 44.0))).on_hover_text("Opens the payment page in your browser");
+                if go.clicked() {
+                    buy = Some(f.support_quantity);
+                }
+                if busy {
+                    ui.spinner();
+                }
+            });
+            ui.add_space(S1);
+            let gives = format!(
+                "This payment: +{} queue tier{} and {} credits.",
+                f.support_quantity * offer.tiers,
+                if f.support_quantity * offer.tiers == 1 { "" } else { "s" },
+                thousands(offer.credits * f.support_quantity as u64)
+            );
+            ui.label(RichText::new(gives).color(TEXT).small());
+            ui.add(egui::Label::new(RichText::new("You pay on Stripe's page in your browser; the launcher never sees your card. Your tier goes up here within a minute of paying.").color(FAINT).small()).wrap());
+        });
+        ui.add_space(S3);
+        card(ui, |ui| {
+            ui.label(caps("How queue priority works"));
+            ui.add_space(2.0);
+            point(
+                ui,
+                "In before lower tiers",
+                "When a server is full, players wait in a queue, and the queue lets the highest tier in first. Each supporter tier puts you ahead of everyone on a lower tier.",
+            );
+            point(
+                ui,
+                "Every server, for good",
+                "Supporter tiers count on every GameRoo server and never run out. They go on top of the tiers your level earns, and you can buy as many as you like.",
+            );
+            if let Some(o) = offer.filter(|o| o.credits > 0) {
+                point(ui, &format!("{} credits each time", thousands(o.credits)), "Each one also gives you credits to spend in game. They reach you in a game within a minute or two.");
+            }
+            ui.add_space(S1);
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Players on the same tier go in the order they joined the queue. Your tier is read when you join a queue: if you buy while waiting, leave the queue and join again to use it.")
+                        .color(FAINT)
+                        .small(),
+                )
+                .wrap(),
+            );
+        });
+        if let (Some(n), Some(a)) = (buy, self.account.as_mut()) {
+            self.form.error = None;
+            self.form.done = None;
+            a.support(n);
+        }
     }
 
     fn settings_tab(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>, busy: bool) {
@@ -3571,7 +3730,10 @@ impl App {
             AccountDo::Password => a.change_password(f.current.clone(), f.new_password.clone()),
             AccountDo::SignOut => a.sign_out(),
             AccountDo::RetryLink => a.retry_link(),
-            AccountDo::Support(n) => a.support(n),
+            AccountDo::Supporter => {
+                self.account_open = false;
+                self.tab = Tab::Supporter;
+            }
             AccountDo::Mode(create) => {
                 f.create = create;
                 f.error = None;
@@ -3588,12 +3750,12 @@ impl App {
         }
     }
 
-    /// Enter and Ctrl+1/2/3.
+    /// Enter and Ctrl+1/2/3/4.
     fn keys(&self, ctx: &egui::Context, acts: &mut Vec<Act>, busy: bool, search_left: bool) {
         let mut tab = None;
         ctx.input_mut(|i| {
-            for (n, key) in [Key::Num1, Key::Num2, Key::Num3].into_iter().enumerate() {
-                if i.consume_key(Modifiers::COMMAND, key) {
+            for (n, key) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4].into_iter().enumerate() {
+                if i.consume_key(Modifiers::COMMAND, key) && self.tab_shown(Tab::ALL[n]) {
                     tab = Some(Tab::ALL[n]);
                 }
             }
@@ -3781,35 +3943,20 @@ fn signed_in_form(ui: &mut egui::Ui, f: &mut AccountForm, me: &account::Me, key:
             todo = Some(AccountDo::RetryLink);
         }
     });
-    if let Some(offer) = &me.supporter {
+    if me.supporter.is_some() {
         ui.add_space(S2);
         card(ui, |ui| {
-            ui.label(caps("Support GameRoo"));
+            ui.label(caps("Supporter"));
             ui.add_space(2.0);
-            let tiers = if offer.tiers == 1 { "+1 queue tier".to_owned() } else { format!("+{} queue tiers", offer.tiers) };
-            let said = format!("Each {} gives your account {tiers}, kept for good, and {} credits in game. Buy as many as you like.", offer.price(1), thousands(offer.credits));
+            let said = match me.supporter_tiers {
+                0 => "Support GameRoo to move up the queue when a server is full.".to_owned(),
+                1 => "You have 1 supporter tier: it moves you up the queue when a server is full. Thank you!".to_owned(),
+                n => format!("You have {n} supporter tiers: they move you up the queue when a server is full. Thank you!"),
+            };
             ui.add(egui::Label::new(RichText::new(said).color(TEXT).small()).wrap());
-            if me.supporter_tiers > 0 {
-                let have = format!("You have {} supporter tier{}. Thank you!", me.supporter_tiers, if me.supporter_tiers == 1 { "" } else { "s" });
-                ui.label(RichText::new(have).color(ACCENT).small());
+            if ui.add(ghost("Open the Supporter tab")).clicked() {
+                todo = Some(AccountDo::Supporter);
             }
-            ui.add_space(S1 / 2.0);
-            let most = offer.max_quantity.max(1);
-            f.support_quantity = f.support_quantity.clamp(1, most);
-            ui.horizontal(|ui| {
-                if ui.add_enabled(f.support_quantity > 1, ghost("−")).clicked() {
-                    f.support_quantity -= 1;
-                }
-                ui.label(RichText::new(format!("× {}", f.support_quantity)).color(TEXT));
-                if ui.add_enabled(f.support_quantity < most, ghost("+")).clicked() {
-                    f.support_quantity += 1;
-                }
-                let go = ui.add_enabled(!busy, primary(&format!("Support · {}", offer.price(f.support_quantity)), 15.0)).on_hover_text("Opens the payment page in your browser");
-                if go.clicked() {
-                    todo = Some(AccountDo::Support(f.support_quantity));
-                }
-            });
-            ui.label(RichText::new("You pay on Stripe's page in your browser; the launcher never sees your card.").color(FAINT).small());
         });
     }
     ui.add_space(S3);
@@ -4083,7 +4230,7 @@ fn queue_panel(ui: &mut egui::Ui, w: &Waiter, prompt: bool, busy: bool, acts: &m
                         let tip = if p.guest {
                             "Guests go after every signed-in player. Sign in with a GameRoo account to move up."
                         } else {
-                            "Higher tiers go first: you earn a tier every 10 levels. Keep the launcher open to keep your place."
+                            "Higher tiers go first. You earn a tier every 10 levels, and one each time you support GameRoo (Supporter tab). Keep the launcher open to keep your place."
                         };
                         ui.add(egui::Label::new(RichText::new(tip).color(FAINT).small()).wrap());
                     }
@@ -4247,6 +4394,9 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(at));
             }
         }
+        if !self.tab_shown(self.tab) {
+            self.tab = Tab::Play;
+        }
         let busy = self.task.is_some();
         // Enter in a dialog confirms it; read before the dialog's field takes it.
         let enter = ctx.input(|i| i.key_pressed(Key::Enter) && i.modifiers.is_none());
@@ -4277,10 +4427,10 @@ impl eframe::App for App {
                     page(ui, |ui| {
                         self.update_banner(ui, &mut acts, busy);
                         self.banner(ui);
-                        if tab == Tab::Play {
-                            self.play_tab(ui, &mut acts, busy);
-                        } else {
-                            self.settings_tab(ui, &mut acts, busy);
+                        match tab {
+                            Tab::Play => self.play_tab(ui, &mut acts, busy),
+                            Tab::Supporter => self.supporter_tab(ui, &mut acts),
+                            _ => self.settings_tab(ui, &mut acts, busy),
                         }
                         ui.add_space(S4);
                     });

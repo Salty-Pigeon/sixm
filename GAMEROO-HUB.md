@@ -534,7 +534,15 @@ The `forge` resource and `sixm-server.exe` go into `%LOCALAPPDATA%\GameRooLaunch
 With a hub, the top bar has an account chip that shows **Sign in** or the player's display name. It opens the account panel:
 - **Signed out:** *Sign in* (email or display name, and password) or *Create account* (display name, email, password and confirm). Fields are checked as the player types, by the hub's own rules. Enter submits, Esc closes, and the passwords can be shown.
 - **Signed in:** the name and email, whether the SixM key is linked, change display name, change password, and sign out.
-- **Support**, when the hub takes supporter payments: what one costs and gives, how many to buy, and a button that opens the payment page in the browser. While the panel stays open the launcher asks the hub every few seconds, and says thanks once the tiers have come.
+- **Supporter**, when the hub takes supporter payments: the account's supporter tiers, and a button to the Supporter tab.
+
+### Supporter tab
+
+The fourth tab (Ctrl+4), shown with a hub that has accounts unless the hub has said it takes no payments:
+- It says first what supporting is for: a higher tier, so a higher place in the queue for a full server, on every server and for good. It also says that the same tier goes in joining order, and that a tier bought while waiting counts from the next time the player joins a queue.
+- Signed in, it shows the account's tier, where it comes from (level, supporting, staff) and the tier after the payment, a quantity, and the **Support** button that opens the payment page in the browser.
+- Signed out, it asks the player to sign in.
+- After the payment page opens, the launcher asks the hub every few seconds while the tab or the account panel is open, and says thanks once the tiers have come.
 
 How the session is kept:
 - The token is kept only in `%LOCALAPPDATA%\GameRooLauncher\account.bin`, encrypted with DPAPI for the current Windows user. It is never in `settings.json` or the log.
