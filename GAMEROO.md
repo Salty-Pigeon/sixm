@@ -40,6 +40,10 @@ no name over their head and no map marker here either). The ped keeps its
 collision, so it is still hit. GameRoo's Prop Hunt hides the props' bodies
 with it and draws an object (`props.create`) in their place.
 
+`ped.player_nameplate(id, on)` hides only another player's name over their
+head in this game; their ped and map marker stay. For a disguise: every
+client's script calls it. Held per resource, like the others.
+
 Not yet: seating a player in a vehicle (needs `ride.rs`'s seat protection),
 removing weapons and ammunition, blips and markers, a server-side death event.
 

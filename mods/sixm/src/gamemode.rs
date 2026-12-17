@@ -69,6 +69,8 @@ struct Holds {
     unseen: BTreeMap<Who, Guid>,
     /// When the hidden peds were last made invisible again.
     hidden_at: Option<Instant>,
+    /// `ped.player_nameplate`: whose name each resource hides, ped still shown.
+    nameless: BTreeMap<String, BTreeSet<u32>>,
 }
 
 /// Whose ped a resource hides: the local player's, or this game's copy of
@@ -128,6 +130,7 @@ static HOLDS: Mutex<Holds> = Mutex::new(Holds {
     hidden: BTreeMap::new(),
     unseen: BTreeMap::new(),
     hidden_at: None,
+    nameless: BTreeMap::new(),
 });
 
 fn holds() -> std::sync::MutexGuard<'static, Holds> {
@@ -406,6 +409,31 @@ pub fn hidden_players() -> BTreeSet<u32> {
         .collect()
 }
 
+/// `ped.player_nameplate(id, on)`: hides or shows another player's name over
+/// their head in this game only; their ped and map marker stay (a disguise).
+/// A hold per resource, like `set_hidden`, ended when the resource stops.
+pub fn set_nameless(owner: &str, id: u32, hidden: bool) -> Result<(), String> {
+    let mut h = holds();
+    if hidden {
+        let set = h.nameless.entry(owner.to_owned()).or_default();
+        if set.len() >= MAX_HIDDEN && !set.contains(&id) {
+            return Err(format!("at most {MAX_HIDDEN} hidden nameplates a resource"));
+        }
+        set.insert(id);
+    } else if let Some(set) = h.nameless.get_mut(owner) {
+        set.remove(&id);
+        if set.is_empty() {
+            h.nameless.remove(owner);
+        }
+    }
+    Ok(())
+}
+
+/// The other players whose name some resource hides here.
+pub fn nameless_players() -> BTreeSet<u32> {
+    holds().nameless.values().flatten().copied().collect()
+}
+
 /// What to do about hidden peds: `want` is everyone hidden and the ped each
 /// has now (None: none here), `unseen` the peds made invisible so far. Gives
 /// the peds to make invisible (a new ped at once, the rest when `again`) and
@@ -474,6 +502,7 @@ pub fn release(m: &Mod, owner: &str) {
         if h.hidden.remove(owner).is_some() {
             h.hidden_at = None;
         }
+        h.nameless.remove(owner);
         let f = h.frozen.remove(owner) && h.frozen.is_empty();
         let i = h.invincible.remove(owner) && h.invincible.is_empty();
         let l = h.noclip.remove(owner) && h.noclip.is_empty();
@@ -856,6 +885,7 @@ mod tests {
             hidden: BTreeMap::new(),
             unseen: BTreeMap::new(),
             hidden_at: None,
+            nameless: BTreeMap::new(),
         };
         h.frozen.insert("a".into());
         h.frozen.insert("b".into());
@@ -902,6 +932,26 @@ mod tests {
         assert!(set_hidden("hide-c", Who::Player(999_999), true).is_err());
         assert!(set_hidden("hide-c", Who::Player(910_000), true).is_ok(), "one already hidden is fine");
         holds().hidden.remove("hide-c");
+    }
+
+    #[test]
+    fn hiding_names_is_per_resource_and_bounded() {
+        set_nameless("name-a", 920_001, true).unwrap();
+        set_nameless("name-b", 920_001, true).unwrap();
+        assert!(nameless_players().contains(&920_001));
+        assert!(!hidden_players().contains(&920_001), "the ped is not hidden");
+        set_nameless("name-a", 920_001, false).unwrap();
+        assert!(nameless_players().contains(&920_001), "b still hides the name");
+        set_nameless("name-b", 920_001, false).unwrap();
+        assert!(!nameless_players().contains(&920_001));
+        assert!(!holds().nameless.contains_key("name-b"));
+        for id in 0..MAX_HIDDEN as u32 {
+            set_nameless("name-c", 930_000 + id, true).unwrap();
+        }
+        assert!(set_nameless("name-c", 999_998, true).is_err());
+        assert!(set_nameless("name-c", 930_000, true).is_ok(), "one already hidden is fine");
+        holds().nameless.remove("name-c");
+        assert!(!nameless_players().contains(&930_000));
     }
 
     #[test]
