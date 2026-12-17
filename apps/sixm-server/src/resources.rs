@@ -393,6 +393,7 @@ pub fn admin_key(admins: &Admins, key: &str, fluxer: Option<&larp_net::fluxer::A
 }
 
 /// The resources' thread, for the console.
+#[derive(Clone)]
 pub struct Resources {
     tx: mpsc::Sender<In>,
 }
