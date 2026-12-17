@@ -64,6 +64,10 @@ pub(crate) struct Me {
     /// What a supporter payment costs and gives, when the hub takes them.
     #[serde(default)]
     pub supporter: Option<Offer>,
+    /// The keys of servers outside the channel that the hub shows this
+    /// account: an admin's, for a beta server. An older hub says none.
+    #[serde(default)]
+    pub staff_servers: Vec<String>,
 }
 
 /// One supporter payment: its price (in the currency's smallest unit) and
@@ -455,6 +459,15 @@ impl Account {
     /// Signed in as a super admin (confirmed by the hub).
     pub fn super_admin(&self) -> bool {
         matches!(&self.who, Who::SignedIn(me) if me.super_admin)
+    }
+
+    /// The servers outside the channel the hub shows this signed-in account
+    /// (an admin's): their keys, the well-formed ones.
+    pub fn staff_servers(&self) -> Vec<String> {
+        match &self.who {
+            Who::SignedIn(me) => me.staff_servers.iter().filter(|k| super::format::valid_sha256(k)).take(super::live::MOST_STAFF).cloned().collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// May publish maps (a map maker or above).

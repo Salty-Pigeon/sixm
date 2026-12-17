@@ -108,6 +108,9 @@ pub struct Accounts {
     /// What a supporter payment costs and gives (`crate::supporter`), for
     /// `/v1/me`; None while the hub takes none.
     pub(crate) offer: Option<Value>,
+    /// The keys of the servers only staff are shown (the hub's
+    /// `extra_server_keys`: a beta server), for an admin's `/v1/me`.
+    pub(crate) staff_servers: Vec<String>,
 }
 
 impl Accounts {
@@ -123,6 +126,7 @@ impl Accounts {
             throttle: Mutex::new(Throttle::default()),
             registration_open,
             offer: None,
+            staff_servers: Vec::new(),
         })
     }
 
@@ -262,6 +266,8 @@ pub(crate) async fn signed_in(hub: &Arc<Hub>, headers: &HeaderMap) -> Result<(Us
 /// The account as its owner sees it.
 fn me(a: &Accounts, u: &User) -> Result<Value, Fail> {
     let (keys, level) = a.db(|db| Ok((db.keys(u.id)?, db.level(u.id)?)))?;
+    // Only an admin is told of the servers outside the channel.
+    let staff_servers: &[String] = if u.server_admin() { &a.staff_servers } else { &[] };
     Ok(json!({
         "id": u.id,
         "display_name": u.display_name,
@@ -277,6 +283,7 @@ fn me(a: &Accounts, u: &User) -> Result<Value, Fail> {
         "supporter": a.offer,
         "next_tier_level": accounts::next_tier_level(level),
         "linked_keys": keys,
+        "staff_servers": staff_servers,
     }))
 }
 

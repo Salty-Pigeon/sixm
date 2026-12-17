@@ -134,11 +134,18 @@ fn host_of(join: &str) -> Option<&str> {
 /// `manifest`'s servers, and the payload is a good listing. What it says is
 /// read from the signed payload, not from the hub's copy.
 pub fn verify_live(entry: &LiveEntry, manifest: &Channel) -> Result<LiveServer, Error> {
+    if manifest.server_by_key(&entry.key.to_ascii_lowercase()).is_none() {
+        return Err(Error::Live("not one of the channel's servers".to_owned()));
+    }
+    verify_signed(entry)
+}
+
+/// `entry`, if its payload is signed by its key and is a good listing. This
+/// says nothing of whose key it is: the caller decides which keys it trusts
+/// (the manifest's servers, or the ones a hub names to its staff).
+pub fn verify_signed(entry: &LiveEntry) -> Result<LiveServer, Error> {
     let fail = |why: &str| Error::Live(why.to_owned());
     let key = entry.key.to_ascii_lowercase();
-    if manifest.server_by_key(&key).is_none() {
-        return Err(fail("not one of the channel's servers"));
-    }
     if entry.payload.len() > 64 * 1024 || !larp_net::identity::verify(&key, entry.payload.as_bytes(), &entry.sig) {
         return Err(fail("not signed by its key"));
     }
