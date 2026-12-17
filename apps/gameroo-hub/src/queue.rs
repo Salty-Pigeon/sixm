@@ -482,9 +482,10 @@ struct Asked {
 }
 
 /// `POST /v1/game/queue {free, players: [key, ...]}`, signed as the other
-/// game routes: `{admit: [{key, left}], queued, hold, staff}`. `admit` is
-/// every key the server should hold a slot for, with the seconds each has
-/// left; `staff`, the keys of the hub's admins.
+/// game routes: `{admit: [{key, left}], queued, hold, staff, orders}`. `admit`
+/// is every key the server should hold a slot for, with the seconds each has
+/// left; `staff`, the keys of the hub's admins; `orders`, what a super admin
+/// ordered of the server since it last asked.
 pub async fn serve(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
     let server = match crate::game::admit(&hub, peer, &method, &uri, &headers, &body) {
         Ok(k) => k,
@@ -501,7 +502,9 @@ pub async fn serve(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<S
         Ok(s) => s,
         Err(r) => return r,
     };
-    reply(StatusCode::OK, json!({ "admit": admit, "queued": queued, "hold": HOLD, "staff": staff }))
+    // What a super admin ordered of this server since it last asked (`crate::orders`).
+    let orders = hub.orders.take(&server, now());
+    reply(StatusCode::OK, json!({ "admit": admit, "queued": queued, "hold": HOLD, "staff": staff, "orders": orders }))
 }
 
 #[cfg(test)]
