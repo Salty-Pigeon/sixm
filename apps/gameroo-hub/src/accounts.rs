@@ -96,6 +96,24 @@ const MIGRATIONS: &[&str] = &[
     );",
     // 6: tiers staff give an account on top of the ones its level earns.
     "ALTER TABLE users ADD COLUMN tier_bonus INTEGER NOT NULL DEFAULT 0;",
+    // 7: supporters: the tiers an account bought, and each payment (kept
+    // when its account is deleted: no foreign key).
+    "ALTER TABLE users ADD COLUMN supporter_tiers INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE purchases (
+        id INTEGER PRIMARY KEY,
+        checkout TEXT NOT NULL UNIQUE,
+        payment TEXT NOT NULL DEFAULT '',
+        user_id INTEGER NOT NULL,
+        tiers INTEGER NOT NULL,
+        credits INTEGER NOT NULL,
+        amount INTEGER NOT NULL,
+        currency TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'paid',
+        created INTEGER NOT NULL,
+        updated INTEGER NOT NULL
+    );
+    CREATE INDEX purchases_payment ON purchases(payment);
+    CREATE INDEX purchases_user ON purchases(user_id);",
 ];
 
 /// A tier is earned every this many levels.
@@ -104,15 +122,18 @@ pub const LEVELS_PER_TIER: u64 = 10;
 pub const TIER_CAP: u32 = 10;
 /// The most tiers staff may give an account on top.
 pub const MAX_TIER_BONUS: u32 = 20;
+/// The most bought tiers counted for an account (a bound, not a price list).
+pub const MAX_SUPPORTER_TIERS: u32 = 100_000;
 
 /// The tiers `level` earns: one every [`LEVELS_PER_TIER`] levels, up to [`TIER_CAP`].
 pub fn level_tier(level: u64) -> u32 {
     (level / LEVELS_PER_TIER).min(TIER_CAP as u64) as u32
 }
 
-/// An account's tier: what its level earns, and what staff gave on top.
-pub fn tier(level: u64, bonus: u32) -> u32 {
-    level_tier(level) + bonus.min(MAX_TIER_BONUS)
+/// An account's tier: what its level earns, and `extra` on top (what staff
+/// gave and what it bought: [`User::extra_tiers`]).
+pub fn tier(level: u64, extra: u32) -> u32 {
+    level_tier(level) + extra.min(MAX_TIER_BONUS + MAX_SUPPORTER_TIERS)
 }
 
 /// The level at which the next tier comes, if levels earn any more.
@@ -250,9 +271,16 @@ pub struct User {
     pub role: Role,
     /// Tiers staff gave on top of the ones its level earns.
     pub tier_bonus: u32,
+    /// Tiers it bought as a supporter.
+    pub supporter_tiers: u32,
 }
 
 impl User {
+    /// The tiers on top of the ones its level earns: staff's and bought.
+    pub fn extra_tiers(&self) -> u32 {
+        self.tier_bonus + self.supporter_tiers
+    }
+
     /// May publish maps into the official servers' pools.
     pub fn publishes_maps(&self) -> bool {
         self.role >= Role::Mapper
@@ -297,8 +325,16 @@ pub struct Linked {
     pub display_name: String,
     /// An admin or super admin: an admin on the server asking.
     pub admin: bool,
-    /// Tiers staff gave on top of the ones its level earns.
+    /// Tiers on top of the ones its level earns: staff's and bought, added.
     pub tier_bonus: u32,
+}
+
+/// A supporter payment taken back: whose, and what went with it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refunded {
+    pub user: i64,
+    pub tiers: u32,
+    pub credits: i64,
 }
 
 /// A session, for the admin's `user show`.
@@ -310,7 +346,7 @@ pub struct Session {
     pub label: String,
 }
 
-const USER_COLUMNS: &str = "id, display_name, email, created, updated, disabled, super_admin, role, tier_bonus";
+const USER_COLUMNS: &str = "id, display_name, email, created, updated, disabled, super_admin, role, tier_bonus, supporter_tiers";
 
 fn user_row(r: &rusqlite::Row) -> rusqlite::Result<User> {
     Ok(User {
@@ -323,7 +359,13 @@ fn user_row(r: &rusqlite::Row) -> rusqlite::Result<User> {
         super_admin: r.get::<_, i64>(6)? != 0,
         role: Role::of(r.get::<_, i64>(6)? != 0, &r.get::<_, String>(7)?),
         tier_bonus: bonus(r.get(8)?),
+        supporter_tiers: bought(r.get(9)?),
     })
+}
+
+/// Stored bought tiers, within what is counted.
+fn bought(n: i64) -> u32 {
+    n.clamp(0, MAX_SUPPORTER_TIERS as i64) as u32
 }
 
 /// A stored tier bonus, within what staff may give.
@@ -416,7 +458,7 @@ impl Db {
         let login = login.trim();
         let (column, value) = if login.contains('@') { ("email", login.to_lowercase()) } else { ("display_key", display_key(login)) };
         self.conn
-            .query_row(&format!("SELECT {USER_COLUMNS}, password_hash FROM users WHERE {column} = ?1"), [value], |r| Ok((user_row(r)?, r.get(9)?)))
+            .query_row(&format!("SELECT {USER_COLUMNS}, password_hash FROM users WHERE {column} = ?1"), [value], |r| Ok((user_row(r)?, r.get(10)?)))
             .optional()
             .map_err(Fail::db)
     }
@@ -586,6 +628,13 @@ impl Db {
     /// balance.
     pub fn add_credits(&self, user: i64, delta: i64, at: u64) -> Result<i64, Fail> {
         let tx = self.conn.unchecked_transaction().map_err(Fail::db)?;
+        let next = self.credit(&tx, user, delta, at)?;
+        tx.commit().map_err(Fail::db)?;
+        Ok(next)
+    }
+
+    /// [`Db::add_credits`], inside `tx`.
+    fn credit(&self, tx: &rusqlite::Transaction, user: i64, delta: i64, at: u64) -> Result<i64, Fail> {
         let kept = self.profile(user)?;
         let mut data: serde_json::Value = kept.as_ref().and_then(|p| serde_json::from_str(&p.data).ok()).unwrap_or_else(|| serde_json::json!({}));
         let Some(obj) = data.as_object_mut() else {
@@ -605,8 +654,72 @@ impl Db {
             params![user, text, version as i64, at as i64],
         )
         .map_err(Fail::db)?;
-        tx.commit().map_err(Fail::db)?;
         Ok(next)
+    }
+
+    // ---- supporters ----
+
+    /// A supporter payment that came through: `tiers` bought tiers and
+    /// `credits` credits for `user`, once per `checkout` (the payment
+    /// service's id for it; it tells the hub more than once). False if this
+    /// one was already taken in. `payment` is what a refund will name.
+    #[allow(clippy::too_many_arguments)]
+    pub fn grant_purchase(&self, checkout: &str, payment: &str, user: i64, tiers: u32, credits: i64, amount: i64, currency: &str, at: u64) -> Result<bool, Fail> {
+        let tx = self.conn.unchecked_transaction().map_err(Fail::db)?;
+        if self.user(user)?.is_none() {
+            return Err(Fail::new(404, None, "no such account"));
+        }
+        let fresh = tx
+            .execute(
+                "INSERT OR IGNORE INTO purchases (checkout, payment, user_id, tiers, credits, amount, currency, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                params![checkout, payment, user, tiers, credits, amount, currency, at as i64],
+            )
+            .map_err(Fail::db)?
+            > 0;
+        if !fresh {
+            return Ok(false);
+        }
+        tx.execute("UPDATE users SET supporter_tiers = MIN(supporter_tiers + ?2, ?3), updated = ?4 WHERE id = ?1", params![user, tiers, MAX_SUPPORTER_TIERS, at as i64])
+            .map_err(Fail::db)?;
+        self.credit(&tx, user, credits, at)?;
+        tx.commit().map_err(Fail::db)?;
+        Ok(true)
+    }
+
+    /// A payment refunded or disputed: its tiers and credits are taken back
+    /// (never below 0), once. None if `payment` isn't a paid purchase's.
+    pub fn refund_purchase(&self, payment: &str, at: u64) -> Result<Option<Refunded>, Fail> {
+        if payment.is_empty() {
+            return Ok(None);
+        }
+        let tx = self.conn.unchecked_transaction().map_err(Fail::db)?;
+        let found = tx
+            .query_row("SELECT id, user_id, tiers, credits FROM purchases WHERE payment = ?1 AND state = 'paid'", [payment], |r| {
+                Ok((r.get::<_, i64>(0)?, Refunded { user: r.get(1)?, tiers: bought(r.get(2)?), credits: r.get(3)? }))
+            })
+            .optional()
+            .map_err(Fail::db)?;
+        let Some((id, back)) = found else { return Ok(None) };
+        tx.execute("UPDATE purchases SET state = 'refunded', updated = ?2 WHERE id = ?1", params![id, at as i64]).map_err(Fail::db)?;
+        // A deleted account has nothing left to take back.
+        if self.user(back.user)?.is_some() {
+            tx.execute("UPDATE users SET supporter_tiers = MAX(supporter_tiers - ?2, 0), updated = ?3 WHERE id = ?1", params![back.user, back.tiers, at as i64])
+                .map_err(Fail::db)?;
+            self.credit(&tx, back.user, -back.credits, at)?;
+        }
+        tx.commit().map_err(Fail::db)?;
+        Ok(Some(back))
+    }
+
+    /// What `user` has paid, all told: payments kept, and their smallest
+    /// currency units by currency.
+    pub fn purchases(&self, user: i64) -> Result<Vec<(String, u64, i64)>, Fail> {
+        let mut st = self
+            .conn
+            .prepare("SELECT currency, COUNT(*), SUM(amount) FROM purchases WHERE user_id = ?1 AND state = 'paid' GROUP BY currency ORDER BY currency")
+            .map_err(Fail::db)?;
+        let rows = st.query_map([user], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?.max(0) as u64, r.get(2)?))).map_err(Fail::db)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Fail::db)
     }
 
     /// When any of `user`'s sessions was last used (0: none).
@@ -724,11 +837,11 @@ impl Db {
     pub fn linked(&self, key: &str) -> Result<Option<Linked>, Fail> {
         self.conn
             .query_row(
-                "SELECT u.id, u.display_name, u.super_admin, u.role, u.tier_bonus FROM player_keys k JOIN users u ON u.id = k.user_id WHERE k.key = ?1 AND u.disabled = 0",
+                "SELECT u.id, u.display_name, u.super_admin, u.role, u.tier_bonus, u.supporter_tiers FROM player_keys k JOIN users u ON u.id = k.user_id WHERE k.key = ?1 AND u.disabled = 0",
                 [key],
                 |r| {
                     let role = Role::of(r.get::<_, i64>(2)? != 0, &r.get::<_, String>(3)?);
-                    Ok(Linked { account: r.get::<_, i64>(0)?.to_string(), display_name: r.get(1)?, admin: role >= Role::Admin, tier_bonus: bonus(r.get(4)?) })
+                    Ok(Linked { account: r.get::<_, i64>(0)?.to_string(), display_name: r.get(1)?, admin: role >= Role::Admin, tier_bonus: bonus(r.get(4)?) + bought(r.get(5)?) })
                 },
             )
             .optional()
@@ -951,7 +1064,7 @@ mod tests {
         }
         assert_eq!(tier(25, 3), 5);
         assert_eq!(tier(400, 2), TIER_CAP + 2, "what staff give goes on top of the cap");
-        assert_eq!(tier(1, 999), MAX_TIER_BONUS);
+        assert_eq!(tier(1, 999), 999);
         for (data, level) in [(r#"{"level":23}"#, 23), (r#"{"level":23.0}"#, 23), ("{}", 1), ("not json", 1), (r#"{"level":-4}"#, 1), (r#"{"level":"9"}"#, 1), (r#"{"level":0}"#, 1)] {
             assert_eq!(level_of(data), level, "{data}");
         }

@@ -226,7 +226,12 @@ fn user(config: &std::path::Path, action: UserAction) -> Result<(), String> {
             println!("disabled  {}", u.disabled);
             println!("role      {}", u.role.name());
             let level = db.level(u.id).map_err(|e| e.to_string())?;
-            println!("tier      {} (level {level} earns {}, bonus {})", accounts::tier(level, u.tier_bonus), accounts::level_tier(level), u.tier_bonus);
+            println!("tier      {} (level {level} earns {}, bonus {})", accounts::tier(level, u.extra_tiers()), accounts::level_tier(level), u.tier_bonus);
+            if u.supporter_tiers > 0 {
+                let paid = db.purchases(u.id).map_err(|e| e.to_string())?;
+                let paid = paid.iter().map(|(currency, n, amount)| format!("{n} payments, {:.2} {}", *amount as f64 / 100.0, currency.to_uppercase())).collect::<Vec<_>>().join("; ");
+                println!("supporter {} bought tiers ({paid})", u.supporter_tiers);
+            }
             for s in db.sessions(u.id).map_err(|e| e.to_string())? {
                 println!("session   made {}, last used {}, ends {}  {}", s.created, s.last_used, s.expires, s.label);
             }
@@ -284,7 +289,7 @@ fn user(config: &std::path::Path, action: UserAction) -> Result<(), String> {
             let u = find(&who)?;
             db.set_tier_bonus(u.id, bonus, t).map_err(|e| e.to_string())?;
             let level = db.level(u.id).map_err(|e| e.to_string())?;
-            println!("{}: tier bonus {bonus} (was {}); now tier {}.", u.display_name, u.tier_bonus, accounts::tier(level, bonus));
+            println!("{}: tier bonus {bonus} (was {}); now tier {}.", u.display_name, u.tier_bonus, accounts::tier(level, bonus + u.supporter_tiers));
         }
         UserAction::Rename { who, new } => {
             let u = find(&who)?;

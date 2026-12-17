@@ -200,7 +200,8 @@ All bodies and answers are JSON, and bodies are at most 4 KiB. An error is `{"er
 | `POST /v1/auth/register` | `{display_name, email, password, label?}` → `201 {token, user}`. `403` when registration is closed, `409` if the name or email is taken |
 | `POST /v1/auth/login` | `{login, password, label?}`, where `login` is the email or the display name, in any case → `{token, user}` |
 | `POST /v1/auth/logout` | Ends the current session |
-| `GET /v1/me` | `{id, display_name, email, created, level, tier, tier_bonus, next_tier_level, linked_keys: [{key, linked}]}`. Tiers are explained below |
+| `GET /v1/me` | `{id, display_name, email, created, level, tier, tier_bonus, supporter_tiers, supporter, next_tier_level, linked_keys: [{key, linked}]}`. Tiers and supporters are explained below |
+| `POST /v1/me/supporter/checkout` | `{quantity}` (1 to 100) → `{url}`: the Stripe page where the account pays. `404` when the hub takes no payments, `502` when Stripe can't be reached |
 | `POST /v1/me/display-name` | `{display_name}` → the account, as in `/v1/me` |
 | `POST /v1/me/password` | `{current, new}` → `{ok, sessions_ended}`. Every other session of the account ends. A wrong `current` is `403`, not `401` |
 | `GET /v1/me/key-challenge` | `{challenge, expires}`. One open challenge per account, for 5 minutes, used once |
@@ -212,7 +213,9 @@ All bodies and answers are JSON, and bodies are at most 4 KiB. An error is `{"er
 
 Tiers:
 - An account earns one tier for every 10 levels, up to tier 10 at level 100. The level is the one in its game progress (1 if it has none).
-- Staff can give an account bonus tiers on top, 0 to 20. `tier` is the two added together, and `tier_bonus` is the staff part.
+- Staff can give an account bonus tiers on top, 0 to 20: `tier_bonus`.
+- Each supporter payment adds bought tiers, with no upper limit that a player will meet: `supporter_tiers`.
+- `tier` is the three added together.
 - `next_tier_level` is the level that earns the next tier, or `null` at level 100 and above.
 
 Signing in:
@@ -240,6 +243,24 @@ Per IP:
 - sign-ins and account changes: 30 a minute, 20 at once;
 - new accounts: 12 an hour, 5 at once.
 
+### Supporters
+
+With a `[supporter]` table in `hub.toml`, a signed-in player can pay to support the hub. Each one bought gives the account bought tiers (1) and credits (5000), for the price set there (500 cents, `usd`). A player may buy as many as they like, up to 100 in one payment.
+
+How a payment goes:
+- The launcher's account panel and the website's account card both have a **Support** button. It asks `POST /v1/me/supporter/checkout` and opens the `url` it gets in the browser.
+- That page is Stripe Checkout. The hub never sees a card, and sends Stripe only the account's id, never its name or email.
+- Stripe then calls `POST /v1/stripe/webhook`. The hub checks the `Stripe-Signature` header against the webhook's signing secret, and takes events at most 5 minutes old.
+- On `checkout.session.completed` or `checkout.session.async_payment_succeeded` with `payment_status: paid`, the account gets its tiers and credits. Each checkout is counted once, however often Stripe tells of it.
+- On `charge.refunded` (a full refund) or `charge.dispute.created`, what that payment gave is taken back, never below 0. A part refund changes nothing.
+- Stripe sends the payer back to `/supporter/thanks` or `/supporter/cancelled`.
+
+`supporter` in `/v1/me` is `{price_cents, currency, tiers, credits, max_quantity}`, or `null` when the hub takes no payments. Credits reach a player in a game when their server next saves, as with credits from staff.
+
+Setting it up in Stripe: make a webhook endpoint for `https://<hub>/v1/stripe/webhook` with the four events above, and put its signing secret and an API key in `hub.toml`. A restricted key that may only write Checkout Sessions is enough.
+
+Each payment is a row in the `purchases` table of `accounts.db` (schema step 7): the checkout, the payment, the account, what it gave, the amount and whether it was refunded. The rows stay when an account is deleted.
+
 ### Game servers
 
 Official game servers keep players' progress on the hub. Only servers whose key is allowed (the same set as heartbeats: any live channel's `servers` plus `extra_server_keys`) may call these routes, and every request is signed by the server's identity key, the one in `sixm-server.key`.
@@ -254,7 +275,7 @@ The path is the one the hub sees, so the hub must be served at the root of its a
 
 | | |
 |---|---|
-| `POST /v1/game/lookup` | `{keys: [hex, ...]}` (at most 64) → `{players: {<key>: {account, display_name, admin, tier_bonus} or null}}`. `account` is the account id as a string, and `tier_bonus` is the tiers staff gave the account. Unlinked keys and disabled accounts are `null` |
+| `POST /v1/game/lookup` | `{keys: [hex, ...]}` (at most 64) → `{players: {<key>: {account, display_name, admin, tier_bonus} or null}}`. `account` is the account id as a string, and `tier_bonus` is the tiers on top of the ones its level earns: staff's and bought, added. Unlinked keys and disabled accounts are `null` |
 | `GET /v1/game/profile/<account>` | `{data, version}`. An account with no progress yet is `{data: {}, version: 0}`. `404` for no such account or a disabled one |
 | `PUT /v1/game/profile/<account>` | `{data, version}`, where `version` is the one the server loaded → `{version}` (one higher). `data` must be a JSON object of at most 64 KiB. `409 {error, data, version}` with the hub's copy if someone else wrote first |
 
@@ -386,7 +407,18 @@ max_file_mib = 128
 accounts = true                  # player accounts; false: the account routes answer 404
 registration_open = true         # false: no new accounts (sign-in still works)
 community_webhook = "https://discord.com/api/webhooks/<id>/<token>"   # told of each new community map; omit to tell nobody
+
+[supporter]                      # supporter payments (Supporters, above); omit to take none
+stripe_secret_key = "sk_live_..."        # or a restricted key, rk_live_...
+stripe_webhook_secret = "whsec_..."      # the signing secret of the webhook for /v1/stripe/webhook
+public_url = "https://hub.example"       # this hub's address: where Stripe sends the payer back
+price_cents = 500                        # what one costs
+currency = "usd"
+tiers = 1                                # what one gives
+credits = 5000
 ```
+
+`hub.toml` holds the Stripe keys, so only the hub's own user should be able to read it.
 
 ## The `gameroo-hub` binary
 
@@ -502,6 +534,7 @@ The `forge` resource and `sixm-server.exe` go into `%LOCALAPPDATA%\GameRooLaunch
 With a hub, the top bar has an account chip that shows **Sign in** or the player's display name. It opens the account panel:
 - **Signed out:** *Sign in* (email or display name, and password) or *Create account* (display name, email, password and confirm). Fields are checked as the player types, by the hub's own rules. Enter submits, Esc closes, and the passwords can be shown.
 - **Signed in:** the name and email, whether the SixM key is linked, change display name, change password, and sign out.
+- **Support**, when the hub takes supporter payments: what one costs and gives, how many to buy, and a button that opens the payment page in the browser. While the panel stays open the launcher asks the hub every few seconds, and says thanks once the tiers have come.
 
 How the session is kept:
 - The token is kept only in `%LOCALAPPDATA%\GameRooLauncher\account.bin`, encrypted with DPAPI for the current Windows user. It is never in `settings.json` or the log.

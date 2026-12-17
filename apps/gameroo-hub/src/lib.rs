@@ -15,5 +15,6 @@ pub mod maps;
 pub mod page;
 pub mod queue;
 pub mod serve;
+pub mod supporter;
 
 pub use config::Config;

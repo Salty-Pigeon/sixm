@@ -50,6 +50,8 @@ pub(crate) enum Class {
     Queue,
     /// A game server's signed request (also limited per server key).
     Game,
+    /// The payment service telling of a payment.
+    Webhook,
 }
 
 impl Class {
@@ -64,6 +66,7 @@ impl Class {
             Class::Register => (0.2, 5.0),
             Class::Queue => (120.0, 60.0),
             Class::Game => (1800.0, 600.0),
+            Class::Webhook => (600.0, 300.0),
         }
     }
 }
@@ -201,7 +204,10 @@ impl Hub {
     pub fn new(config: Config) -> Result<Hub, String> {
         let proxies = config.proxies()?;
         let admin_hash = unhex32(&config.admin_token_sha256).ok_or("admin_token_sha256: 64 hex digits")?;
-        let accounts = if config.accounts { Some(Accounts::open(&config.data_dir, config.registration_open)?) } else { None };
+        let mut accounts = if config.accounts { Some(Accounts::open(&config.data_dir, config.registration_open)?) } else { None };
+        if let (Some(a), Some(s)) = (&mut accounts, &config.supporter) {
+            a.offer = Some(crate::supporter::offer(s));
+        }
         let maps = if config.accounts { Some(crate::maps::Maps::open(&config.data_dir)?) } else { None };
         let community = if config.accounts { Some(crate::community::Community::open(&config.data_dir)?) } else { None };
         let hub = Hub {
@@ -428,6 +434,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/v1/staff/users/{id}/role", post(admin::set_role).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
         .route("/v1/staff/users/{id}/credits", post(admin::add_credits).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
         .route("/v1/staff/users/{id}/tier-bonus", post(admin::set_tier_bonus).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
+        .route("/v1/me/supporter/checkout", post(crate::supporter::checkout).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
+        .route("/v1/stripe/webhook", post(crate::supporter::webhook).layer(DefaultBodyLimit::max(crate::supporter::MAX_EVENT)))
+        .route("/supporter/thanks", get(crate::supporter::thanks))
+        .route("/supporter/cancelled", get(crate::supporter::cancelled))
         .route("/v1/queue/place", get(crate::queue::place).delete(crate::queue::leave))
         .route("/v1/queue/{server}", post(crate::queue::join).layer(DefaultBodyLimit::max(crate::queue::MAX_JOIN_BODY)))
         .route("/v1/game/queue", post(crate::queue::serve).layer(DefaultBodyLimit::max(crate::queue::MAX_SERVER_BODY)))

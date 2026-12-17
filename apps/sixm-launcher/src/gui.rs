@@ -550,6 +550,11 @@ struct AccountForm {
     focus: bool,
     /// The display name field has been filled with the current name.
     name_filled: bool,
+    /// How many supporter payments to buy at once (0: not chosen, one).
+    support_quantity: u32,
+    /// A payment page was opened: when, when the account was last asked
+    /// after, and the bought tiers it had then.
+    support_wait: Option<(Instant, Instant, u32)>,
 }
 
 impl AccountForm {
@@ -573,6 +578,7 @@ enum AccountDo {
     Password,
     SignOut,
     RetryLink,
+    Support(u32),
     Mode(bool),
     Close,
 }
@@ -998,7 +1004,43 @@ impl App {
         let outcomes = a.poll();
         let working = a.busy.is_some() || a.key == KeyLink::Linking;
         let name = a.name().map(str::to_owned);
+        let bought = match &a.who {
+            Who::SignedIn(me) => me.supporter_tiers,
+            _ => 0,
+        };
+        // After a payment page was opened: ask after the account now and
+        // then, while its panel is open, until the tiers have come.
+        if let Some((since, asked, had)) = self.form.support_wait {
+            if bought != had || since.elapsed() > Duration::from_secs(20 * 60) {
+                self.form.support_wait = None;
+                if bought > had {
+                    let said = format!("Thank you! You now have {bought} supporter tier{}.", if bought == 1 { "" } else { "s" });
+                    self.form.done = Some(said.clone());
+                    self.note(Tone::Good, said);
+                }
+            } else if self.account_open {
+                if asked.elapsed() > Duration::from_secs(6) && a.busy.is_none() {
+                    a.check();
+                    self.form.support_wait = Some((since, Instant::now(), had));
+                }
+                ctx.request_repaint_after(Duration::from_secs(1));
+            }
+        }
         for o in outcomes {
+            if o.op == Op::Support {
+                match o.result.and_then(|url| open_url(&url).map_err(|message| account::ApiError { status: 0, field: None, message })) {
+                    Ok(()) => {
+                        self.form.error = None;
+                        self.form.done = Some("The payment page is open in your browser. Your tiers and credits show here within a minute of paying.".into());
+                        self.form.support_wait = Some((Instant::now(), Instant::now(), bought));
+                    }
+                    Err(e) => {
+                        self.form.done = None;
+                        self.form.error = Some((e.field, e.message));
+                    }
+                }
+                continue;
+            }
             match o.result {
                 Ok(note) => {
                     self.form.error = None;
@@ -1017,7 +1059,7 @@ impl App {
                             self.form.create = false;
                             self.form.password_open = false;
                         }
-                        Op::Check => {}
+                        Op::Check | Op::Support => {}
                     }
                     if !note.is_empty() {
                         self.form.done = Some(note.clone());
@@ -3500,6 +3542,7 @@ impl App {
                             Some(Op::Register) => "Creating your account…",
                             Some(Op::Rename) => "Saving your name…",
                             Some(Op::Password) => "Changing your password…",
+                            Some(Op::Support) => "Opening the payment page…",
                             _ => "Working…",
                         };
                         ui.label(RichText::new(what).color(MUTED).small());
@@ -3528,6 +3571,7 @@ impl App {
             AccountDo::Password => a.change_password(f.current.clone(), f.new_password.clone()),
             AccountDo::SignOut => a.sign_out(),
             AccountDo::RetryLink => a.retry_link(),
+            AccountDo::Support(n) => a.support(n),
             AccountDo::Mode(create) => {
                 f.create = create;
                 f.error = None;
@@ -3665,6 +3709,19 @@ fn signed_out_form(ui: &mut egui::Ui, f: &mut AccountForm, working: Option<Op>) 
 }
 
 
+/// `n` with thousands apart: 5,000.
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// The hub's error that isn't about one of `fields` (they show it themselves).
 fn general_error(ui: &mut egui::Ui, error: &Option<(Option<String>, String)>, fields: &[&str]) {
     if let Some((field, m)) = error
@@ -3689,7 +3746,7 @@ fn signed_in_form(ui: &mut egui::Ui, f: &mut AccountForm, me: &account::Me, key:
             ui.label(display_name(&me.display_name, 28.0).color(TEXT));
             ui.label(RichText::new(&me.email).color(MUTED).small());
             if let Some(tier) = me.tier_text() {
-                ui.label(RichText::new(tier).color(ACCENT).small()).on_hover_text("A tier every 10 levels. On a full server, higher tiers are let in first.");
+                ui.label(RichText::new(tier).color(ACCENT).small()).on_hover_text("A tier every 10 levels, and one for each time you support GameRoo. On a full server, higher tiers are let in first.");
             }
             let pcs = match me.linked_keys.len() {
                 0 => "no linked PCs".to_owned(),
@@ -3724,6 +3781,37 @@ fn signed_in_form(ui: &mut egui::Ui, f: &mut AccountForm, me: &account::Me, key:
             todo = Some(AccountDo::RetryLink);
         }
     });
+    if let Some(offer) = &me.supporter {
+        ui.add_space(S2);
+        card(ui, |ui| {
+            ui.label(caps("Support GameRoo"));
+            ui.add_space(2.0);
+            let tiers = if offer.tiers == 1 { "+1 queue tier".to_owned() } else { format!("+{} queue tiers", offer.tiers) };
+            let said = format!("Each {} gives your account {tiers}, kept for good, and {} credits in game. Buy as many as you like.", offer.price(1), thousands(offer.credits));
+            ui.add(egui::Label::new(RichText::new(said).color(TEXT).small()).wrap());
+            if me.supporter_tiers > 0 {
+                let have = format!("You have {} supporter tier{}. Thank you!", me.supporter_tiers, if me.supporter_tiers == 1 { "" } else { "s" });
+                ui.label(RichText::new(have).color(ACCENT).small());
+            }
+            ui.add_space(S1 / 2.0);
+            let most = offer.max_quantity.max(1);
+            f.support_quantity = f.support_quantity.clamp(1, most);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(f.support_quantity > 1, ghost("−")).clicked() {
+                    f.support_quantity -= 1;
+                }
+                ui.label(RichText::new(format!("× {}", f.support_quantity)).color(TEXT));
+                if ui.add_enabled(f.support_quantity < most, ghost("+")).clicked() {
+                    f.support_quantity += 1;
+                }
+                let go = ui.add_enabled(!busy, primary(&format!("Support · {}", offer.price(f.support_quantity)), 15.0)).on_hover_text("Opens the payment page in your browser");
+                if go.clicked() {
+                    todo = Some(AccountDo::Support(f.support_quantity));
+                }
+            });
+            ui.label(RichText::new("You pay on Stripe's page in your browser; the launcher never sees your card.").color(FAINT).small());
+        });
+    }
     ui.add_space(S3);
     let mut focus = std::mem::take(&mut f.focus);
     let mut entered = false;
