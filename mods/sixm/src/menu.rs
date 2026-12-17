@@ -1337,7 +1337,7 @@ pub fn tick(m: &Mod) {
     if keys::pressed(m,keys::Action::Menu) && !recovery && !naming && !choosing_keys()
         && (is_open() || !crate::resources::resource_typing()) {
         if crate::launcher_only::LOCKED {
-            // GameRoo: the key opens SixM's settings; servers come from the launcher.
+            // GameRoo: the key opens FasterMP's settings; servers come from the launcher.
             console::set_open(false);
             if is_open() {
                 set_open(m, false);

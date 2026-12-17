@@ -1,6 +1,6 @@
-# GameRoo: a fork of SixM
+# GameRoo: a fork of FasterMP
 
-GameRoo is built on **[SixM](https://github.com/traidy2222/sixm)**, the
+GameRoo is built on **[FasterMP](https://github.com/traidy2222/FasterMP)** (formerly SixM), the
 multiplayer mod by traidy2222 and its contributors. Nearly everything here is
 their work: the netcode, the client mod, the server and its scripting. This
 fork adds a few script functions for GameRoo's gamemodes, a launcher, and a
@@ -18,7 +18,7 @@ SixM installs and never replaces them.
 |---|---|---|
 | Mod file | `%LOCALAPPDATA%\larp\mods\sixm.dll` | `%LOCALAPPDATA%\larp\mods-gameroo\sixm.dll` |
 | Launcher settings | `%LOCALAPPDATA%\SixMLauncher` | `%LOCALAPPDATA%\GameRooLauncher` |
-| Updates from | traidy2222/sixm releases, upstream key | Salty-Pigeon/sixm releases, our key |
+| Updates from | traidy2222/FasterMP releases, upstream key | Salty-Pigeon/sixm releases, our key |
 
 The file keeps the name `sixm.dll`: the bundled host (`sixm_host.dll`, pinned
 upstream) loads a client of that name only. The launcher passes our folder to
@@ -135,6 +135,6 @@ a list.
 
 GPL-3.0-or-later, as SixM. The source of every build given to players is
 published here. SixM is by traidy2222 and its contributors
-(https://github.com/traidy2222/sixm); GameRoo's changes are listed in this
+(https://github.com/traidy2222/FasterMP); GameRoo's changes are listed in this
 file and in the git history. GameRoo is independent, and is not affiliated
 with Rockstar Games, Take-Two Interactive or FiveM.

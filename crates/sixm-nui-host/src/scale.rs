@@ -98,7 +98,7 @@ fn menu_zoom((w, h): (i32, i32), raster: f64, overlay: bool) -> Option<f64> {
 
 /// GameRoo fork: a resource's page, laid out in CSS pixels for 1080p, is as
 /// big on the screen at any resolution: the same 1080p-relative zoom as
-/// SixM's pages, without their console-fit rule.
+/// FasterMP's pages, without their console-fit rule.
 fn resource_zoom(client: (i32, i32), raster: f64) -> Option<f64> {
     menu_zoom(client, raster, false)
 }
@@ -112,14 +112,14 @@ fn overlay_fits((w, h): (i32, i32), scale: f64) -> bool {
 }
 
 /// GameRoo fork: the player's interface size (`ui size` in the F8 console,
-/// kept in `ui-scale.txt`) applies to SixM's pages and resources' pages too. `percent` is from
+/// kept in `ui-scale.txt`) applies to FasterMP's pages and resources' pages too. `percent` is from
 /// that file; anything unreadable or out of 50..=250 counts as 100.
 fn with_player_size(zoom: f64, percent: Option<u32>) -> f64 {
     let p = percent.filter(|p| (50..=250).contains(p)).unwrap_or(100);
     (zoom * f64::from(p) / 100.0).clamp(0.25, 5.0)
 }
 
-/// SixM's data folder, where `ui-scale.txt` lives.
+/// FasterMP's data folder, where `ui-scale.txt` lives.
 fn data_dir() -> Option<std::path::PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA")?;
     Some(std::path::PathBuf::from(local).join("larp").join("mods-data").join("sixm"))
@@ -143,7 +143,7 @@ const REREAD: std::time::Duration = std::time::Duration::from_secs(2);
 pub struct MenuScale {
     controller: ICoreWebView2Controller3,
     overlay: bool,
-    /// SixM's own pages and resources' pages both take the 1080p-relative
+    /// FasterMP's own pages and resources' pages both take the 1080p-relative
     /// zoom (GameRoo fork: resources' pages used to keep only WebView2's
     /// monitor scale, so a page made for 1080p was small at 1440p and 4K),
     /// and both take the player's size.
@@ -219,7 +219,7 @@ impl MenuScale {
     }
 
     /// Writes what was chosen once, for working out a wrong size
-    /// (`nui-scale.txt` for SixM's pages, `nui-scale-resource.txt` for a
+    /// (`nui-scale.txt` for FasterMP's pages, `nui-scale-resource.txt` for a
     /// resource's, beside `ui-scale.txt`).
     fn note(&mut self, client: (i32, i32), raster: f64, zoom: f64) {
         if self.noted {

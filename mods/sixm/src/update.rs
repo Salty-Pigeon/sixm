@@ -24,7 +24,7 @@ mod policy;
 #[path = "update_server.rs"]
 pub mod server;
 
-/// The upstream SixM build this fork is based on. It is sent to servers on
+/// The upstream FasterMP build this fork is based on. It is sent to servers on
 /// joining (for their oldest-build check), so it stays upstream's number:
 /// kept equal to `larp_net::BUILD`.
 pub const BUILD: u32 = 194;

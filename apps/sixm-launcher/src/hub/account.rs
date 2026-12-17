@@ -1,5 +1,5 @@
 //! A GameRoo account, if the player wants one: sign in or create one on the
-//! hub, and the player's SixM key linked to it. Optional: Play never waits
+//! hub, and the player's FasterMP key linked to it. Optional: Play never waits
 //! for it, and nothing here stops the game.
 //!
 //! The session token is kept only in `account.bin`, encrypted for this
@@ -23,7 +23,7 @@ use crate::{BRAND, SETTINGS_FOLDER};
 /// list is the biggest).
 const ANSWER_LIMIT: u64 = 1024 * 1024;
 
-/// A SixM key linked to the account.
+/// A FasterMP key linked to the account.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub(crate) struct LinkedKey {
     pub key: String,
@@ -284,7 +284,7 @@ pub(crate) fn token_file(local: &Path) -> PathBuf {
     local.join(SETTINGS_FOLDER).join("account.bin")
 }
 
-/// The player's SixM key file, as the mod keeps it (`identity.key` in its
+/// The player's FasterMP key file, as the mod keeps it (`identity.key` in its
 /// data folder). Only ever read here.
 pub(crate) fn identity_file(local: &Path) -> PathBuf {
     local.join("larp").join("mods-data").join("sixm").join("identity.key")
@@ -382,7 +382,7 @@ pub(crate) enum Op {
     Support,
 }
 
-/// The SixM key's link to the account.
+/// The FasterMP key's link to the account.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum KeyLink {
     /// Not looked at yet.
@@ -516,7 +516,7 @@ impl Account {
     }
 
     /// Signs out here at once; the hub is told in the background. This PC's
-    /// SixM key is unlinked first, so whoever plays here next is a guest on
+    /// FasterMP key is unlinked first, so whoever plays here next is a guest on
     /// the servers, not this account.
     pub fn sign_out(&mut self) {
         let token = self.token.take();
@@ -560,7 +560,7 @@ impl Account {
         });
     }
 
-    /// Links the SixM key, if there is one and it isn't linked yet.
+    /// Links the FasterMP key, if there is one and it isn't linked yet.
     fn link(&mut self, me: &Me) {
         let Some(token) = self.token.clone() else { return };
         if matches!(self.key, KeyLink::Linking) {

@@ -2,7 +2,7 @@
 //! - the launcher leaves a ticket (`gameroo-launch.txt`, the time it started
 //!   the game) beside the server to join. A game started any other way is
 //!   told so and closed once its world is up, and joins nothing;
-//! - F8 opens SixM's settings, never the server browser (`menu`);
+//! - F8 opens FasterMP's settings, never the server browser (`menu`);
 //! - the console can't look for or join other servers (`lib.rs`); the
 //!   launcher's `join <address> <fingerprint>` still works.
 //!
@@ -110,7 +110,7 @@ pub fn console_refuses(command: &str, args: &[&str]) -> Option<&'static str> {
         "join" if args.len() != 2 => Some("On GameRoo, servers are joined from the GameRoo Launcher."),
         "join" if refused() => Some("Start GameRoo from the GameRoo Launcher."),
         "autojoin" if args.first() == Some(&"off") => Some("On GameRoo, the launcher's server is always joined."),
-        "menu" if args.first().is_none_or(|a| *a != "close") => Some("On GameRoo there is no server browser: F8 opens SixM's settings."),
+        "menu" if args.first().is_none_or(|a| *a != "close") => Some("On GameRoo there is no server browser: F8 opens FasterMP's settings."),
         _ => None,
     }
 }

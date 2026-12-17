@@ -17,7 +17,7 @@ mod vodka;
 
 /// The launcher's own release: a plain counter, raised for every launcher
 /// that goes out on the hub. A channel offering a higher one replaces it.
-pub const LAUNCHER_RELEASE: u32 = 26;
+pub const LAUNCHER_RELEASE: u32 = 27;
 
 /// Where `say!` also goes: the window's log, while a task runs from it.
 static SINK: std::sync::Mutex<Option<std::sync::mpsc::Sender<String>>> = std::sync::Mutex::new(None);
@@ -45,7 +45,7 @@ const RELEASE_KEY: &str = "68cedb2e4e3e7bea4e1b7e61ba2d13d7d50d207f1d19bd55116c3
 const BRAND: &str = "GameRoo Launcher";
 const SETTINGS_FOLDER: &str = "GameRooLauncher";
 /// The mods folder, in `LOCALAPPDATA\larp`, apart from plain larp's `mods`,
-/// so this fork's `sixm.dll` sits beside no other SixM. The file keeps its
+/// so this fork's `sixm.dll` sits beside no other FasterMP. The file keeps its
 /// name: the bundled host loads a client called `sixm.dll` and nothing else.
 const MODS_FOLDER: &str = "mods-gameroo";
 const JSON_LIMIT: u64 = 1024 * 1024;
@@ -318,7 +318,7 @@ fn plan(p: Profile, a: &Americas, local: &Path, adjacent: &Path) -> Result<Plan,
             .map_or_else(|| local.to_owned(), |root| root.join("Local"))
     });
     let d = local.join("larp");
-    // Our own folder, never another SixM's: `LARP_MODS` and the runner's
+    // Our own folder, never another FasterMP's: `LARP_MODS` and the runner's
     // options name the folder another launcher (or plain larp) uses, and our
     // `sixm.dll` there would replace theirs. Only an explicit choice moves it.
     let mods = path(p.mods).unwrap_or_else(|| d.join(MODS_FOLDER));
@@ -434,18 +434,18 @@ pub(crate) enum Launched {
     /// The game was already running, so nothing was changed; the server to
     /// join by hand, if one was asked for.
     AlreadyRunning(Option<String>),
-    /// The game is running and SixM has to be installed or updated first.
+    /// The game is running and FasterMP has to be installed or updated first.
     CloseToUpdate,
 }
 
-pub(crate) const CLOSE_TO_UPDATE: &str = "Close the game to update SixM, then press Play.";
+pub(crate) const CLOSE_TO_UPDATE: &str = "Close the game to update FasterMP, then press Play.";
 
 /// What Play does while the game runs.
 #[derive(Debug, PartialEq)]
 enum WhileRunning<'a> {
     /// Ask the running game to join (an official server: it has a pin).
     Join { server: &'a str, pin: &'a str },
-    /// SixM isn't installed, or isn't the build offered: the game holds the files.
+    /// FasterMP isn't installed, or isn't the build offered: the game holds the files.
     CloseToUpdate,
     /// Nothing to install and nothing the game can be asked to join.
     AlreadyRunning(Option<&'a str>),
@@ -530,7 +530,7 @@ fn play_while_running(mods: &Path, local: &Path, offered: Option<&str>, join: Op
     let installed = installed_sha(mods);
     Ok(match while_running(join, installed.as_deref(), offered) {
         WhileRunning::CloseToUpdate => {
-            say!("The game is running and SixM needs installing or updating: {CLOSE_TO_UPDATE}");
+            say!("The game is running and FasterMP needs installing or updating: {CLOSE_TO_UPDATE}");
             Launched::CloseToUpdate
         }
         WhileRunning::AlreadyRunning(server) => {
@@ -600,13 +600,13 @@ fn update(
         // one there (a lower release too, if the channel went back).
         Some(o) if old_hash.as_deref() == Some(o.client.file.sha256.as_str()) => {
             if have == o.client.release {
-                say!("SixM build {have} is up to date (GameRoo hub).");
+                say!("FasterMP build {have} is up to date (GameRoo hub).");
                 return Ok(());
             }
             old.clone().map(|dll| (o.client.release, dll))
         }
         Some(o) => {
-            say!("Downloading SixM build {} from the GameRoo hub...", o.client.release);
+            say!("Downloading FasterMP build {} from the GameRoo hub...", o.client.release);
             let mut told = 0;
             let got = hub::fetch::download(&o.hub, &o.client.file, &mut |done, total| {
                 let pct = (done * 100).checked_div(total).unwrap_or(100);
@@ -618,23 +618,23 @@ fn update(
             match got {
                 Ok(dll) => Some((o.client.release, dll)),
                 Err(e) if have > 0 => {
-                    say!("Update unavailable ({e}); keeping verified SixM build {have}.");
+                    say!("Update unavailable ({e}); keeping verified FasterMP build {have}.");
                     return Ok(());
                 }
-                Err(e) => return Err(format!("Could not verify the SixM download: {e}. No DLL was changed.")),
+                Err(e) => return Err(format!("Could not verify the FasterMP download: {e}. No DLL was changed.")),
             }
         }
         None => {
-            say!("Checking the signed SixM release...");
+            say!("Checking the signed FasterMP release...");
             match fetch(FROM, RELEASE_KEY, have) {
                 Ok(r) => r,
                 Err(e) if have > 0 => {
-                    say!("Update unavailable ({e}); keeping verified SixM build {have}.");
+                    say!("Update unavailable ({e}); keeping verified FasterMP build {have}.");
                     return Ok(());
                 }
                 Err(e) => {
                     return Err(format!(
-                        "Could not verify the SixM download: {e}. No DLL was changed."
+                        "Could not verify the FasterMP download: {e}. No DLL was changed."
                     ));
                 }
             }
@@ -671,7 +671,7 @@ fn update(
 /// The game runs under any of these runners.
 const RUNNERS: &[&str] = &["larp.exe", "vodka.exe"];
 /// Jobs VODKA starts as `vodka.exe <job>` that load neither the game nor
-/// SixM (`nvprofile` sets the driver profile, and can linger after VODKA
+/// FasterMP (`nvprofile` sets the driver profile, and can linger after VODKA
 /// updates): they don't count as the game running.
 const VODKA_HELPERS: &[&str] = &["nvprofile"];
 pub(crate) fn game_running() -> Result<bool, String> {
@@ -815,7 +815,7 @@ pub(crate) fn load_settings(file: &Path) -> Result<Profile, String> {
     if file.exists() { json(file) } else { Ok(Profile::default()) }
 }
 
-/// The SixM build the launcher installed in the usual mods folder, if any
+/// The FasterMP build the launcher installed in the usual mods folder, if any
 /// (what the window's status shows; a Neo profile keeps its own).
 pub(crate) fn installed_build(p: &Profile, local: &Path) -> Option<u32> {
     let mods = path(p.mods.clone()).unwrap_or_else(|| local.join("larp").join(MODS_FOLDER));
@@ -831,7 +831,7 @@ fn server_to_join(p: &Profile, o: &Opts) -> Option<String> {
     })
 }
 
-/// Installs or updates SixM and starts the game (or, with VODKA, its launcher).
+/// Installs or updates FasterMP and starts the game (or, with VODKA, its launcher).
 pub(crate) fn launch(mut p: Profile, settings: &Path, o: &Opts) -> Result<Launched, String> {
     let local = local_app_data()?;
     let join = server_to_join(&p, o);
@@ -1117,7 +1117,7 @@ mod tests {
                 "LARP_MODS":root.join("their mods")}}}}),
         };
         let got = plan(Profile::default(), &a, root, root).unwrap();
-        // Another SixM's mods folder is never ours.
+        // Another FasterMP's mods folder is never ours.
         assert_eq!(got.mods, root.join("larp").join(MODS_FOLDER));
         assert_eq!(got.larp, larp);
         assert_eq!(got.game, game);

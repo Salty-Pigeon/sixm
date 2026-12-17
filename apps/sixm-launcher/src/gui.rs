@@ -1896,7 +1896,7 @@ impl App {
                 self.connect();
                 let said = match &self.hub {
                     Some(h) => format!("Using the hub {} (channel {}).", h.url, h.channel),
-                    None => "No hub: SixM updates come from GitHub releases.".into(),
+                    None => "No hub: FasterMP updates come from GitHub releases.".into(),
                 };
                 self.note(Tone::Good, said);
             }
@@ -1969,8 +1969,8 @@ impl App {
                     ui.add_space(S1);
                 }
                 match self.build {
-                    Some(b) => pill(ui, GOOD, &format!("SixM build {b}")),
-                    None => pill(ui, FAINT, "SixM not installed"),
+                    Some(b) => pill(ui, GOOD, &format!("FasterMP build {b}")),
+                    None => pill(ui, FAINT, "FasterMP not installed"),
                 }
                 if let Some(h) = &self.hub {
                     match h.reachable() {
@@ -2082,7 +2082,7 @@ impl App {
         });
         ui.add(
             egui::Label::new(
-                RichText::new("Pick a server and press Play: the launcher installs or updates SixM, starts the game and joins.")
+                RichText::new("Pick a server and press Play: the launcher installs or updates FasterMP, starts the game and joins.")
                     .size(16.0)
                     .color(MUTED),
             )
@@ -2177,10 +2177,10 @@ impl App {
         }
         let vodka = self.is_vodka();
         if self.hub.is_none() {
-            ui.label(display("SixM for GameRoo", T_LABEL).color(ACCENT));
+            ui.label(display("FasterMP for GameRoo", T_LABEL).color(ACCENT));
             ui.label(display("Play GameRoo", T_HERO).color(TEXT));
             ui.add(
-                egui::Label::new(RichText::new("SixM with the GameRoo game modes, installed beside any other SixM.").size(16.0).color(MUTED))
+                egui::Label::new(RichText::new("FasterMP with the GameRoo game modes, installed beside any other FasterMP.").size(16.0).color(MUTED))
                     .wrap(),
             );
             ui.add_space(S4);
@@ -2224,7 +2224,7 @@ impl App {
             if play.on_hover_text("Enter").clicked() {
                 acts.push(Act::Task("Play", Opts::default()));
             }
-            let mut what = vec!["Installs or updates SixM".to_owned()];
+            let mut what = vec!["Installs or updates FasterMP".to_owned()];
             what.push(if vodka { "opens VODKA's launcher (press Start there)".into() } else { "starts the game".into() });
             let server = self.server.trim();
             if self.join && !server.is_empty() {
@@ -2417,7 +2417,7 @@ impl App {
                         ui.add(
                             egui::Label::new(
                                 RichText::new(
-                                    "On unless you untick it: VODKA loads GameRoo's SixM from this folder. Done once; \
+                                    "On unless you untick it: VODKA loads GameRoo's FasterMP from this folder. Done once; \
                                      VODKA's settings are backed up first, and your graphics, saves and shader cache \
                                      stay as they are.",
                                 )
@@ -2540,7 +2540,7 @@ impl App {
     fn hub_card(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         let Some(h) = &self.hub else {
             section(ui, "GameRoo hub", |_| {}, |ui| {
-                ui.label(RichText::new("No hub in this build: SixM updates come from GitHub releases, and PLAY has a server box.").color(MUTED));
+                ui.label(RichText::new("No hub in this build: FasterMP updates come from GitHub releases, and PLAY has a server box.").color(MUTED));
             });
             return;
         };
@@ -2616,7 +2616,7 @@ impl App {
                 };
                 let rows = [
                     ("Launcher", launcher),
-                    ("SixM", client),
+                    ("FasterMP", client),
                     ("Forge resource", installed(Kind::Forge, "forge/resource.toml")),
                     ("Forge server", installed(Kind::Server, "server/sixm-server.exe")),
                 ];
@@ -3499,7 +3499,7 @@ impl App {
                             None => "The game starts.".to_owned(),
                         };
                         let steps = [
-                            "GameRoo gets SixM ready and opens VODKA's launcher.".to_owned(),
+                            "GameRoo gets FasterMP ready and opens VODKA's launcher.".to_owned(),
                             "VODKA's launcher pops up: press START there.".to_owned(),
                             joins,
                         ];
@@ -3924,7 +3924,7 @@ fn general_error(ui: &mut egui::Ui, error: &Option<(Option<String>, String)>, fi
     }
 }
 
-/// Signed in: who, the SixM key, the name, the password, Sign out.
+/// Signed in: who, the FasterMP key, the name, the password, Sign out.
 fn signed_in_form(ui: &mut egui::Ui, f: &mut AccountForm, me: &account::Me, key: &KeyLink, working: Option<Op>) -> Option<AccountDo> {
     let mut todo = None;
     let busy = working.is_some();
@@ -3954,12 +3954,12 @@ fn signed_in_form(ui: &mut egui::Ui, f: &mut AccountForm, me: &account::Me, key:
     }
     ui.add_space(S2);
     card(ui, |ui| {
-        ui.label(caps("SixM key"));
+        ui.label(caps("FasterMP key"));
         ui.add_space(2.0);
         let (color, said) = match key {
             KeyLink::Linked => (GOOD, "Linked: game servers can show your display name.".to_owned()),
-            KeyLink::Linking | KeyLink::Unknown => (WARN, "Linking your SixM key…".to_owned()),
-            KeyLink::NoKey => (FAINT, "No SixM key on this PC yet. It is made the first time you play online, and linked at the next start.".to_owned()),
+            KeyLink::Linking | KeyLink::Unknown => (WARN, "Linking your FasterMP key…".to_owned()),
+            KeyLink::NoKey => (FAINT, "No FasterMP key on this PC yet. It is made the first time you play online, and linked at the next start.".to_owned()),
             KeyLink::Failed(e) => (BAD, format!("Not linked: {e}")),
         };
         ui.horizontal(|ui| {
@@ -4343,7 +4343,7 @@ fn server_card(ui: &mut egui::Ui, c: &Card, featured: bool, busy: bool, waiting:
                             let (label, tip) = match (waiting, queued) {
                                 (true, _) => ("In queue", "You have a place in this server's queue: the game starts when it's your turn".to_owned()),
                                 (_, true) => ("Join queue", format!("{} is full. Wait in its queue here: the launcher starts the game and joins when it's your turn", c.name)),
-                                _ => ("Play", format!("Installs or updates SixM, starts the game and joins {}", c.join)),
+                                _ => ("Play", format!("Installs or updates FasterMP, starts the game and joins {}", c.join)),
                             };
                             let text = if featured { 24.0 } else { 20.0 };
                             let play = ui

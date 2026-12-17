@@ -46,7 +46,7 @@ pub fn install_at(
 ) -> Result<PathBuf, String> {
     verify()?;
     install_bytes(dest, DLL, EXPECTED.trim(), game_is_running)?;
-    say!("SixM host verified: {}", dest.display());
+    say!("FasterMP host verified: {}", dest.display());
     Ok(dest.to_owned())
 }
 

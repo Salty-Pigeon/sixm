@@ -1,5 +1,5 @@
 //! The queue for a full official server (GAMEROO-HUB.md, Queues): the
-//! launcher takes a place with the player's SixM key, asks after it every
+//! launcher takes a place with the player's FasterMP key, asks after it every
 //! few seconds, and starts the game when the hub says a slot is held.
 //!
 //! Requests run on threads and their answers come back as messages, like the
@@ -171,7 +171,7 @@ pub(crate) struct Waiter {
 }
 
 impl Waiter {
-    /// Starts waiting for `card`'s server with the SixM key in `key_file`
+    /// Starts waiting for `card`'s server with the FasterMP key in `key_file`
     /// (made if this PC has none yet, as the game would at its first join).
     pub fn start(hub: String, key_file: PathBuf, card: Card) -> Waiter {
         let (tx, rx) = mpsc::channel();
@@ -187,7 +187,7 @@ impl Waiter {
         std::thread::spawn(move || {
             let joined = match Identity::load_or_create(&key_file) {
                 Ok(id) => join(&hub, &server, &id),
-                Err(e) => Err((0, format!("This PC's SixM key couldn't be read: {e}"))),
+                Err(e) => Err((0, format!("This PC's FasterMP key couldn't be read: {e}"))),
             };
             let _ = tx.send(Msg::Joined(joined));
         });

@@ -2,7 +2,7 @@
 
 GameRoo is a set of round-based multiplayer gamemodes played on GameRoo's own servers: Team Deathmatch, Gun Game, Trucks vs Bikes, Hot Potato, Ice Cream Man, TTT, Battle Royale and Prop Hunt. You install one launcher, pick a server and play.
 
-This repository holds everything the launcher installs on your PC, and the service behind it. GameRoo is a fork of [SixM](https://github.com/traidy2222/FasterMP), the multiplayer mod by traidy2222 and its contributors, and most of the code here is theirs. See [Built on SixM](#built-on-sixm).
+This repository holds everything the launcher installs on your PC, and the service behind it. GameRoo is a fork of [FasterMP](https://github.com/traidy2222/FasterMP) (formerly SixM), the multiplayer mod by traidy2222 and its contributors, and most of the code here is theirs. See [Built on FasterMP](#built-on-fastermp).
 
 ## Play
 
@@ -14,9 +14,9 @@ You need a Windows PC, the game, and a working Larp runner (Larp, Neo or VODKA).
 
 The launcher isn't signed by a Windows publisher yet, so Windows may say it doesn't know the app, and your browser may hold the download back. The download page shows the file's SHA-256. To check the file you got, run `Get-FileHash GameRoo-Launcher.exe` in PowerShell and compare.
 
-GameRoo installs beside any other SixM install and never replaces it. To remove it, delete the `GameRooLauncher` folder in `%LOCALAPPDATA%` and the Start menu shortcut.
+GameRoo installs beside any other FasterMP install and never replaces it. To remove it, delete the `GameRooLauncher` folder in `%LOCALAPPDATA%` and the Start menu shortcut.
 
-In the game: **T** opens chat, **F8** opens the settings (keys, voice, your name) and **F11** changes how far your voice carries. More in [playing](docs/players/playing.md), [commands](docs/players/commands.md), [troubleshooting](docs/players/troubleshooting.md) and [what is sent about you](docs/players/privacy.md). Those guides are SixM's, so where they describe installing by hand or a server browser, the launcher does that for you.
+In the game: **T** opens chat, **F8** opens the settings (keys, voice, your name) and **F11** changes how far your voice carries. More in [playing](docs/players/playing.md), [commands](docs/players/commands.md), [troubleshooting](docs/players/troubleshooting.md) and [what is sent about you](docs/players/privacy.md). Those guides are FasterMP's, so where they describe installing by hand or a server browser, the launcher does that for you.
 
 ## What you get
 
@@ -34,22 +34,22 @@ In the game: **T** opens chat, **F8** opens the settings (keys, voice, your name
 | Launcher | `apps/sixm-launcher` | The GameRoo window: servers, queue, account, Forge, settings and updates |
 | Hub | `apps/gameroo-hub` | The web service the launcher talks to: server list, updates, accounts, queues and maps |
 | Channel format | `crates/gameroo-channel` | The signed release manifest and the rules the launcher and hub share |
-| Mod | `mods/sixm` | SixM's client mod, with GameRoo's additions for its gamemodes |
-| Server | `apps/sixm-server` | SixM's game server, with accounts and queues from the hub |
+| Mod | `mods/sixm` | FasterMP's client mod, with GameRoo's additions for its gamemodes |
+| Server | `apps/sixm-server` | FasterMP's game server, with accounts and queues from the hub |
 
-- [GAMEROO.md](GAMEROO.md): how the fork differs from SixM, the launcher's command line, and version numbers.
+- [GAMEROO.md](GAMEROO.md): how the fork differs from FasterMP, the launcher's command line, and version numbers.
 - [GAMEROO-HUB.md](GAMEROO-HUB.md): the hub's API, the release manifest, accounts, queues and maps, and how to run a hub of your own.
-- [Architecture](docs/dev/architecture.md), [building](docs/dev/building.md) and [code map](docs/dev/code-map.md): SixM's developer guides, which apply to the mod and the server here.
+- [Architecture](docs/dev/architecture.md), [building](docs/dev/building.md) and [code map](docs/dev/code-map.md): FasterMP's developer guides, which apply to the mod and the server here.
 - [All guides on one page](docs/README.md).
 
-The GameRoo build joins GameRoo's servers only. To host your own server, write your own gamemode or play elsewhere, use [SixM](https://github.com/traidy2222/FasterMP): its [hosting guide](apps/sixm-server/HOSTING.md) and [modding guide](docs/modding/README.md) are in this tree too.
+The GameRoo build joins GameRoo's servers only. To host your own server, write your own gamemode or play elsewhere, use [FasterMP](https://github.com/traidy2222/FasterMP): its [hosting guide](apps/sixm-server/HOSTING.md) and [modding guide](docs/modding/README.md) are in this tree too.
 
-## Built on SixM
+## Built on FasterMP
 
-SixM is the multiplayer mod that makes all of this possible: the netcode, the client mod, the server and its Luau scripting are the work of traidy2222 and the SixM contributors. GameRoo adds the launcher, the hub, and some script functions and voice features for its gamemodes, and merges SixM's new work in as it is released. If you want multiplayer on your own terms, go to [SixM](https://github.com/traidy2222/FasterMP).
+FasterMP is the multiplayer mod that makes all of this possible: the netcode, the client mod, the server and its Luau scripting are the work of traidy2222 and the FasterMP contributors. GameRoo adds the launcher, the hub, and some script functions and voice features for its gamemodes, and merges FasterMP's new work in as it is released. If you want multiplayer on your own terms, go to [FasterMP](https://github.com/traidy2222/FasterMP).
 
 ## Licence
 
-GameRoo is [GPL-3.0-or-later](LICENSE), as SixM is. The source of every build given to players is published here. Some of SixM is ported from [GotTwoApples](https://github.com/TideOPL/GotTwoApples) by TideOPL. Empty-world HUD layouts also draw on [KeepMyHUD](https://github.com/neocromicon/KeepMyHUD) by neocromicon (MIT). All [third-party notices](docs/dev/attribution.md) and [credits](docs/CREDITS.md).
+GameRoo is [GPL-3.0-or-later](LICENSE), as FasterMP is. The source of every build given to players is published here. Some of FasterMP is ported from [GotTwoApples](https://github.com/TideOPL/GotTwoApples) by TideOPL. Empty-world HUD layouts also draw on [KeepMyHUD](https://github.com/neocromicon/KeepMyHUD) by neocromicon (MIT). All [third-party notices](docs/dev/attribution.md) and [credits](docs/CREDITS.md).
 
 GameRoo is independent and is not affiliated with Rockstar Games, Take-Two Interactive or FiveM.

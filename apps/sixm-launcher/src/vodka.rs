@@ -1,7 +1,7 @@
 //! VODKA: a LARP-based runner with a launcher of its own. That launcher keeps
 //! the player's settings (saves and shader cache folders, graphics, controls)
 //! and passes them to `vodka.exe` itself, so we don't start the game here.
-//! GameRoo's SixM (host and client) goes in our own folder; VODKA's "extra
+//! GameRoo's FasterMP (host and client) goes in our own folder; VODKA's "extra
 //! mods folder" (`paths.modsDir`, searched before its own `mods`) points
 //! there; and VODKA's launcher is opened for the player to press Play.
 //! VODKA's own `mods` folder is never touched.
@@ -114,7 +114,7 @@ fn point_at(config: &Path, folder: &Path) -> Result<(), String> {
         .map_err(|e| format!("Could not change VODKA's settings: {e}"))
 }
 
-/// Installs or updates GameRoo's SixM for VODKA and opens VODKA's launcher.
+/// Installs or updates GameRoo's FasterMP for VODKA and opens VODKA's launcher.
 pub(crate) fn launch(
     vodka: &Path,
     p: &Profile,
@@ -137,7 +137,7 @@ pub(crate) fn launch(
         .is_some_and(|d| same_folder(d, &mods));
     say!("VODKA's extra mods folder: {}", if pointed { "GameRoo's" } else { "not GameRoo's yet" });
     if settings.as_ref().is_some_and(|v| v["launch"]["disableNativeMods"] == Value::Bool(true)) {
-        say!("Warning: native mods are turned off in VODKA. Turn them on under Mods in VODKA's launcher, or SixM won't load.");
+        say!("Warning: native mods are turned off in VODKA. Turn them on under Mods in VODKA's launcher, or FasterMP won't load.");
     }
     if o.check {
         return Ok(Launched::Done);
@@ -147,7 +147,7 @@ pub(crate) fn launch(
     }
     let offer = hub::client_offer(p, local);
     if game_running()? {
-        // VODKA's game runs with the player's own LOCALAPPDATA, where SixM's data is.
+        // VODKA's game runs with the player's own LOCALAPPDATA, where FasterMP's data is.
         let join = join.filter(|_| !o.install_only);
         return play_while_running(&mods, local, offer.as_ref().map(|o| o.client.file.sha256.as_str()), join);
     }
@@ -158,7 +158,7 @@ pub(crate) fn launch(
     if !pointed {
         if !(o.set_vodka_mods || p.vodka_mods_off != Some(true)) {
             return Err(format!(
-                "VODKA has to load GameRoo's SixM from {0}. Tick \"Let GameRoo set VODKA's extra mods folder\", \
+                "VODKA has to load GameRoo's FasterMP from {0}. Tick \"Let GameRoo set VODKA's extra mods folder\", \
                  or in VODKA's launcher open Mods and set the extra folder to {0}.",
                 mods.display()
             ));

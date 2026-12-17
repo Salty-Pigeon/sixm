@@ -5,7 +5,7 @@
 //! for these with `net.emit`; the client script that receives it calls them.
 //!
 //! Everything here acts on the local player only, as `teleport.to` does:
-//! what others see follows through SixM's own sync (a death is a death).
+//! what others see follows through FasterMP's own sync (a death is a death).
 //! The one exception is hiding: a resource can make the local player's ped,
 //! or this game's copy of another player, invisible here (`ped.visible`,
 //! `ped.player_visible`), so a gamemode can draw something else in its place.
@@ -25,7 +25,7 @@ use larp_mod_api::{Args, Guid, Mod, Vector3, game, natives as n};
 use crate::world;
 
 /// The fork's name, for a server's scripts to tell our client from another
-/// SixM's (`FORK` in every client VM).
+/// FasterMP's (`FORK` in every client VM).
 pub const FORK: &str = "gameroo";
 
 /// How often holds are put on again.
@@ -169,7 +169,7 @@ pub fn set_health(m: &Mod, value: i32) -> Result<(), String> {
     world::set_health(m, ped, value.clamp(0, most)).ok_or_else(|| "the game refused".to_owned())
 }
 
-/// `ped.kill()`: as a death from any other cause; SixM tells the server and
+/// `ped.kill()`: as a death from any other cause; FasterMP tells the server and
 /// brings the player back as after any death. Invincibility is let go first.
 pub fn kill(m: &Mod) -> Result<(), String> {
     let ped = me(m)?;
@@ -245,7 +245,7 @@ pub fn noclipping() -> bool {
 
 /// A script's teleport while in noclip: the player is already frozen,
 /// unhurt and without collision, flying by setting their position, so the
-/// jump is one more such step, however far or high. (SixM's own teleport is
+/// jump is one more such step, however far or high. (FasterMP's own teleport is
 /// for a player on foot: it refuses a frozen player, or one more than 2 m
 /// above the ground.) Not from a vehicle.
 pub fn jump_to(m: &Mod, to: Vector3) -> Result<(), String> {
@@ -455,7 +455,7 @@ fn show(m: &Mod, ped: Guid, on: bool) {
 
 /// Once a tick: a hidden player's new ped (a respawn, a skin, a copy that
 /// just came into view) is made invisible at once, and all of them again now
-/// and then, since the game or SixM may have shown one.
+/// and then, since the game or FasterMP may have shown one.
 fn hide_tick(m: &Mod) {
     let (wanted, unseen, again) = {
         let mut h = holds();
@@ -521,7 +521,7 @@ pub fn release(m: &Mod, owner: &str) {
 }
 
 /// Once a tick: flies a noclipping player, puts the holds on a new ped, and
-/// again now and then (the game or SixM may have let go of them). `typing`:
+/// again now and then (the game or FasterMP may have let go of them). `typing`:
 /// a text box has the keys, so noclip does not move.
 pub fn tick(m: &Mod, typing: bool) {
     hide_tick(m);

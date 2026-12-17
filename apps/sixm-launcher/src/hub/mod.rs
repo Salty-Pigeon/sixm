@@ -76,7 +76,7 @@ pub(crate) fn client_offer(p: &Profile, local: &Path) -> Option<ClientOffer> {
             Some(ClientOffer { hub, client })
         }
         Err(e) => {
-            say!("The hub could not be reached ({e}); SixM updates come from GitHub this time.");
+            say!("The hub could not be reached ({e}); FasterMP updates come from GitHub this time.");
             None
         }
     }
