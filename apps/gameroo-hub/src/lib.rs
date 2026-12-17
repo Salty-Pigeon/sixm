@@ -12,6 +12,7 @@ pub mod community;
 pub mod config;
 pub mod game;
 pub mod maps;
+pub mod keeper;
 pub mod orders;
 pub mod page;
 pub mod queue;

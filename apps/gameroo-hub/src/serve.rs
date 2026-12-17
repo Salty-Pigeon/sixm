@@ -118,6 +118,9 @@ pub struct Hub {
     pub(crate) orders: crate::orders::Orders,
     /// What the game servers last said of themselves (`crate::orders::Abouts`).
     pub(crate) abouts: crate::orders::Abouts,
+    /// What the servers' keepers last said, and what is ordered of them.
+    pub(crate) keepers: crate::orders::Keepers,
+    pub(crate) keeper_orders: crate::orders::Orders,
 }
 
 fn now() -> u64 {
@@ -221,6 +224,8 @@ impl Hub {
             queue: crate::queue::Queue::open(&config.data_dir),
             orders: crate::orders::Orders::default(),
             abouts: crate::orders::Abouts::default(),
+            keepers: crate::orders::Keepers::default(),
+            keeper_orders: crate::orders::Orders::default(),
             accounts,
             maps,
             community,
@@ -357,6 +362,21 @@ impl Hub {
     }
 
     /// Listings, the newest heartbeat of each allowed key still kept.
+    /// The servers that share a channel with `key`, itself among them: what
+    /// a rollback takes along. A server in no channel (an extra key) is alone.
+    pub(crate) fn group_of(&self, key: &str) -> Vec<String> {
+        let mut group: Vec<String> = self.channels.read().unwrap().values().filter(|c| c.manifest.server_by_key(key).is_some()).flat_map(|c| c.manifest.servers.iter().map(|s| s.key.to_ascii_lowercase())).collect();
+        group.push(key.to_owned());
+        group.sort();
+        group.dedup();
+        group
+    }
+
+    /// The name a channel gives the server with this key.
+    pub(crate) fn channel_name(&self, key: &str) -> Option<String> {
+        self.channels.read().unwrap().values().find_map(|c| c.manifest.server_by_key(key).map(|s| s.name.clone()))
+    }
+
     /// The name of the server with this key, if it is listed now.
     pub(crate) fn listed_name(&self, key: &str) -> Option<String> {
         self.listings().into_iter().find(|e| e.key == key).map(|e| e.live.name)
@@ -456,6 +476,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/supporter/cancelled", get(crate::supporter::cancelled))
         .route("/v1/queue/place", get(crate::queue::place).delete(crate::queue::leave))
         .route("/v1/queue/{server}", post(crate::queue::join).layer(DefaultBodyLimit::max(crate::queue::MAX_JOIN_BODY)))
+        .route("/v1/game/keeper", post(crate::orders::keeper).layer(DefaultBodyLimit::max(game::MAX_BODY)))
         .route("/v1/game/queue", post(crate::queue::serve).layer(DefaultBodyLimit::max(crate::queue::MAX_SERVER_BODY)))
         .route("/v1/game/lookup", post(game::lookup).layer(DefaultBodyLimit::max(game::MAX_BODY)))
         .route("/v1/game/profile/{account}", get(game::get_profile).put(game::put_profile).layer(DefaultBodyLimit::max(game::MAX_BODY)))

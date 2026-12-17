@@ -307,7 +307,7 @@ td.acts button{margin-left:6px}
 <div class="bar"><input id="filter" placeholder="Filter by name or email"><span id="count" class="muted"></span><button id="refresh" class="ghost" type="button">Refresh</button><button id="out" class="ghost" type="button">Sign out</button></div>
 <div id="lerr" class="bad"></div>
 <h2 class="first">Servers</h2>
-<p class="legend muted">The game servers online now. <b>Restart</b> tells the players, counts 30 seconds down and starts the server again; their games reconnect by themselves. <b>Now</b> skips the countdown, <b>Cancel</b> calls a countdown off. <b>GameRoo</b> starts only the gamemode again: the game under way ends, nobody is disconnected. A server has an order within a few seconds. <b>Version</b> is what the server says of itself: its SixM build and its GameRoo gamemode. A server too old to say so takes no orders either.</p>
+<p class="legend muted">The game servers. <b>Restart</b> tells the players, counts 30 seconds down and starts the server again; their games reconnect by themselves. <b>Stop</b> turns a server off until <b>Start</b>. <b>Roll back</b> puts the GameRoo gamemode before this one back and restarts; the servers of the launcher's list go back together. <b>Version</b> is what the server says of itself: its SixM build and its GameRoo gamemode. Stop, Start and Roll back need the helper on the server's machine; an order is done within a few seconds.</p>
 <div id="serr" class="bad"></div><div id="sok" class="muted"></div>
 <table><thead><tr><th>Server</th><th>Address</th><th>Version</th><th class="num">Players</th><th class="num">Queue</th><th>Who is on</th><th></th></tr></thead><tbody id="srows"></tbody></table>
 <p id="snone" class="muted" hidden>No server is online.</p>
@@ -533,59 +533,80 @@ function drawCommunity() {
   }
 }
 
-const ORDERS = [
-  ["restart", "Restart", "", (n) => "Restart " + n + "? Its players are told, it counts 30 seconds down, and their games reconnect by themselves."],
-  ["restart_now", "Now", "ghost small", (n) => "Restart " + n + " at once, with no countdown? Everyone on it is disconnected for a moment."],
-  ["restart_cancel", "Cancel", "ghost small", null],
-  ["restart_gameroo", "GameRoo", "ghost small", (n) => "Start the GameRoo gamemode on " + n + " again? The game under way ends for everyone on it."],
-];
-
-// What a server said of itself, in a few words; and whether it takes orders.
-function versionOf(a) {
-  if (!a) return "old server: update it";
+// What a server said of itself, in a few words.
+function versionOf(a, k) {
   const parts = [];
-  if (a.build) parts.push("SixM " + a.build + (a.commit && a.commit !== "unknown" ? " (" + String(a.commit).slice(0, 7) + ")" : ""));
-  const r = a.resources || {};
-  if (r.gameroo) parts.push("GameRoo " + r.gameroo);
-  if (!a.orders) parts.push("orders off");
+  if (a && a.build) parts.push("SixM " + a.build + (a.commit && a.commit !== "unknown" ? " (" + String(a.commit).slice(0, 7) + ")" : ""));
+  const roo = (a && a.resources && a.resources.gameroo) || (k && k.gameroo && k.gameroo.current);
+  if (roo) parts.push("GameRoo " + roo);
+  if (a && !a.orders) parts.push("orders off");
+  if (!a && !k) return "old server: update it";
   return parts.join(" · ") || "unknown";
 }
 
-function drawServers(list, about) {
+// One button of a server's row: asks first, then sends the order.
+function orderButton(act, s, word, label, cls, ask, done) {
+  const b = document.createElement("button");
+  b.type = "button";
+  if (cls) b.className = cls;
+  b.textContent = label;
+  b.addEventListener("click", async () => {
+    if (ask && !confirm(ask)) return;
+    b.disabled = true;
+    $("serr").textContent = ""; $("sok").textContent = "";
+    try {
+      await api("POST", "/v1/staff/servers/" + encodeURIComponent(s.key) + "/order", { order: word });
+      $("sok").textContent = s.name + ": " + done;
+      setTimeout(loadServers, 6000);
+    } catch (e) { $("serr").textContent = s.name + ": " + e.message; }
+    finally { b.disabled = false; }
+  });
+  act.appendChild(b);
+  return b;
+}
+
+// The rows: every server online, and every one a helper answers for (so a
+// stopped server is still here, to start).
+function drawServers(list, about, keepers) {
   const rows = $("srows");
   rows.replaceChildren();
-  $("snone").hidden = list.length > 0;
-  for (const s of list) {
+  const all = list.map((s) => ({ ...s, key: String(s.key).toLowerCase(), online: true }));
+  for (const key of Object.keys(keepers || {})) {
+    if (!all.some((s) => s.key === key)) all.push({ key, name: keepers[key].title || keepers[key].name || key.slice(0, 8), online: false });
+  }
+  all.sort((x, y) => String(x.name).localeCompare(String(y.name)));
+  $("snone").hidden = all.length > 0;
+  const nameOf = (key) => { const s = all.find((x) => x.key === key); return s ? s.name : key.slice(0, 8); };
+  for (const s of all) {
     const tr = document.createElement("tr");
-    cell(tr, s.name);
-    cell(tr, s.join || s.address);
-    const a = about ? about[String(s.key).toLowerCase()] : null;
-    const v = cell(tr, about ? versionOf(a) : "");
+    const a = about ? about[s.key] : null;
+    const k = keepers ? keepers[s.key] : null;
+    const running = k ? k.running : s.online;
+    const name = cell(tr, s.name);
+    if (!running) tag(name, "stopped", true);
+    else if (!s.online) tag(name, "starting", true);
+    cell(tr, s.join || s.address || "");
+    const v = cell(tr, about ? versionOf(a, k) : "");
     if (a && a.resources) v.title = Object.keys(a.resources).sort().map((n) => n + " " + a.resources[n]).join("\n");
-    const takes = !about || (a && a.orders);
     const players = Array.isArray(s.players) ? s.players : [];
-    cell(tr, players.length + (s.max_players ? " / " + s.max_players : ""), "num");
-    cell(tr, s.queued || 0, "num");
-    cell(tr, players.join(", ") || "nobody");
+    cell(tr, s.online ? players.length + (s.max_players ? " / " + s.max_players : "") : "", "num");
+    cell(tr, s.online ? s.queued || 0 : "", "num");
+    cell(tr, s.online ? players.join(", ") || "nobody" : "");
     const act = cell(tr, "", "acts");
-    for (const [word, label, cls, ask] of ORDERS) {
-      const b = document.createElement("button");
-      b.type = "button";
-      if (cls) b.className = cls;
-      b.textContent = label;
-      if (!takes) { b.disabled = true; b.title = "This server takes no orders from the hub."; }
-      b.addEventListener("click", async () => {
-        if (ask && !confirm(ask(s.name))) return;
-        b.disabled = true;
-        $("serr").textContent = ""; $("sok").textContent = "";
-        try {
-          await api("POST", "/v1/staff/servers/" + encodeURIComponent(s.key) + "/order", { order: word });
-          $("sok").textContent = s.name + ": " + label.toLowerCase() + " ordered. The server has it within a few seconds.";
-        } catch (e) { $("serr").textContent = s.name + ": " + e.message; }
-        finally { b.disabled = false; }
-      });
-      act.appendChild(b);
+    const back = k && k.gameroo && k.gameroo.previous;
+    if (back) {
+      const others = (k.with || []).map(nameOf);
+      const who = [s.name].concat(others).join(" and ");
+      orderButton(act, s, "rollback_gameroo", "Roll back to " + back, "ghost small",
+        "Put GameRoo " + back + " back on " + who + "? " + (others.length ? "They go back together. Each" : "It") + " restarts at once: everyone on is disconnected for a moment. Players' progress is kept.",
+        "GameRoo " + back + " is going back on " + who + ". It takes a few seconds.");
     }
+    if (running) {
+      const b = orderButton(act, s, "restart", "Restart", "", "Restart " + s.name + "? Its players are told, it counts 30 seconds down, and their games reconnect by themselves.", "restart ordered. The server has it within a few seconds.");
+      if (!s.online || (about && !(a && a.orders))) { b.disabled = true; b.title = "This server takes no orders from the hub."; }
+    }
+    if (k && running) orderButton(act, s, "stop", "Stop", "ghost", "Stop " + s.name + "? Everyone on it is disconnected, and it stays off until it is started here.", "stop ordered. It is off within a few seconds.");
+    if (k && !running) orderButton(act, s, "start", "Start", "", null, "start ordered. It is on the list within half a minute.");
     rows.appendChild(tr);
   }
 }
@@ -594,7 +615,7 @@ async function loadServers() {
   if (!token() || $("list").hidden) return;
   try {
     const [live, said] = await Promise.all([api("GET", "/v1/servers"), api("GET", "/v1/staff/servers").catch(() => null)]);
-    drawServers(live.servers || [], said ? said.servers || {} : null);
+    drawServers(live.servers || [], said ? said.servers || {} : null, said ? said.keepers || {} : null);
   }
   catch (e) { $("serr").textContent = e.message; }
 }
