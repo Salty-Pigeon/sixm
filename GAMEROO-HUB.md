@@ -245,13 +245,13 @@ Per IP:
 
 ### Supporters
 
-With a `[supporter]` table in `hub.toml`, a signed-in player can pay to support the hub. Each one bought gives the account bought tiers (1) and credits (5000), for the price set there (500 cents, `usd`). A player may buy as many as they like, up to 100 in one payment.
+With a `[supporter]` table in `hub.toml`, a signed-in player can pay to support the hub. Each one bought gives the account bought tiers (1), for the price set there (500 cents, `usd`). A hub can also give credits with each one (`credits`, none unless set). A player may buy as many as they like, up to 100 in one payment.
 
 How a payment goes:
 - The launcher's account panel and the website's account card both have a **Support** button. It asks `POST /v1/me/supporter/checkout` and opens the `url` it gets in the browser.
 - That page is Stripe Checkout. The hub never sees a card, and sends Stripe only the account's id, never its name or email.
 - Stripe then calls `POST /v1/stripe/webhook`. The hub checks the `Stripe-Signature` header against the webhook's signing secret, and takes events at most 5 minutes old.
-- On `checkout.session.completed` or `checkout.session.async_payment_succeeded` with `payment_status: paid`, the account gets its tiers and credits. Each checkout is counted once, however often Stripe tells of it.
+- On `checkout.session.completed` or `checkout.session.async_payment_succeeded` with `payment_status: paid`, the account gets its tiers, and its credits if the hub gives any. Each checkout is counted once, however often Stripe tells of it.
 - On `charge.refunded` (a full refund) or `charge.dispute.created`, what that payment gave is taken back, never below 0. A part refund changes nothing.
 - Stripe sends the payer back to `/supporter/thanks` or `/supporter/cancelled`.
 
@@ -415,7 +415,7 @@ public_url = "https://hub.example"       # this hub's address: where Stripe send
 price_cents = 500                        # what one costs
 currency = "usd"
 tiers = 1                                # what one gives
-credits = 5000
+credits = 0                              # credits given on top; 0 or left out: none
 ```
 
 `hub.toml` holds the Stripe keys, so only the hub's own user should be able to read it.

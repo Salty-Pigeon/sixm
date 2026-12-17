@@ -1,6 +1,6 @@
 //! Supporter payments (GAMEROO-HUB.md, Supporters): a signed-in player pays
 //! through Stripe Checkout, and each one bought gives the account tiers
-//! (`users.supporter_tiers`) and credits.
+//! (`users.supporter_tiers`) and, if the hub is set to give any, credits.
 //!
 //! The hub never sees a card. It asks Stripe for a checkout page, sends the
 //! player's browser there, and gives the tiers and credits only when Stripe
@@ -59,7 +59,10 @@ fn form_escape(s: &str) -> String {
 fn checkout_form(s: &Supporter, name: &str, user: i64, quantity: u32) -> String {
     let tiers = s.tiers as u64 * quantity as u64;
     let credits = s.credits * quantity as u64;
-    let product = format!("{name} supporter: {} queue tier{} and {} credits", s.tiers, if s.tiers == 1 { "" } else { "s" }, s.credits);
+    let mut product = format!("{name} supporter: {} queue tier{}", s.tiers, if s.tiers == 1 { "" } else { "s" });
+    if s.credits > 0 {
+        product.push_str(&format!(" and {} credits", s.credits));
+    }
     let fields: [(&str, String); 14] = [
         ("mode", "payment".into()),
         ("success_url", format!("{}/supporter/thanks", s.public_url)),
@@ -263,7 +266,7 @@ pub async fn thanks(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<
     if let Err(r) = hub.admit(peer, &headers, Class::Read) {
         return r;
     }
-    note(&hub, "Thank you", "Your payment went through, and it goes toward more servers, more gamemodes and new features. Your tiers and credits are added to your account within a minute. Go back to the launcher, or to the site below.")
+    note(&hub, "Thank you", "Your payment went through, and it goes toward more servers, more gamemodes and new features. Your queue tiers are added to your account within a minute. Go back to the launcher, or to the site below.")
 }
 
 /// Where Stripe sends a player who backed out.
@@ -316,7 +319,8 @@ mod tests {
             "line_items%5B0%5D%5Bprice_data%5D%5Bunit_amount%5D=500",
             "metadata%5Buser%5D=42",
             "metadata%5Btiers%5D=3",
-            "metadata%5Bcredits%5D=15000",
+            "metadata%5Bcredits%5D=0",
+            "line_items%5B0%5D%5Bprice_data%5D%5Bproduct_data%5D%5Bname%5D=GameRoo%20supporter%3A%201%20queue%20tier",
             "metadata%5Bamount%5D=1500",
         ] {
             assert!(form.split('&').any(|f| f == part), "{part} in {form}");

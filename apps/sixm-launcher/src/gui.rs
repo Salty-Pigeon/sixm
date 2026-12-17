@@ -1050,7 +1050,7 @@ impl App {
                 match o.result.and_then(|url| open_url(&url).map_err(|message| account::ApiError { status: 0, field: None, message })) {
                     Ok(()) => {
                         self.form.error = None;
-                        self.form.done = Some("The payment page is open in your browser. Your tiers and credits show here within a minute of paying.".into());
+                        self.form.done = Some("The payment page is open in your browser. Your new tier shows here within a minute of paying.".into());
                         self.form.support_wait = Some((Instant::now(), Instant::now(), bought));
                     }
                     Err(e) => {
@@ -2288,7 +2288,7 @@ impl App {
             ui.add_space(S1);
             let (Some(me), Some(offer)) = (me, offer) else {
                 let said = match &a.who {
-                    Who::SignedOut => "Sign in to your GameRoo account to become a supporter: the tiers and credits go on your account.",
+                    Who::SignedOut => "Sign in to your GameRoo account to become a supporter: the queue tiers go on your account.",
                     _ if a.busy == Some(Op::Check) => "Checking your session…",
                     _ => "The hub can't be reached right now. Try again in a moment.",
                 };
@@ -2348,12 +2348,11 @@ impl App {
                 }
             });
             ui.add_space(S1);
-            let gives = format!(
-                "This payment: +{} queue tier{} and {} credits.",
-                f.support_quantity * offer.tiers,
-                if f.support_quantity * offer.tiers == 1 { "" } else { "s" },
-                thousands(offer.credits * f.support_quantity as u64)
-            );
+            let mut gives = format!("This payment: +{} queue tier{}", f.support_quantity * offer.tiers, if f.support_quantity * offer.tiers == 1 { "" } else { "s" });
+            if offer.credits > 0 {
+                gives.push_str(&format!(" and {} credits", thousands(offer.credits * f.support_quantity as u64)));
+            }
+            gives.push('.');
             ui.label(RichText::new(gives).color(TEXT).small());
             ui.add(egui::Label::new(RichText::new("You pay on Stripe's page in your browser; the launcher never sees your card. Your tier goes up here within a minute of paying.").color(FAINT).small()).wrap());
         });
