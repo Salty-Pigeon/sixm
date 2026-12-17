@@ -116,6 +116,8 @@ pub struct Hub {
     pub(crate) queue: crate::queue::Queue,
     /// What super admins ordered of the game servers (`crate::orders`).
     pub(crate) orders: crate::orders::Orders,
+    /// What the game servers last said of themselves (`crate::orders::Abouts`).
+    pub(crate) abouts: crate::orders::Abouts,
 }
 
 fn now() -> u64 {
@@ -218,6 +220,7 @@ impl Hub {
         let hub = Hub {
             queue: crate::queue::Queue::open(&config.data_dir),
             orders: crate::orders::Orders::default(),
+            abouts: crate::orders::Abouts::default(),
             accounts,
             maps,
             community,
@@ -441,6 +444,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/admin", get(admin::page))
         .route("/admin.js", get(admin::script))
         .route("/v1/staff/users", get(admin::users))
+        .route("/v1/staff/servers", get(crate::orders::about))
         .route("/v1/staff/servers/{key}/order", post(crate::orders::order).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
         .route("/v1/staff/users/{id}/disabled", post(admin::set_disabled).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
         .route("/v1/staff/users/{id}/role", post(admin::set_role).layer(DefaultBodyLimit::max(auth::MAX_BODY)))

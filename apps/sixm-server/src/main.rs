@@ -1401,13 +1401,15 @@ fn serve(
         // Typed lines, read on a thread of their own (stdin blocks). What a
         // hub's super admins order of this server comes the same way.
         let (tx, mut lines) = tokio::sync::mpsc::unbounded_channel::<String>();
+        // What the hub's admin page is told of this server.
+        let about = queue::about(hub_orders);
         // The hub's queue for this server, for as long as it runs.
         let _queue = hub.as_ref().and_then(|h| {
             let order: Option<Box<dyn Fn(&'static str) + Send>> = hub_orders.then(|| {
                 let tx = tx.clone();
                 Box::new(move |line: &'static str| drop(tx.send(line.to_owned()))) as Box<dyn Fn(&'static str) + Send>
             });
-            Identity::from_pkcs8(to.identity.pkcs8()).ok().map(|id| queue::start(h, id, server.handle(), order, |line| println!("{} {line}", stamp())))
+            Identity::from_pkcs8(to.identity.pkcs8()).ok().map(|id| queue::start(h, id, server.handle(), order, about.clone(), |line| println!("{} {line}", stamp())))
         });
         let check_dir = resource_dir.clone();
         let mut checking: Option<tokio::task::JoinHandle<()>> = None;
@@ -1432,6 +1434,19 @@ fn serve(
             accounts.clone(),
             |line| println!("{} {line}", stamp()),
         );
+        // The running resources' versions, kept fresh for the hub's admin page.
+        if hub.is_some() {
+            let (resources, about) = (resources.clone(), about.clone());
+            let _ = std::thread::Builder::new().name("sixm-about".into()).spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(5));
+                    if let Some(v) = queue::resource_versions(&resources.console("resources --json")) {
+                        about.lock().unwrap()["resources"] = v;
+                    }
+                    std::thread::sleep(Duration::from_secs(15));
+                }
+            });
+        }
         let port = server.addr.port();
         if to.listing.port == 0 {
             to.listing.port = port;

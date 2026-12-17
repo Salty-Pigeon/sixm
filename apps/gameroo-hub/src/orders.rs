@@ -20,7 +20,7 @@ use axum::extract::{ConnectInfo, Path as UrlPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use crate::serve::{Class, Hub, error, reply};
 
@@ -58,6 +58,65 @@ impl Orders {
     }
 }
 
+/// Seconds what a server said of itself is kept after it last said it.
+const ABOUT_KEEP: u64 = 120;
+/// The most resources kept of one server.
+const MOST_RESOURCES: usize = 48;
+
+/// A short plain word from a server: a version, a name or a commit.
+fn word(v: &Value) -> Option<String> {
+    let s = v.as_str()?;
+    (!s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))).then(|| s.to_owned())
+}
+
+/// What each server last said of itself with its queue question (`about`):
+/// its build, its commit, whether it takes orders, and its running
+/// resources' versions. For the admin page; a server that says nothing (an
+/// older one) has no entry.
+#[derive(Default)]
+pub struct Abouts(Mutex<HashMap<String, (Value, u64)>>);
+
+impl Abouts {
+    /// Keeps what `server` said, cut down to the fields and sizes known here.
+    pub fn put(&self, server: &str, said: &Value, at: u64) {
+        let mut about = Map::new();
+        if let Some(n) = said.get("build").and_then(Value::as_u64) {
+            about.insert("build".into(), json!(n));
+        }
+        if let Some(c) = said.get("commit").and_then(word) {
+            about.insert("commit".into(), json!(c));
+        }
+        about.insert("orders".into(), json!(said.get("orders") == Some(&Value::Bool(true))));
+        let resources: Map<String, Value> = said
+            .get("resources")
+            .and_then(Value::as_object)
+            .map(|r| r.iter().filter_map(|(k, v)| Some((word(&json!(k))?, json!(word(v)?)))).take(MOST_RESOURCES).collect())
+            .unwrap_or_default();
+        about.insert("resources".into(), Value::Object(resources));
+        self.0.lock().unwrap().insert(server.to_owned(), (Value::Object(about), at));
+    }
+
+    /// What every server said lately, by key.
+    pub fn all(&self, at: u64) -> Map<String, Value> {
+        let mut all = self.0.lock().unwrap();
+        all.retain(|_, (_, t)| at.saturating_sub(*t) <= ABOUT_KEEP);
+        all.iter().map(|(k, (v, _))| (k.clone(), v.clone())).collect()
+    }
+}
+
+/// `GET /v1/staff/servers`: `{servers: {<key>: {build, commit, orders,
+/// resources: {<name>: <version>}}}}`, what each server said of itself in
+/// the last two minutes. Super admins only.
+pub async fn about(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if let Err(r) = crate::auth::accounts(&hub).and_then(|_| hub.admit(peer, &headers, Class::Read)) {
+        return r;
+    }
+    if let Err(r) = crate::admin::super_admin(&hub, &headers).await {
+        return r;
+    }
+    reply(StatusCode::OK, json!({ "servers": hub.abouts.all(crate::accounts::now()) }))
+}
+
 #[derive(Deserialize)]
 struct Order {
     order: String,
@@ -86,6 +145,20 @@ pub async fn order(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_server_says_of_itself_is_cut_down_and_lapses() {
+        let a = Abouts::default();
+        let long = "x".repeat(41);
+        a.put("k", &json!({ "build": 193, "commit": "abc1234", "orders": true, "junk": [1], "resources": { "gameroo": "0.35", "chat": "1.2", "bad name": "1", "odd": "<b>", "long": long, "n": 7 } }), 100);
+        a.put("old", &json!({ "commit": "<script>", "orders": "yes" }), 100);
+        let all = a.all(150);
+        assert_eq!(all["k"], json!({ "build": 193, "commit": "abc1234", "orders": true, "resources": { "chat": "1.2", "gameroo": "0.35" } }));
+        assert_eq!(all["old"], json!({ "orders": false, "resources": {} }));
+        a.put("k", &json!({ "build": 194 }), 200);
+        let all = a.all(221);
+        assert_eq!((all.len(), &all["k"]["build"]), (1, &json!(194)), "the silent one is forgotten");
+    }
 
     #[test]
     fn an_order_is_given_once_to_its_own_server_and_lapses() {
