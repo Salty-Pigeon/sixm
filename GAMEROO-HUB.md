@@ -284,6 +284,34 @@ Mail is sent after the answer, on its own. If Postmark is down, the hub's log sa
 
 Setting it up in Postmark: verify the sender's domain (its DKIM and Return-Path DNS records), and put the server's API token and the sender's address in `hub.toml`.
 
+### Addons
+
+With an `[addons]` table in `hub.toml`, the hub is also an addons marketplace: a site where people list addons (gamemodes, maps, vehicles, scripts) free or for a price, and where people ask for an addon to be made and creators apply for the job. It uses the hub's accounts. Without the table every route below answers `404`.
+
+The site is one page (`/addons`, and `/` for requests that come to the `[addons]` address). Its script draws everything from the routes below and puts what people wrote on the page as text, never as HTML.
+
+How it works:
+
+- **Listing.** A creator makes a listing, then uploads its file (a zip) as a version. A version is public only after staff (an admin or super admin) approved it; staff download it first. A newer upload replaces one still waiting. Staff can remove a listing, and people can report one.
+- **Getting.** A signed-in account gets a free addon with one click. A paid one is bought through Stripe Checkout; the hub gives it only when Stripe says, in the signed webhook, that the money came. Only an account that has an addon can download or review it (one review each, and one reply from the creator).
+- **Requests and jobs.** A request has a budget. A creator applies with a price, a number of days and a message; only the asker reads applications. Accepting one makes a job and, if it has a price, sends the asker to pay. The creator delivers a zip; the client releases the payment, or it is released by itself 5 days after delivery.
+- **Money.** Payments are in US dollars and go to the hub's own Stripe account (the one in `[supporter]`), where they are held. An addon's payment is released 7 days after the sale. On release the creator's part goes to their own Stripe account (Stripe Connect; they set it up from the site, and Stripe checks who they are) and the hub keeps `fee_percent`. The fee is only taken on what is released, never on what is refunded.
+- **Disputes.** A buyer inside the 7 days, or a client before release, can open one; the money stays held. The creator has 3 days to offer a refund of 0 to 100 percent, and silence refunds everything. The opener accepts the offer or asks staff, whose decision is final. An offer nobody answers in 5 days stands.
+- **Safety.** A row is `settling` from the decision until Stripe has done its part, and each Stripe call that moves money carries an idempotency key made from the row's id: a failed call is tried again every 5 minutes and never done twice. A payment charged back at the bank is frozen and shown to staff. Nothing about an account but its id goes to Stripe.
+- **Email.** With `[email]`, the people concerned are told of sales, applications, deliveries, disputes, decisions and payouts.
+
+While `paid` is off (the default) every price must be 0 and Stripe is never called.
+
+| Route | What it does |
+|---|---|
+| `GET /addons`, `GET /addons.js` | The site and its script |
+| `GET /v1/market/config` | `{fee_percent, paid, rates, categories, max_file_mib, ...}` |
+| `GET /v1/market/{what}?id=...` | `addons` (`q`, `category`, `price`, `sort`), `addon`, `creator`, `requests`, `request`: public. `me`, `job`, `dispute`: signed in, and only for who it concerns. `staff`: staff |
+| `POST /v1/market/{action}` | Signed in. `addon.save`, `addon.state`, `addon.get`, `addon.review`, `addon.reply`, `addon.report`, `addon.refund`, `addon.shot.remove`, `bio.save`, `request.save`, `request.close`, `apply`, `application.withdraw`, `application.accept`, `job.pay`, `job.cancel`, `job.release`, `job.review`, `job.dispute`, `dispute.message`, `dispute.offer`, `dispute.accept`, `dispute.escalate`, `dispute.withdraw`, `payouts.connect`, `payouts.refresh`; staff: `staff.version`, `staff.addon`, `staff.report`, `staff.decide`, `staff.tick`. An action that needs paying answers `{url}`: Stripe's page |
+| `PUT /v1/market/upload/{kind}?id=...` | The body is the file. `cover` and `shot`: a PNG, JPEG or WebP of at most 2 MiB for addon `id`. `version`: a zip for addon `id` (`version`, `name`, `notes`). `delivery`: a zip for job `id` (`name`, `note`) |
+| `GET /v1/market/file/{kind}/{id}` | `addon` (its live version), `version`, `delivery`: the zip, for an account that may have it |
+| `GET /v1/market/img/{sha}` | A cover or screenshot |
+
 ### Game servers
 
 Official game servers keep players' progress on the hub. Only servers whose key is allowed (the same set as heartbeats: any live channel's `servers` plus `extra_server_keys`) may call these routes, and every request is signed by the server's identity key, the one in `sixm-server.key`.
@@ -465,6 +493,7 @@ Everything is kept under `data_dir`:
 - `accounts.db` (with `-wal` and `-shm` beside it): the accounts, in SQLite
 - `maps/`: the published maps (Maps, above)
 - `community/`: the community maps (Community maps, above)
+- `market/zip/<sha256>` and `market/img/<sha256>`: the marketplace's addons, deliveries and pictures (Addons, above); its listings, payments and disputes are the `mk_*` tables in `accounts.db`
 
 Every published manifest, the live one included, is also written to `history/`, and history is written first. At start the hub loads the highest `seq` that verifies, from either the live files or `history/`. So a publish that is cut short between the two files is still picked up.
 
@@ -502,6 +531,15 @@ postmark_token = "..."                   # the Postmark server's API token
 from = "GameRoo <noreply@hub.example>"   # a sender address Postmark has verified
 public_url = "https://hub.example"       # this hub's address: where a reset link leads
 stream = "outbound"                      # the Postmark message stream (this is the default)
+
+[addons]                         # the addons marketplace (Addons, above); omit for none
+public_url = "https://addons.example"    # the marketplace's own address
+fee_percent = 10                         # what the hub keeps of each released payment
+paid = false                             # true: addons and jobs may cost money (needs [supporter])
+max_file_mib = 50                        # the biggest addon or delivery
+
+[addons.rates]                   # rough rates for showing prices in other currencies
+AUD = 1.5                                # one US dollar is 1.5 of them; payments stay in US dollars
 ```
 
 `hub.toml` holds the Stripe keys and the Postmark token, so only the hub's own user should be able to read it.

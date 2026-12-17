@@ -54,6 +54,8 @@ pub(crate) enum Class {
     Game,
     /// The payment service telling of a payment.
     Webhook,
+    /// A file sent to the marketplace.
+    Upload,
 }
 
 impl Class {
@@ -70,6 +72,7 @@ impl Class {
             Class::Queue => (120.0, 60.0),
             Class::Game => (1800.0, 600.0),
             Class::Webhook => (600.0, 300.0),
+            Class::Upload => (6.0, 12.0),
         }
     }
 }
@@ -115,6 +118,8 @@ pub struct Hub {
     pub(crate) maps: Option<crate::maps::Maps>,
     /// Community maps (`crate::community`): players submit and vote, with accounts.
     pub(crate) community: Option<crate::community::Community>,
+    /// The addons marketplace's files (`crate::addons`), with `[addons]`.
+    pub(crate) market: Option<crate::addons::Market>,
     /// The queues for full servers (`crate::queue`).
     pub(crate) queue: crate::queue::Queue,
     /// What super admins ordered of the game servers (`crate::orders`).
@@ -223,7 +228,12 @@ impl Hub {
         }
         let maps = if config.accounts { Some(crate::maps::Maps::open(&config.data_dir)?) } else { None };
         let community = if config.accounts { Some(crate::community::Community::open(&config.data_dir)?) } else { None };
+        let market = match &config.addons {
+            Some(_) => Some(crate::addons::Market::open(&config.data_dir)?),
+            None => None,
+        };
         let hub = Hub {
+            market,
             queue: crate::queue::Queue::open(&config.data_dir),
             orders: crate::orders::Orders::default(),
             abouts: crate::orders::Abouts::default(),
@@ -431,6 +441,7 @@ type Peer = ConnectInfo<SocketAddr>;
 /// The routes, for `serve` and the tests.
 pub fn router(hub: Arc<Hub>) -> Router {
     let max_file = (hub.config.max_file_mib as usize) << 20;
+    let max_addon = hub.config.addons.as_ref().map_or(1, |a| (a.max_file_mib as usize) << 20);
     Router::new()
         .route("/", get(front))
         .route("/page.js", get(page::script))
@@ -481,6 +492,12 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/v1/stripe/webhook", post(crate::supporter::webhook).layer(DefaultBodyLimit::max(crate::supporter::MAX_EVENT)))
         .route("/supporter/thanks", get(crate::supporter::thanks))
         .route("/supporter/cancelled", get(crate::supporter::cancelled))
+        .route("/addons", get(crate::addons::page))
+        .route("/addons.js", get(crate::addons::script))
+        .route("/v1/market/upload/{kind}", put(crate::addons::upload).layer(DefaultBodyLimit::max(max_addon)))
+        .route("/v1/market/file/{kind}/{id}", get(crate::addons::download))
+        .route("/v1/market/img/{sha}", get(crate::addons::image))
+        .route("/v1/market/{what}", get(crate::addons::read).post(crate::addons::act).layer(DefaultBodyLimit::max(64 * 1024)))
         .route("/v1/queue/place", get(crate::queue::place).delete(crate::queue::leave))
         .route("/v1/queue/{server}", post(crate::queue::join).layer(DefaultBodyLimit::max(crate::queue::MAX_JOIN_BODY)))
         .route("/v1/game/keeper", post(crate::orders::keeper).layer(DefaultBodyLimit::max(game::MAX_BODY)))
@@ -516,6 +533,16 @@ pub async fn run(config: Config, listener: tokio::net::TcpListener, stop: impl F
             .await;
         }
     });
+    // The marketplace's clock: payments due, disputes and offers out of time.
+    let market = hub.clone();
+    let settling = tokio::spawn(async move {
+        let mut every = tokio::time::interval(Duration::from_secs(300));
+        loop {
+            every.tick().await;
+            let hub = market.clone();
+            let _ = tokio::task::spawn_blocking(move || crate::addons::tick(&hub)).await;
+        }
+    });
     let stopping = hub.clone();
     let app = router(hub).into_make_service_with_connect_info::<SocketAddr>();
     let served = axum::serve(listener, app).with_graceful_shutdown(stop).await.map_err(|e| e.to_string());
@@ -523,6 +550,7 @@ pub async fn run(config: Config, listener: tokio::net::TcpListener, stop: impl F
     stopping.queue.tidy();
     tidying.abort();
     sweeping.abort();
+    settling.abort();
     served
 }
 
@@ -552,6 +580,9 @@ pub fn spawn(config: Config) -> Result<SocketAddr, String> {
 async fn front(State(hub): Shared, ConnectInfo(peer): Peer, headers: HeaderMap) -> Response {
     if let Err(r) = hub.admit(peer, &headers, Class::Read) {
         return r;
+    }
+    if crate::addons::is_host(&hub, &headers) {
+        return crate::addons::shell(&hub);
     }
     let stable = hub.stable();
     let accounts = hub.config.accounts.then_some(hub.config.registration_open);

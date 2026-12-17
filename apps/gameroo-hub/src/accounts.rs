@@ -129,6 +129,8 @@ const MIGRATIONS: &[&str] = &[
         expires INTEGER NOT NULL
     );
     CREATE INDEX password_resets_user ON password_resets(user_id);",
+    // 9: the addons marketplace (`crate::market`).
+    crate::market::SCHEMA,
 ];
 
 /// A tier is earned every this many levels.
@@ -260,7 +262,7 @@ impl Fail {
     fn bad(field: &'static str, message: String) -> Fail {
         Fail::new(400, Some(field), message)
     }
-    fn db(e: rusqlite::Error) -> Fail {
+    pub(crate) fn db(e: rusqlite::Error) -> Fail {
         eprintln!("accounts.db: {e}");
         Fail::new(500, None, "the account store failed; try again later")
     }
@@ -409,7 +411,7 @@ pub fn clean_label(label: Option<&str>) -> String {
 }
 
 pub struct Db {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl Db {
