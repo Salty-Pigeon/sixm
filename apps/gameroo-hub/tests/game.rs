@@ -411,9 +411,43 @@ fn a_super_admin_sees_what_each_server_says_of_itself() {
     db.set_super_admin(boss_id.parse().unwrap(), true, gameroo_hub::accounts::now()).unwrap();
     // An older server says nothing of itself: no entry.
     assert_eq!(game(&hub, &hub.server, "POST", "/v1/game/queue", Some(json!({ "free": 1, "players": [] }))).0, 200);
-    assert_eq!(seen(Some(&boss)), (200, json!({ "servers": {} })));
+    assert_eq!(seen(Some(&boss)), (200, json!({ "servers": {}, "keepers": {} })));
     let about = json!({ "build": 193, "commit": "unknown", "orders": true, "resources": { "gameroo": "0.35" }, "more": "ignored" });
     assert_eq!(game(&hub, &hub.server, "POST", "/v1/game/queue", Some(json!({ "free": 1, "players": [], "about": about }))).0, 200);
     let (s, v) = seen(Some(&boss));
     assert_eq!((s, &v["servers"][&server]), (200, &json!({ "build": 193, "commit": "unknown", "orders": true, "resources": { "gameroo": "0.35" } })), "{v}");
+}
+
+#[test]
+fn a_keeper_gets_start_stop_and_rollback_once_and_only_while_it_answers() {
+    let hub = start("keeper");
+    let server = hub.server.public_hex();
+    let order = |token: &str, word: &str| player(&hub, "POST", &format!("/v1/staff/servers/{server}/order"), Some(token), Some(json!({ "order": word })));
+    let says = |previous: Value, running: bool| game(&hub, &hub.server, "POST", "/v1/game/keeper", Some(json!({ "name": "au1", "running": running, "gameroo": { "current": "0.35", "previous": previous }, "more": "<b>" })));
+    let (boss, boss_id) = account(&hub, "Boss", &Identity::generate().unwrap());
+    let db = gameroo_hub::accounts::Db::open(&gameroo_hub::accounts::db_path(&hub.dir.join("data"))).unwrap();
+    db.set_super_admin(boss_id.parse().unwrap(), true, gameroo_hub::accounts::now()).unwrap();
+
+    // No keeper has asked: nothing for one can be ordered, and a stopped server can't be restarted.
+    assert_eq!(order(&boss, "start").0, 409);
+    assert_eq!(order(&boss, "restart").0, 409, "the server is offline");
+    // Only a server's key speaks as its keeper.
+    assert_eq!(game(&hub, &Identity::generate().unwrap(), "POST", "/v1/game/keeper", Some(json!({ "running": true }))).0, 403);
+    assert_eq!(says(Value::Null, false), (200, json!({ "orders": [] })));
+    let (s, v) = player(&hub, "GET", "/v1/staff/servers", Some(&boss), None);
+    assert_eq!((s, &v["keepers"][&server]), (200, &json!({ "name": "au1", "title": null, "running": false, "gameroo": { "current": "0.35", "previous": null }, "with": [] })), "{v}");
+
+    // Start and stop go to the keeper, once, and never to the server itself.
+    assert_eq!(order(&boss, "start").0, 200);
+    assert_eq!(order(&boss, "stop").0, 200);
+    assert_eq!(game(&hub, &hub.server, "POST", "/v1/game/queue", Some(json!({ "free": 1, "players": [] }))).1["orders"], json!([]));
+    assert_eq!(says(Value::Null, false).1, json!({ "orders": ["start", "stop"] }));
+    assert_eq!(says(Value::Null, true).1, json!({ "orders": [] }));
+    // A rollback needs a version to go back to.
+    let (s, v) = order(&boss, "rollback_gameroo");
+    assert_eq!(s, 409, "{v}");
+    assert_eq!(says(json!("0.32"), true).1, json!({ "orders": [] }));
+    assert_eq!(order(&boss, "rollback_gameroo"), (200, json!({ "ok": true, "servers": 1 })));
+    assert_eq!(says(json!("0.32"), true).1, json!({ "orders": ["rollback_gameroo"] }));
+    assert_eq!(order(&boss, "format c:").0, 400);
 }
