@@ -830,15 +830,20 @@ fn open_url(url: &str) -> Result<(), String> {
     if !web_page(url) {
         return Err(format!("Not a web address: {url}"));
     }
-    // Not explorer.exe: it cuts an address off at about 260 characters,
-    // and a payment page's address is longer than that.
-    let windows = env_path("SystemRoot").ok_or("Windows SystemRoot is unavailable.")?;
-    std::process::Command::new(windows.join("System32").join("rundll32.exe"))
-        .arg("url.dll,FileProtocolHandler")
-        .arg(url)
-        .spawn()
-        .map_err(|e| format!("Could not open {url}: {e}"))?;
-    Ok(())
+    // The shell's own "open", as a double-click on a link does it. Not
+    // explorer.exe: it cuts an address off at about 260 characters, and a
+    // payment page's address is longer than that. And no rundll32.exe: a
+    // program that starts it with an address is taken for malware (Windows
+    // Defender put launcher 23 in quarantine as "Trojan:Win32/Bearfoos.A!ml").
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (verb, page) = (wide("open"), wide(url));
+    // SAFETY: both strings are NUL-terminated and live across the call; the
+    // other pointers may be null.
+    let done = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), page.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+    // (above 32: opened; anything else is the shell's error number)
+    if done as usize > 32 { Ok(()) } else { Err(format!("Could not open {url} (the shell said {})", done as usize)) }
 }
 #[cfg(not(windows))]
 fn open_url(_: &str) -> Result<(), String> {
