@@ -317,6 +317,7 @@ mod tests {
             accounts: true,
             registration_open: true,
             source: None,
+            community_webhook: None,
         };
         let hub = format!("http://{}", gameroo_hub::serve::spawn(config).unwrap());
         let listing = larp_net::list::Listing { name: "Test".into(), port: 30120, max_players: 1, fingerprint: "b".repeat(64), version: 6, ..Default::default() };
