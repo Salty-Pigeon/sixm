@@ -307,9 +307,9 @@ td.acts button{margin-left:6px}
 <div class="bar"><input id="filter" placeholder="Filter by name or email"><span id="count" class="muted"></span><button id="refresh" class="ghost" type="button">Refresh</button><button id="out" class="ghost" type="button">Sign out</button></div>
 <div id="lerr" class="bad"></div>
 <h2 class="first">Servers</h2>
-<p class="legend muted">The game servers online now. <b>Restart</b> tells the players, counts 30 seconds down and starts the server again; their games reconnect by themselves. <b>Now</b> skips the countdown, <b>Cancel</b> calls a countdown off. <b>GameRoo</b> starts only the gamemode again: the game under way ends, nobody is disconnected. A server has an order within a few seconds.</p>
+<p class="legend muted">The game servers online now. <b>Restart</b> tells the players, counts 30 seconds down and starts the server again; their games reconnect by themselves. <b>Now</b> skips the countdown, <b>Cancel</b> calls a countdown off. <b>GameRoo</b> starts only the gamemode again: the game under way ends, nobody is disconnected. A server has an order within a few seconds. <b>Version</b> is what the server says of itself: its SixM build and its GameRoo gamemode. A server too old to say so takes no orders either.</p>
 <div id="serr" class="bad"></div><div id="sok" class="muted"></div>
-<table><thead><tr><th>Server</th><th>Address</th><th class="num">Players</th><th class="num">Queue</th><th>Who is on</th><th></th></tr></thead><tbody id="srows"></tbody></table>
+<table><thead><tr><th>Server</th><th>Address</th><th>Version</th><th class="num">Players</th><th class="num">Queue</th><th>Who is on</th><th></th></tr></thead><tbody id="srows"></tbody></table>
 <p id="snone" class="muted" hidden>No server is online.</p>
 <h2>Accounts</h2>
 <p class="legend muted">Roles: <b>Player</b>. <b>Map maker</b> publishes maps from Forge. <b>Admin</b> also an admin on every official server. <b>Super admin</b> also this page. Credits given here reach a player in a game when their server next saves.</p>
@@ -540,7 +540,18 @@ const ORDERS = [
   ["restart_gameroo", "GameRoo", "ghost small", (n) => "Start the GameRoo gamemode on " + n + " again? The game under way ends for everyone on it."],
 ];
 
-function drawServers(list) {
+// What a server said of itself, in a few words; and whether it takes orders.
+function versionOf(a) {
+  if (!a) return "old server: update it";
+  const parts = [];
+  if (a.build) parts.push("SixM " + a.build + (a.commit && a.commit !== "unknown" ? " (" + String(a.commit).slice(0, 7) + ")" : ""));
+  const r = a.resources || {};
+  if (r.gameroo) parts.push("GameRoo " + r.gameroo);
+  if (!a.orders) parts.push("orders off");
+  return parts.join(" · ") || "unknown";
+}
+
+function drawServers(list, about) {
   const rows = $("srows");
   rows.replaceChildren();
   $("snone").hidden = list.length > 0;
@@ -548,6 +559,10 @@ function drawServers(list) {
     const tr = document.createElement("tr");
     cell(tr, s.name);
     cell(tr, s.join || s.address);
+    const a = about ? about[String(s.key).toLowerCase()] : null;
+    const v = cell(tr, about ? versionOf(a) : "");
+    if (a && a.resources) v.title = Object.keys(a.resources).sort().map((n) => n + " " + a.resources[n]).join("\n");
+    const takes = !about || (a && a.orders);
     const players = Array.isArray(s.players) ? s.players : [];
     cell(tr, players.length + (s.max_players ? " / " + s.max_players : ""), "num");
     cell(tr, s.queued || 0, "num");
@@ -558,6 +573,7 @@ function drawServers(list) {
       b.type = "button";
       if (cls) b.className = cls;
       b.textContent = label;
+      if (!takes) { b.disabled = true; b.title = "This server takes no orders from the hub."; }
       b.addEventListener("click", async () => {
         if (ask && !confirm(ask(s.name))) return;
         b.disabled = true;
@@ -576,7 +592,10 @@ function drawServers(list) {
 
 async function loadServers() {
   if (!token() || $("list").hidden) return;
-  try { drawServers((await api("GET", "/v1/servers")).servers || []); }
+  try {
+    const [live, said] = await Promise.all([api("GET", "/v1/servers"), api("GET", "/v1/staff/servers").catch(() => null)]);
+    drawServers(live.servers || [], said ? said.servers || {} : null);
+  }
   catch (e) { $("serr").textContent = e.message; }
 }
 setInterval(loadServers, 10000);

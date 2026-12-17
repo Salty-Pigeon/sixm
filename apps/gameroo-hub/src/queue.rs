@@ -479,9 +479,13 @@ struct Asked {
     free: u32,
     #[serde(default)]
     players: Vec<String>,
+    /// What the server says of itself (`crate::orders::Abouts`); an older
+    /// server says nothing.
+    #[serde(default)]
+    about: Option<Value>,
 }
 
-/// `POST /v1/game/queue {free, players: [key, ...]}`, signed as the other
+/// `POST /v1/game/queue {free, players: [key, ...], about}`, signed as the other
 /// game routes: `{admit: [{key, left}], queued, hold, staff, orders}`. `admit`
 /// is every key the server should hold a slot for, with the seconds each has
 /// left; `staff`, the keys of the hub's admins; `orders`, what a super admin
@@ -502,6 +506,9 @@ pub async fn serve(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<S
         Ok(s) => s,
         Err(r) => return r,
     };
+    if let Some(about) = &asked.about {
+        hub.abouts.put(&server, about, now());
+    }
     // What a super admin ordered of this server since it last asked (`crate::orders`).
     let orders = hub.orders.take(&server, now());
     reply(StatusCode::OK, json!({ "admit": admit, "queued": queued, "hold": HOLD, "staff": staff, "orders": orders }))

@@ -279,7 +279,7 @@ The path is the one the hub sees, so the hub must be served at the root of its a
 | `GET /v1/game/profile/<account>` | `{data, version}`. An account with no progress yet is `{data: {}, version: 0}`. `404` for no such account or a disabled one |
 | `PUT /v1/game/profile/<account>` | `{data, version}`, where `version` is the one the server loaded → `{version}` (one higher). `data` must be a JSON object of at most 64 KiB. `409 {error, data, version}` with the hub's copy if someone else wrote first |
 
-| `POST /v1/game/queue` | `{free, players: [hex, ...]}` → `{admit: [{key, left}], queued, hold, staff}`. See Queues, below |
+| `POST /v1/game/queue` | `{free, players: [hex, ...], about}` → `{admit: [{key, left}], queued, hold, staff}`. See Queues, below |
 
 Status codes: `400` malformed, or a clock more than 300 s off; `401` missing or bad signature, or a nonce seen before; `403` a key that isn't allowed; `404` accounts off, or no such account; `409` stale version; `413` too big; `429` too many requests; `503` if the hub is holding too many nonces.
 
@@ -356,6 +356,12 @@ How an order reaches the server:
 - The server turns each word into the console line it stands for (`apps/sixm-server/src/queue.rs`, `order_line`) and does it as if typed in its window. Any other word is ignored, so a hub can have a server do these four things and nothing else.
 - A server takes no orders with `orders = false` under `[list]` in `server.toml` (or `--no-hub-orders`): it logs what was ordered and does nothing.
 - The hub logs each order with the super admin's account id; the server logs each one it gets.
+
+What a server says of itself:
+- With each `POST /v1/game/queue` a server also sends `about`: `{build, commit, orders, resources: {<name>: <version>}}`. That is its SixM build, the commit it was built from when known, whether it takes the hub's orders, and the version of each resource it runs.
+- The hub keeps the last one for two minutes, in memory, cut down to those fields: short plain words only, at most 48 resources.
+- `GET /v1/staff/servers` with a super admin's session → `{servers: {<key>: about}}`. The admin page's **Version** column shows the build and the `gameroo` resource's version; the other resources are in the cell's tooltip.
+- A server too old to send `about` has no entry. The page says so, and greys its buttons out, because such a server takes no orders either. The same goes for one that says `orders: false`.
 
 Not checked in a running game yet: that players' games reconnect after a restart ordered this way.
 

@@ -18,7 +18,7 @@
 //! `[list] orders = false` in server.toml takes none.
 
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -93,16 +93,34 @@ impl Drop for Queue {
     }
 }
 
+/// What this server says of itself with each question, for the hub's admin
+/// page: `{build, commit, orders, resources: {name: version}}`. Whoever
+/// knows more (the resources' versions) writes it in.
+pub type About = Arc<Mutex<Json>>;
+
+/// What is known at the start: the build, the commit, and whether the
+/// hub's orders are taken.
+pub fn about(orders: bool) -> About {
+    Arc::new(Mutex::new(json!({ "build": larp_net::BUILD, "commit": env!("SIXM_SERVER_COMMIT"), "orders": orders, "resources": {} })))
+}
+
+/// The running resources' versions, from the console's `resources --json`.
+pub fn resource_versions(said: &str) -> Option<Json> {
+    let v: Json = serde_json::from_str(said).ok()?;
+    let all = v.get("resources")?.as_array()?;
+    Some(Json::Object(all.iter().filter(|r| r.get("running") == Some(&Json::Bool(true))).filter_map(|r| Some((r.get("name")?.as_str()?.to_owned(), r.get("version")?.clone()))).collect()))
+}
+
 /// Starts asking `hub` on `server`'s behalf. `order` gets each console line
 /// the hub's super admins ordered (`None`: this server takes no orders).
-pub fn start(hub: &str, identity: Identity, server: Handle, order: Option<Box<dyn Fn(&'static str) + Send>>, log: impl Fn(String) + Send + 'static) -> Queue {
+pub fn start(hub: &str, identity: Identity, server: Handle, order: Option<Box<dyn Fn(&'static str) + Send>>, about: About, log: impl Fn(String) + Send + 'static) -> Queue {
     let stop = Arc::new(AtomicBool::new(false));
     let (hub, stopped) = (hub.trim_end_matches('/').to_owned(), stop.clone());
-    std::thread::Builder::new().name("sixm-queue".into()).spawn(move || work(&hub, &identity, &server, &stopped, order.as_deref(), &log)).expect("the queue's thread");
+    std::thread::Builder::new().name("sixm-queue".into()).spawn(move || work(&hub, &identity, &server, &stopped, order.as_deref(), &about, &log)).expect("the queue's thread");
     Queue { stop }
 }
 
-fn work(hub: &str, identity: &Identity, server: &Handle, stop: &AtomicBool, order: Option<&(dyn Fn(&'static str) + Send)>, log: &dyn Fn(String)) {
+fn work(hub: &str, identity: &Identity, server: &Handle, stop: &AtomicBool, order: Option<&(dyn Fn(&'static str) + Send)>, about: &About, log: &dyn Fn(String)) {
     let mut heard = Instant::now();
     // What was last said of the queue, so it is said once.
     let mut state = "";
@@ -113,7 +131,7 @@ fn work(hub: &str, identity: &Identity, server: &Handle, stop: &AtomicBool, orde
     };
     while !stop.load(Ordering::Relaxed) {
         let count = server.slot_count();
-        let body = json!({ "free": count.free, "players": count.players }).to_string();
+        let body = json!({ "free": count.free, "players": count.players, "about": about.lock().unwrap().clone() }).to_string();
         let mut wait = EVERY;
         match call(hub, identity, "POST", "/v1/game/queue", Some(body.as_bytes()), TIMEOUT) {
             Ok(a) if a.status == 200 => match read(&a.body) {
@@ -161,6 +179,15 @@ pub fn api(vm: &Vm, server: Handle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_its_build_and_its_running_resources() {
+        let a = about(true).lock().unwrap().clone();
+        assert_eq!((a["build"].as_u64(), &a["orders"], &a["resources"]), (Some(larp_net::BUILD as u64), &json!(true), &json!({})));
+        let said = json!({ "sixm_status": 1, "resources": [{ "name": "gameroo", "running": true, "version": "0.35", "kib": 900 }, { "name": "old", "running": false, "version": "" }, { "name": "chat", "running": true, "version": "1.2" }] }).to_string();
+        assert_eq!(resource_versions(&said), Some(json!({ "gameroo": "0.35", "chat": "1.2" })));
+        assert_eq!(resource_versions("(no answer)"), None);
+    }
 
     #[test]
     fn only_the_listed_orders_become_console_lines() {

@@ -398,3 +398,22 @@ fn only_an_admin_is_told_of_the_servers_outside_the_channel() {
     assert_eq!(told(&boss), json!([hub.server.public_hex()]), "and a super admin");
     assert_eq!(told(&pat), json!([]));
 }
+
+#[test]
+fn a_super_admin_sees_what_each_server_says_of_itself() {
+    let hub = start("abouts");
+    let server = hub.server.public_hex();
+    let (boss, boss_id) = account(&hub, "Boss", &Identity::generate().unwrap());
+    let seen = |token: Option<&str>| player(&hub, "GET", "/v1/staff/servers", token, None);
+    assert_eq!(seen(None).0, 401);
+    assert_eq!(seen(Some(&boss)).0, 403);
+    let db = gameroo_hub::accounts::Db::open(&gameroo_hub::accounts::db_path(&hub.dir.join("data"))).unwrap();
+    db.set_super_admin(boss_id.parse().unwrap(), true, gameroo_hub::accounts::now()).unwrap();
+    // An older server says nothing of itself: no entry.
+    assert_eq!(game(&hub, &hub.server, "POST", "/v1/game/queue", Some(json!({ "free": 1, "players": [] }))).0, 200);
+    assert_eq!(seen(Some(&boss)), (200, json!({ "servers": {} })));
+    let about = json!({ "build": 193, "commit": "unknown", "orders": true, "resources": { "gameroo": "0.35" }, "more": "ignored" });
+    assert_eq!(game(&hub, &hub.server, "POST", "/v1/game/queue", Some(json!({ "free": 1, "players": [], "about": about }))).0, 200);
+    let (s, v) = seen(Some(&boss));
+    assert_eq!((s, &v["servers"][&server]), (200, &json!({ "build": 193, "commit": "unknown", "orders": true, "resources": { "gameroo": "0.35" } })), "{v}");
+}
