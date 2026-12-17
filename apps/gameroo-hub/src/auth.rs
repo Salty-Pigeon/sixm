@@ -105,6 +105,9 @@ pub struct Accounts {
     challenges: Mutex<HashMap<i64, (String, u64)>>,
     throttle: Mutex<Throttle>,
     registration_open: bool,
+    /// What a supporter payment costs and gives (`crate::supporter`), for
+    /// `/v1/me`; None while the hub takes none.
+    pub(crate) offer: Option<Value>,
 }
 
 impl Accounts {
@@ -119,6 +122,7 @@ impl Accounts {
             challenges: Mutex::new(HashMap::new()),
             throttle: Mutex::new(Throttle::default()),
             registration_open,
+            offer: None,
         })
     }
 
@@ -267,8 +271,10 @@ fn me(a: &Accounts, u: &User) -> Result<Value, Fail> {
         "role": u.role,
         "publishes_maps": u.publishes_maps(),
         "level": level,
-        "tier": accounts::tier(level, u.tier_bonus),
+        "tier": accounts::tier(level, u.extra_tiers()),
         "tier_bonus": u.tier_bonus,
+        "supporter_tiers": u.supporter_tiers,
+        "supporter": a.offer,
         "next_tier_level": accounts::next_tier_level(level),
         "linked_keys": keys,
     }))

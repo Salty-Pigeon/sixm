@@ -69,8 +69,9 @@ pub async fn users(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<S
                     "disabled": u.disabled,
                     "super_admin": u.super_admin,
                     "role": u.role,
-                    "tier": crate::accounts::tier(level, u.tier_bonus),
+                    "tier": crate::accounts::tier(level, u.extra_tiers()),
                     "tier_bonus": u.tier_bonus,
+                    "supporter_tiers": u.supporter_tiers,
                     "keys": keys.len(),
                     "progress": progress,
                 }));
@@ -215,7 +216,7 @@ pub async fn set_tier_bonus(State(hub): State<Arc<Hub>>, ConnectInfo(peer): Conn
             let u = db.user(id)?.ok_or_else(|| Fail::new(404, None, "no such account"))?;
             db.set_tier_bonus(u.id, want.bonus, now())?;
             println!("account {}: tier bonus {} (was {}) by super admin {}", u.id, want.bonus, u.tier_bonus, me.id);
-            Ok(crate::accounts::tier(db.level(u.id)?, want.bonus))
+            Ok(crate::accounts::tier(db.level(u.id)?, want.bonus + u.supporter_tiers))
         })
     })
     .await;
@@ -395,12 +396,12 @@ function draw() {
       roleTd.appendChild(sel);
     }
     cell(tr, p.level, "num");
-    const tierTd = cell(tr, u.tier_bonus ? u.tier + " (+" + u.tier_bonus + ")" : u.tier, "num");
+    const tierTd = cell(tr, u.tier + (u.tier_bonus ? " (+" + u.tier_bonus + ")" : "") + (u.supporter_tiers ? " ($" + u.supporter_tiers + ")" : ""), "num");
     const bonus = document.createElement("button");
     bonus.type = "button";
     bonus.className = "ghost small";
     bonus.textContent = "±";
-    bonus.title = "Tiers given on top of the ones the level earns";
+    bonus.title = "Tiers given on top of the ones the level earns (+n). Bought tiers show as ($n)";
     bonus.addEventListener("click", async () => {
       const text = prompt("Bonus tiers for " + u.display_name + " (0 takes them back):", String(u.tier_bonus || 0));
       if (text === null) return;

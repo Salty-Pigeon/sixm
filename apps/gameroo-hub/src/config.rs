@@ -47,6 +47,67 @@ pub struct Config {
     /// map. None: nobody is told.
     #[serde(default)]
     pub community_webhook: Option<String>,
+    /// Supporter payments (`crate::supporter`). None: none are taken.
+    #[serde(default)]
+    pub supporter: Option<Supporter>,
+}
+
+/// `[supporter]`: payments through Stripe Checkout, each giving the paying
+/// account bought tiers and credits. Needs `accounts`.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Supporter {
+    /// The Stripe secret (or restricted) key: `sk_...` or `rk_...`.
+    pub stripe_secret_key: String,
+    /// The signing secret of the Stripe webhook that points at
+    /// `/v1/stripe/webhook`: `whsec_...`.
+    pub stripe_webhook_secret: String,
+    /// This hub's public address (`https://...`): where Stripe sends the
+    /// payer back to.
+    pub public_url: String,
+    /// What one costs, in the currency's smallest unit (500: $5.00).
+    #[serde(default = "default_price")]
+    pub price_cents: u64,
+    #[serde(default = "default_currency")]
+    pub currency: String,
+    /// The tiers one gives.
+    #[serde(default = "one")]
+    pub tiers: u32,
+    /// The credits one gives.
+    #[serde(default = "default_credits")]
+    pub credits: u64,
+    /// Stripe's API (the tests put a stand-in here).
+    #[serde(default = "default_stripe")]
+    pub stripe_api: String,
+}
+
+/// The keys are never printed.
+impl std::fmt::Debug for Supporter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Supporter")
+            .field("public_url", &self.public_url)
+            .field("price_cents", &self.price_cents)
+            .field("currency", &self.currency)
+            .field("tiers", &self.tiers)
+            .field("credits", &self.credits)
+            .finish_non_exhaustive()
+    }
+}
+
+fn default_price() -> u64 {
+    500
+}
+fn default_currency() -> String {
+    "usd".into()
+}
+fn one() -> u32 {
+    1
+}
+fn default_credits() -> u64 {
+    5000
+}
+fn default_stripe() -> String {
+    "https://api.stripe.com".into()
 }
 
 fn yes() -> bool {
@@ -104,6 +165,34 @@ impl Config {
         self.community_webhook = self.community_webhook.take().map(|w| w.trim().to_owned()).filter(|w| !w.is_empty());
         if self.community_webhook.as_deref().is_some_and(|w| !w.starts_with("https://")) {
             return Err("community_webhook: an https:// address".into());
+        }
+        if let Some(s) = &mut self.supporter {
+            if !self.accounts {
+                return Err("supporter: needs accounts = true".into());
+            }
+            for v in [&mut s.stripe_secret_key, &mut s.stripe_webhook_secret, &mut s.public_url, &mut s.currency, &mut s.stripe_api] {
+                *v = v.trim().trim_end_matches('/').to_owned();
+            }
+            s.currency = s.currency.to_ascii_lowercase();
+            if !(s.stripe_secret_key.starts_with("sk_") || s.stripe_secret_key.starts_with("rk_")) {
+                return Err("supporter.stripe_secret_key: a Stripe key (sk_... or rk_...)".into());
+            }
+            if !s.stripe_webhook_secret.starts_with("whsec_") {
+                return Err("supporter.stripe_webhook_secret: the webhook's signing secret (whsec_...)".into());
+            }
+            if !s.public_url.starts_with("https://") {
+                return Err("supporter.public_url: this hub's https:// address".into());
+            }
+            // The key goes there: https, or this machine (the tests).
+            if !(s.stripe_api.starts_with("https://") || s.stripe_api.starts_with("http://127.0.0.1:")) {
+                return Err("supporter.stripe_api: an https:// address".into());
+            }
+            if s.currency.len() != 3 || !s.currency.bytes().all(|b| b.is_ascii_lowercase()) {
+                return Err("supporter.currency: three letters, like usd".into());
+            }
+            if !(50..=100_000).contains(&s.price_cents) || !(1..=100).contains(&s.tiers) || s.credits > 1_000_000 {
+                return Err("supporter: price_cents 50-100000, tiers 1-100, credits at most 1000000".into());
+            }
         }
         self.proxies()?;
         Ok(())
@@ -217,5 +306,15 @@ mod tests {
         assert_eq!(hook.community_webhook.as_deref(), Some("https://example.com/hook"));
         let mut plain: Config = toml::from_str(&format!("{good}community_webhook = \"http://example.com/hook\"\n")).unwrap();
         assert!(plain.check().is_err(), "the webhook's address is a secret: https only");
+        let pay = "[supporter]\nstripe_secret_key = \"sk_test_x\"\nstripe_webhook_secret = \"whsec_x\"\npublic_url = \"https://hub.example/\"\n";
+        let mut paid: Config = toml::from_str(&format!("{good}{pay}")).unwrap();
+        paid.check().unwrap();
+        let s = paid.supporter.clone().unwrap();
+        assert_eq!((s.price_cents, s.currency.as_str(), s.tiers, s.credits, s.public_url.as_str()), (500, "usd", 1, 5000, "https://hub.example"));
+        assert!(!format!("{paid:?}").contains("sk_test_x") && !format!("{paid:?}").contains("whsec_x"), "the keys are never printed");
+        let mut wrong: Config = toml::from_str(&format!("{good}{}", pay.replace("whsec_x", "sk_test_x"))).unwrap();
+        assert!(wrong.check().is_err());
+        let mut off: Config = toml::from_str(&format!("accounts = false\n{good}{pay}")).unwrap();
+        assert!(off.check().is_err(), "payments need accounts");
     }
 }

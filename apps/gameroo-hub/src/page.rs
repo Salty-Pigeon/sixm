@@ -151,6 +151,13 @@ button:disabled{opacity:.5;cursor:default}
 .minis b{font-size:18px}
 .row{display:flex;gap:8px;flex-wrap:wrap}
 .row>*{flex:1;height:48px;margin:0}
+.sup{margin:0 0 16px;padding:14px;background:#0b0b0c;border:1px solid #232326;border-left:3px solid #f5c518}
+.sup>b{display:block;font-size:18px;margin-bottom:6px}
+.sup .hint{margin-top:6px}
+.buy{display:flex;gap:8px;align-items:center;margin:12px 0 4px}
+.buy button.ghost{width:42px;padding:0;font-size:18px}
+.buy span{min-width:48px;text-align:center;font-size:17px;font-variant-numeric:tabular-nums}
+.buy button.go{flex:1;height:42px;margin:0;font-size:15px}
 #pw{margin-top:20px;padding-top:20px;border-top:1px solid #262629}
 footer{margin-top:56px;color:#555;font-size:13px}
 footer a{color:#8a8a8a}
@@ -331,6 +338,9 @@ fn account_section(open: bool) -> String {
 <div class=\"ok\" id=\"m-done\" hidden></div>\
 <div class=\"minis\"><div><span>Member since</span><b id=\"m-since\"></b></div><div><span>Linked PCs</span><b id=\"m-keys\"></b></div></div>\
 <p class=\"hint\" style=\"margin-bottom:16px\">Sign in with the launcher on a PC to link it, so servers can show your name.</p>\
+<div class=\"sup\" id=\"sup\" hidden><b>Support GameRoo</b><p class=\"hint\" id=\"sup-what\"></p><p class=\"hint\" id=\"sup-have\" hidden></p>\
+<div class=\"buy\"><button class=\"ghost\" type=\"button\" id=\"sup-less\" aria-label=\"One fewer\">&minus;</button><span id=\"sup-n\"></span><button class=\"ghost\" type=\"button\" id=\"sup-more\" aria-label=\"One more\">+</button><button class=\"go\" type=\"button\" id=\"sup-go\"></button></div>\
+<div class=\"err\" id=\"sup-err\" hidden></div><p class=\"hint\">You pay on Stripe's page. This site never sees your card.</p></div>\
 <div class=\"row\" id=\"m-acts\"><button class=\"ghost\" type=\"button\" id=\"m-pw\">Change password</button><button class=\"ghost danger\" type=\"button\" id=\"m-out\">Sign out</button></div>\
 {pw}</div></div></div>\n"
     )
@@ -449,7 +459,37 @@ function showMe(me) {
   const n = (me.linked_keys || []).length;
   $("m-keys").textContent = n === 0 ? "None yet" : String(n);
   passwordForm(false);
+  showSupport(me);
   chip(me);
+}
+
+// Supporting: shown when the hub takes payments. Paying happens on Stripe's page.
+let offer = null;
+let quantity = 1;
+function price(n) {
+  const cents = offer.price_cents * n;
+  const amount = cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2);
+  const currency = String(offer.currency || "").toUpperCase();
+  return (["USD", "AUD", "CAD", "NZD"].includes(currency) ? "$" : "") + amount + " " + currency;
+}
+function showQuantity() {
+  const most = offer.max_quantity || 1;
+  quantity = Math.min(Math.max(quantity, 1), most);
+  $("sup-n").textContent = "\u00d7 " + quantity;
+  $("sup-less").disabled = quantity <= 1;
+  $("sup-more").disabled = quantity >= most;
+  $("sup-go").textContent = "Support \u00b7 " + price(quantity);
+}
+function showSupport(me) {
+  offer = me.supporter || null;
+  $("sup").hidden = !offer;
+  if (!offer) return;
+  const tiers = offer.tiers === 1 ? "+1 queue tier" : "+" + offer.tiers + " queue tiers";
+  $("sup-what").textContent = "Each " + price(1) + " gives your account " + tiers + ", kept for good, and " + Number(offer.credits || 0).toLocaleString("en") + " credits in game. Higher tiers get into a full server first. Buy as many as you like.";
+  const have = me.supporter_tiers || 0;
+  say("sup-have", "You are tier " + (me.tier || 0) + (have ? ", with " + have + " supporter tier" + (have === 1 ? "" : "s") + ". Thank you!" : "."));
+  say("sup-err");
+  showQuantity();
 }
 
 function showOut() {
@@ -516,6 +556,18 @@ if ($("account")) {
     });
   });
 
+  $("sup-less").addEventListener("click", () => { quantity -= 1; showQuantity(); });
+  $("sup-more").addEventListener("click", () => { quantity += 1; showQuantity(); });
+  $("sup-go").addEventListener("click", async () => {
+    say("sup-err");
+    $("sup-go").disabled = true;
+    try {
+      const r = await api("POST", "/v1/me/supporter/checkout", { quantity });
+      if (typeof r.url !== "string" || !r.url.startsWith("https://")) throw new Error("The payment page can't be opened right now.");
+      location.assign(r.url);
+    } catch (e) { say("sup-err", e.message); $("sup-go").disabled = false; }
+  });
+
   $("m-out").addEventListener("click", async () => {
     try { await api("POST", "/v1/auth/logout"); } catch (_) {}
     sessionStorage.removeItem(KEY);
@@ -577,6 +629,8 @@ mod tests {
         assert!(closed.contains("id=\"signin\"") && !closed.contains("id=\"create\"") && !closed.contains("tab-create"));
         let open = front("Roo", Some(&m), &[], &|_| 0, Some(true), None);
         assert!(open.contains("id=\"create\" hidden") && open.contains("/page.js") && open.contains("id=\"chip\""));
+        // Supporting is there for the script to show, when the hub takes payments.
+        assert!(open.contains("id=\"sup\" hidden") && PAGE_JS.contains("/v1/me/supporter/checkout"));
     }
 
     #[test]

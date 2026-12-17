@@ -31,6 +31,7 @@ pub(crate) fn hub(name: &str, servers: Vec<String>) -> Hub {
         accounts: true,
         registration_open: true,
         community_webhook: None,
+        supporter: None,
         source: None,
     };
     let at = serve::spawn(config).unwrap();

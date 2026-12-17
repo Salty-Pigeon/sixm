@@ -58,6 +58,40 @@ pub(crate) struct Me {
     /// The level that earns the next tier, while levels still earn one.
     #[serde(default)]
     pub next_tier_level: Option<u64>,
+    /// Tiers bought as a supporter (counted in `tier`).
+    #[serde(default)]
+    pub supporter_tiers: u32,
+    /// What a supporter payment costs and gives, when the hub takes them.
+    #[serde(default)]
+    pub supporter: Option<Offer>,
+}
+
+/// One supporter payment: its price (in the currency's smallest unit) and
+/// what it gives.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub(crate) struct Offer {
+    pub price_cents: u64,
+    pub currency: String,
+    #[serde(default = "one")]
+    pub tiers: u32,
+    #[serde(default)]
+    pub credits: u64,
+    #[serde(default = "one")]
+    pub max_quantity: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+impl Offer {
+    /// What `quantity` of them cost: "$10 USD", "7.50 EUR".
+    pub fn price(&self, quantity: u32) -> String {
+        let cents = self.price_cents * quantity as u64;
+        let amount = if cents % 100 == 0 { format!("{}", cents / 100) } else { format!("{}.{:02}", cents / 100, cents % 100) };
+        let sign = if matches!(self.currency.as_str(), "usd" | "aud" | "cad" | "nzd") { "$" } else { "" };
+        format!("{sign}{amount} {}", self.currency.to_uppercase())
+    }
 }
 
 impl Me {
@@ -166,6 +200,16 @@ pub(crate) fn logout(hub: &str, token: &str) -> Result<(), ApiError> {
 
 pub(crate) fn me(hub: &str, token: &str) -> Result<Me, ApiError> {
     read(ask(hub, "GET", "v1/me", Some(token), None)?)
+}
+
+/// The payment page (Stripe's) where the account pays for `quantity`
+/// supporter payments. Only ever an `https://` address.
+pub(crate) fn checkout(hub: &str, token: &str, quantity: u32) -> Result<String, ApiError> {
+    let v = ask(hub, "POST", "v1/me/supporter/checkout", Some(token), Some(json!({ "quantity": quantity })))?;
+    match v.get("url").and_then(Value::as_str) {
+        Some(url) if url.starts_with("https://") => Ok(url.to_owned()),
+        _ => Err(ApiError { status: 0, field: None, message: "The hub gave no payment page.".into() }),
+    }
 }
 
 pub(crate) fn rename(hub: &str, token: &str, name: &str) -> Result<Me, ApiError> {
@@ -330,6 +374,8 @@ pub(crate) enum Op {
     SignOut,
     Rename,
     Password,
+    /// Asking for a supporter payment page.
+    Support,
 }
 
 /// The SixM key's link to the account.
@@ -358,6 +404,8 @@ enum Msg {
     Done(Op, Result<Option<(String, Me)>, ApiError>),
     Me(Result<Me, ApiError>),
     Key(KeyLink, Option<Me>),
+    /// A supporter payment page's address.
+    Checkout(Result<String, ApiError>),
 }
 
 /// A finished op, for the window: the op, and a note or the error.
@@ -485,6 +533,20 @@ impl Account {
         self.run(Op::Password, move |hub, token| change_password(hub, token.unwrap_or_default(), &current, &new).map(|()| None));
     }
 
+    /// Asks for the page where `quantity` supporter payments are paid. Its
+    /// outcome's note is the page's address.
+    pub fn support(&mut self, quantity: u32) {
+        let Some(token) = self.token.clone() else { return };
+        if self.busy.is_some_and(|b| b != Op::Check) {
+            return;
+        }
+        self.busy = Some(Op::Support);
+        let (tx, hub) = (self.tx.clone(), self.hub.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Checkout(checkout(&hub, &token, quantity)));
+        });
+    }
+
     /// Links the SixM key, if there is one and it isn't linked yet.
     fn link(&mut self, me: &Me) {
         let Some(token) = self.token.clone() else { return };
@@ -562,6 +624,15 @@ impl Account {
                         Err(_) => {}
                     }
                 }
+                Msg::Checkout(r) => {
+                    if self.busy == Some(Op::Support) {
+                        self.busy = None;
+                    }
+                    if r.as_ref().is_err_and(|e| e.signed_out()) {
+                        self.ended();
+                    }
+                    out.push(Outcome { op: Op::Support, result: r });
+                }
                 Msg::Key(k, me) => {
                     self.key = k;
                     if let Some(me) = me
@@ -623,6 +694,13 @@ mod tests {
     use std::time::Instant;
 
     #[test]
+    fn a_price_is_said_plainly() {
+        let o = Offer { price_cents: 500, currency: "usd".into(), tiers: 1, credits: 5000, max_quantity: 100 };
+        assert_eq!((o.price(1), o.price(3)), ("$5 USD".to_owned(), "$15 USD".to_owned()));
+        assert_eq!(Offer { price_cents: 750, currency: "eur".into(), ..o }.price(1), "7.50 EUR");
+    }
+
+    #[test]
     fn the_forms_check_what_the_hub_checks() {
         assert!(register_problems("", "", "", "").is_empty(), "nothing typed, nothing said");
         let fields = |p: Vec<(&'static str, String)>| p.into_iter().map(|(f, _)| f).collect::<Vec<_>>();
@@ -671,6 +749,7 @@ mod tests {
             registration_open: true,
             source: None,
             community_webhook: None,
+        supporter: None,
         };
         format!("http://{}", gameroo_hub::serve::spawn(config).unwrap())
     }
@@ -689,6 +768,8 @@ mod tests {
         let (second, _) = login(&hub, "ROO@example.com", pw).unwrap();
         assert_eq!(me_of(&hub, &second).id, me.id);
         assert_eq!(rename(&hub, &token, "Roo Two").unwrap().display_name, "Roo Two");
+        assert_eq!((me.supporter_tiers, &me.supporter), (0, &None));
+        assert_eq!(checkout(&hub, &token, 1).unwrap_err().status, 404, "this hub takes no payments");
         let id = Identity::generate().unwrap();
         let linked = link_key(&hub, &token, me.id, &id).unwrap();
         assert_eq!(linked.linked_keys[0].key, id.public_hex());
