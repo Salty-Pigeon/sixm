@@ -2222,8 +2222,20 @@ impl App {
     /// The Supporter tab: what supporting gives (a higher place in the queue,
     /// first of all), the account's tier, and the way to the payment page.
     fn supporter_tab(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
-        title(ui, "Supporter", "Support GameRoo and get into full servers sooner.", |_| {});
-        ui.add_space(S4);
+        title(ui, "Supporter", "Help GameRoo grow, and get into full servers sooner.", |_| {});
+        ui.add_space(S3);
+        card(ui, |ui| {
+            ui.label(caps("Where your support goes"));
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Supporting GameRoo is how we expand: more and bigger servers, more gamemodes and new features. Every payment goes toward running and growing GameRoo. As thanks, supporters move up the queue.")
+                        .color(TEXT),
+                )
+                .wrap(),
+            );
+        });
+        ui.add_space(S3);
         let Some(a) = self.account.as_ref() else { return };
         let f = &mut self.form;
         let busy = a.busy.is_some_and(|b| b != Op::Check);
@@ -3949,7 +3961,7 @@ fn signed_in_form(ui: &mut egui::Ui, f: &mut AccountForm, me: &account::Me, key:
             ui.label(caps("Supporter"));
             ui.add_space(2.0);
             let said = match me.supporter_tiers {
-                0 => "Support GameRoo to move up the queue when a server is full.".to_owned(),
+                0 => "Support GameRoo so we can add servers, gamemodes and features, and move up the queue when a server is full.".to_owned(),
                 1 => "You have 1 supporter tier: it moves you up the queue when a server is full. Thank you!".to_owned(),
                 n => format!("You have {n} supporter tiers: they move you up the queue when a server is full. Thank you!"),
             };

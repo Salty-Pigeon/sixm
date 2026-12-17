@@ -263,7 +263,7 @@ pub async fn thanks(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<
     if let Err(r) = hub.admit(peer, &headers, Class::Read) {
         return r;
     }
-    note(&hub, "Thank you", "Your payment went through. Your tiers and credits are added to your account within a minute. Go back to the launcher, or to the site below.")
+    note(&hub, "Thank you", "Your payment went through, and it goes toward more servers, more gamemodes and new features. Your tiers and credits are added to your account within a minute. Go back to the launcher, or to the site below.")
 }
 
 /// Where Stripe sends a player who backed out.
