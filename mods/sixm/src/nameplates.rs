@@ -523,8 +523,10 @@ pub(crate) fn pick(view: &View) {
         return;
     }
     if view.id.is_some() {
-        // A player a resource hides here (`ped.player_visible`) has no name.
-        let hidden = crate::gamemode::hidden_players();
+        // A player a resource hides here (`ped.player_visible`), or only their
+        // name (`ped.player_nameplate`), has no name.
+        let mut hidden = crate::gamemode::hidden_players();
+        hidden.extend(crate::gamemode::nameless_players());
         list.extend(
             crate::puppets::plate_guids()
                 .into_iter()

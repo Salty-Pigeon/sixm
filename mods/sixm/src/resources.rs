@@ -3496,6 +3496,14 @@ impl Runtime {
             let who = if me == Some(id) { crate::gamemode::Who::Me } else { crate::gamemode::Who::Player(id) };
             crate::gamemode::set_hidden(&owner, who, !on).map_err(mlua::Error::runtime)
         })?;
+        // Only the name over another player's head (a disguise); one's own has none.
+        let (shared, owner) = (self.shared.clone(), name.clone());
+        vm.function("ped", "player_nameplate", move |_, (id, on): (u32, bool)| {
+            if shared.borrow().me.as_ref().is_some_and(|(me, _)| *me == id) {
+                return Ok(());
+            }
+            crate::gamemode::set_nameless(&owner, id, !on).map_err(mlua::Error::runtime)
+        })?;
         let (mm, owner) = (m.clone(), name.clone());
         vm.function("ped", "invincible", move |_, on: bool| {
             crate::gamemode::set_invincible(&mm, &owner, on).map_err(mlua::Error::runtime)
