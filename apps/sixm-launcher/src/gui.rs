@@ -3892,7 +3892,7 @@ fn signed_out_form(ui: &mut egui::Ui, f: &mut AccountForm, working: Option<Op>) 
         if (go.clicked() || entered) && ready && !busy {
             todo = Some(AccountDo::SignIn);
         }
-        ui.label(RichText::new("Forgot your password? A GameRoo admin can reset it for you.").color(FAINT).small());
+        ui.label(RichText::new("Forgot your password? Reset it from the sign-in section of the GameRoo website.").color(FAINT).small());
     }
     todo
 }

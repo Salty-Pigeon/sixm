@@ -8,7 +8,7 @@ This repository holds everything the launcher installs on your PC, and the servi
 
 You need a Windows PC, the game, and a working Larp runner (Larp, Neo or VODKA). None of these is part of GameRoo or of this repository.
 
-1. Download the launcher from **https://hub.gameroo.com.au** and run it. It installs itself (find it in the Start menu afterwards), installs the mod and keeps both up to date.
+1. Download the launcher from **https://hub.gameroo.org** and run it. It installs itself (find it in the Start menu afterwards), installs the mod and keeps both up to date.
 2. On the PLAY tab, press **Play** on a server. The launcher starts the game and joins.
 3. If the server is full, Play reads **Join queue**. Wait in the launcher: it starts the game when your slot is held.
 
