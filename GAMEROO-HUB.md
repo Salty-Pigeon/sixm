@@ -315,6 +315,7 @@ The game server's side (`POST /v1/game/queue`, signed like the other game routes
 - A key in `players` has joined: its place ends.
 - `staff` lists the SixM keys of the hub's admins and super admins. A server with staff slots lets them in above its most players, before it has looked their account up.
 - `queued` is how many still wait. A server counts them as slots spoken for, so a player who connects without a place can't take a waiting player's slot.
+- `orders` lists what a super admin ordered of the server since it last asked (see [Server orders](#server-orders)); an older hub leaves it out.
 
 `GET /v1/servers` also says, beside each listing, `queued` and `free` (the server's last count, or `null` if it hasn't asked in 20 s). They are the hub's word, not signed by the server.
 
@@ -334,6 +335,29 @@ What a server does with it (`apps/sixm-server/src/accounts.rs`):
 - Scripts load a profile once a player is known and save it whenever it changes. Saves are written behind: the newest copy goes out within about 5 s, one at a time per account, and again when the player leaves, the resource stops or the server shuts down (it waits up to 3 s then).
 - A `409` means another server wrote first: the server drops its copy, takes the hub's, logs it and tells the scripts (`account_reloaded`).
 - A failed save is kept and tried again with the same backoff; `400`, `404` and `413` are dropped and logged.
+
+### Server orders
+
+A super admin can restart an official server from the admin page (`/admin`, its Servers table) without being in the game.
+
+| | |
+|---|---|
+| `POST /v1/staff/servers/<key>/order` | `{"order": word}` with a super admin's session → `{"ok": true}`. `<key>` is the server's key. `409` if that server isn't online now, `400` for a word that isn't one of the four |
+
+The words:
+- `restart`: the server's own `restart`. Players are told, it counts 30 seconds down, stops cleanly and starts again; their games reconnect by themselves.
+- `restart_now`: the same with no countdown.
+- `restart_cancel`: calls a countdown off.
+- `restart_gameroo`: starts only the `gameroo` resource again. The game under way ends; nobody is disconnected.
+
+How an order reaches the server:
+- The hub never connects to a server. The order waits in the hub's memory and goes out in the answer to the server's next `POST /v1/game/queue`, which a server sends every 3 seconds, signed with its key. It is given once.
+- An order the server didn't fetch within 30 seconds is dropped, so a server that was away doesn't restart long after somebody asked. At most four wait for one server, and the same word twice is one order. A hub restart forgets them.
+- The server turns each word into the console line it stands for (`apps/sixm-server/src/queue.rs`, `order_line`) and does it as if typed in its window. Any other word is ignored, so a hub can have a server do these four things and nothing else.
+- A server takes no orders with `orders = false` under `[list]` in `server.toml` (or `--no-hub-orders`): it logs what was ordered and does nothing.
+- The hub logs each order with the super admin's account id; the server logs each one it gets.
+
+Not checked in a running game yet: that players' games reconnect after a restart ordered this way.
 
 ### Maps
 
@@ -456,7 +480,7 @@ credits = 5000
   - `delete <who>`: also deletes its sessions and key links
   - `promote <who>` / `demote <who>`: makes it a super admin, or not. A super admin:
     - is an admin on every official server (`/v1/game/lookup` says `"admin": true`, and `sixm-server`'s `is_admin` counts it), from the next time the player joins;
-    - can sign in to the hub's admin page, `/admin`. The page lists every account with its email, progress, linked PCs and last sign-in, and can disable or enable an account, except a super admin's. It also sets an account's role, credits and bonus tiers. It uses the account routes plus `GET /v1/staff/users` and `POST /v1/staff/users/<id>/disabled`, `/role`, `/credits` and `/tier-bonus`, which answer only a super admin's session.
+    - can sign in to the hub's admin page, `/admin`. The page lists every account with its email, progress, linked PCs and last sign-in, and can disable or enable an account, except a super admin's. It also sets an account's role, credits and bonus tiers, and its Servers table restarts an official server ([Server orders](#server-orders)). It uses the account routes plus `GET /v1/staff/users` and `POST /v1/staff/users/<id>/disabled`, `/role`, `/credits` and `/tier-bonus`, which answer only a super admin's session.
 - `gameroo-hub show --hub URL [--channel stable] (--release-key HEX | --key F)` prints the live manifest after verifying it. It needs the release key's public half to verify with, because the hub's word for it would prove nothing.
 
 `sixm-server` prints its key at start, on the line after the fingerprint: `server key <hex>`. That is the key `--add-server` needs. With `--list-story` it prints a second line, `server key (story mode) <hex>`.

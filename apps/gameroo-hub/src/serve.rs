@@ -114,6 +114,8 @@ pub struct Hub {
     pub(crate) community: Option<crate::community::Community>,
     /// The queues for full servers (`crate::queue`).
     pub(crate) queue: crate::queue::Queue,
+    /// What super admins ordered of the game servers (`crate::orders`).
+    pub(crate) orders: crate::orders::Orders,
 }
 
 fn now() -> u64 {
@@ -212,6 +214,7 @@ impl Hub {
         let community = if config.accounts { Some(crate::community::Community::open(&config.data_dir)?) } else { None };
         let hub = Hub {
             queue: crate::queue::Queue::open(&config.data_dir),
+            orders: crate::orders::Orders::default(),
             accounts,
             maps,
             community,
@@ -348,6 +351,11 @@ impl Hub {
     }
 
     /// Listings, the newest heartbeat of each allowed key still kept.
+    /// The name of the server with this key, if it is listed now.
+    pub(crate) fn listed_name(&self, key: &str) -> Option<String> {
+        self.listings().into_iter().find(|e| e.key == key).map(|e| e.live.name)
+    }
+
     fn listings(&self) -> Vec<LiveEntry> {
         let now = now();
         let mut all: Vec<LiveEntry> = self
@@ -430,6 +438,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/admin", get(admin::page))
         .route("/admin.js", get(admin::script))
         .route("/v1/staff/users", get(admin::users))
+        .route("/v1/staff/servers/{key}/order", post(crate::orders::order).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
         .route("/v1/staff/users/{id}/disabled", post(admin::set_disabled).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
         .route("/v1/staff/users/{id}/role", post(admin::set_role).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
         .route("/v1/staff/users/{id}/credits", post(admin::add_credits).layer(DefaultBodyLimit::max(auth::MAX_BODY)))

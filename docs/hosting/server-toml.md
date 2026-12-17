@@ -64,6 +64,7 @@ UTF-16 units.
 | `list.tags` | string array | `[]` | Commas split tags too. The list lowercases and keeps up to eight nonempty tags of up to 20 each. Allow room for automatic mode and first-join tags. | `["casual", "au"]` |
 | `list.public` | string | unset; list uses heartbeat source | External host with optional port. Host: 1–253 ASCII letters, digits, dots, hyphens or colons. Listed port 1–65535; omitted or 0 uses listening port. Blank means unset. | `"example.com:30120"` |
 | `list.story` | boolean | false | true/false: separate listings and counts for free roam and story (zone 1). This changes the listing, not the chat resource's zone logic. | `true` |
+| `list.orders` | boolean | true | Only on a GameRoo hub (`list.site`): true/false. False: a restart that the hub's super admins order on its admin page is logged and not done. `--no-hub-orders` is the same. | `false` |
 
 `--list` alone overrides file visibility with everyone. An explicit `--who`
 other than everyone turns listing off. A file setting for `list.site` isn't
