@@ -380,3 +380,21 @@ fn a_super_admin_orders_a_restart_and_the_server_gets_it_once() {
     assert_eq!(ask()["orders"], json!(["restart", "restart_gameroo"]));
     assert_eq!(ask()["orders"], json!([]));
 }
+
+#[test]
+fn only_an_admin_is_told_of_the_servers_outside_the_channel() {
+    let hub = start("staff-servers");
+    let (boss, boss_id) = account(&hub, "Boss", &Identity::generate().unwrap());
+    let (pat, _) = account(&hub, "Pat", &Identity::generate().unwrap());
+    let told = |token: &str| player(&hub, "GET", "/v1/me", Some(token), None).1["staff_servers"].clone();
+    assert_eq!((told(&boss), told(&pat)), (json!([]), json!([])), "players are told of none");
+    let db = gameroo_hub::accounts::Db::open(&gameroo_hub::accounts::db_path(&hub.dir.join("data"))).unwrap();
+    let id: i64 = boss_id.parse().unwrap();
+    db.set_role(id, gameroo_hub::accounts::Role::Mapper, now()).unwrap();
+    assert_eq!(told(&boss), json!([]), "nor a map maker");
+    db.set_role(id, gameroo_hub::accounts::Role::Admin, now()).unwrap();
+    assert_eq!(told(&boss), json!([hub.server.public_hex()]), "an admin is");
+    db.set_role(id, gameroo_hub::accounts::Role::SuperAdmin, now()).unwrap();
+    assert_eq!(told(&boss), json!([hub.server.public_hex()]), "and a super admin");
+    assert_eq!(told(&pat), json!([]));
+}

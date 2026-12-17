@@ -17,8 +17,16 @@ pub(crate) fn verify_manifest(bytes: &[u8], sig: &str, key: &str, channel: &str,
 }
 
 /// The listings whose payload their key signed, and whose key the manifest lists.
+#[cfg(test)]
 pub(crate) fn verify_live(entries: &[LiveEntry], m: &Manifest) -> Vec<LiveServer> {
     entries.iter().filter_map(|e| gameroo_channel::verify_live(e, m).ok()).collect()
+}
+
+/// The listings whose payload their key signed, whoever's key that is: a
+/// card is made only for a key the manifest lists, or one the hub named to
+/// this signed-in admin (`live::cards`).
+pub(crate) fn verify_signed(entries: &[LiveEntry]) -> Vec<LiveServer> {
+    entries.iter().filter_map(|e| gameroo_channel::verify_signed(e).ok()).collect()
 }
 
 /// Whether `bytes` are `file`, as signed (size, then sha256).

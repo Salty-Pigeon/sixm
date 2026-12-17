@@ -207,6 +207,9 @@ impl Hub {
         let proxies = config.proxies()?;
         let admin_hash = unhex32(&config.admin_token_sha256).ok_or("admin_token_sha256: 64 hex digits")?;
         let mut accounts = if config.accounts { Some(Accounts::open(&config.data_dir, config.registration_open)?) } else { None };
+        if let Some(a) = &mut accounts {
+            a.staff_servers = config.extra_server_keys.iter().map(|k| k.to_ascii_lowercase()).collect();
+        }
         if let (Some(a), Some(s)) = (&mut accounts, &config.supporter) {
             a.offer = Some(crate::supporter::offer(s));
         }

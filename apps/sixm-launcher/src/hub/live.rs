@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use super::fetch::{self, TEXT_LIMIT};
-use super::format::{LiveList, LiveServer, Manifest, verify_live};
+use super::format::{LiveList, LiveServer, Manifest, verify_signed};
 
 /// Round trips measured per server, the shortest kept.
 pub(crate) const PING_SAMPLES: usize = 3;
@@ -90,19 +90,52 @@ pub(crate) struct Card {
     pub join: String,
     pub fingerprint: String,
     pub ping: Ping,
+    /// Not one of the channel's servers: one the hub shows only its admins
+    /// (a beta server).
+    pub staff: bool,
 }
 
-/// The live listings of the manifest's servers.
-pub(crate) fn fetch(hub: &str, m: &Manifest) -> Result<Vec<LiveServer>, String> {
+/// The most staff servers shown.
+pub(crate) const MOST_STAFF: usize = 8;
+
+/// The hub's live listings, each signed by its own key. [`cards`] picks the
+/// ones whose key is trusted.
+pub(crate) fn fetch(hub: &str) -> Result<Vec<LiveServer>, String> {
     let bytes = fetch::get(hub, "v1/servers", TEXT_LIMIT)?;
     let list: LiveList = serde_json::from_slice(&bytes).map_err(|e| format!("the server list: {e}"))?;
-    Ok(verify_live(&list.servers, m))
+    Ok(verify_signed(&list.servers))
 }
 
 /// One card per official server; `live` is `None` when the hub couldn't be
 /// reached; `pings` by join address (`None`: no answer). Online first, then
-/// the lowest ping, then the most players, then by name.
-pub(crate) fn cards(m: &Manifest, live: Option<&[LiveServer]>, pings: &HashMap<String, Option<u32>>) -> Vec<Card> {
+/// the lowest ping, then the most players, then by name. After them, the
+/// online servers whose key is in `staff` (what the hub told this signed-in
+/// admin, over HTTPS: not signed by the release key as the manifest is).
+pub(crate) fn cards(m: &Manifest, live: Option<&[LiveServer]>, pings: &HashMap<String, Option<u32>>, staff: &[String]) -> Vec<Card> {
+    let ping_of = |join: &str| match pings.get(join) {
+        None => Ping::Measuring,
+        Some(Some(ms)) => Ping::Ms(*ms),
+        Some(None) => Ping::Unreachable,
+    };
+    let is_staff = |x: &&LiveServer| staff.iter().any(|k| k.eq_ignore_ascii_case(&x.key)) && m.server_by_key(&x.key).is_none();
+    let extra = live.unwrap_or_default().iter().filter(is_staff).take(MOST_STAFF).map(|x| {
+        let l = &x.live;
+        Card {
+            key: x.key.to_ascii_lowercase(),
+            name: l.name.clone(),
+            region: None,
+            description: l.description.clone(),
+            tags: std::iter::once("staff only".to_owned()).chain(l.tags.iter().cloned()).collect(),
+            players: Some((l.players.len(), l.max_players)),
+            queued: x.queued,
+            free: x.free,
+            status: Status::Online,
+            join: l.join.clone(),
+            fingerprint: l.fingerprint.clone(),
+            ping: ping_of(&l.join),
+            staff: true,
+        }
+    });
     let mut out: Vec<Card> = m
         .servers
         .iter()
@@ -120,11 +153,7 @@ pub(crate) fn cards(m: &Manifest, live: Option<&[LiveServer]>, pings: &HashMap<S
             // The listing is signed by a key the signed manifest lists, so
             // its address and fingerprint are as good as the manifest's.
             let join = found.map_or_else(|| s.join.clone(), |x| x.live.join.clone());
-            let ping = match pings.get(&join) {
-                None => Ping::Measuring,
-                Some(Some(ms)) => Ping::Ms(*ms),
-                Some(None) => Ping::Unreachable,
-            };
+            let ping = ping_of(&join);
             Card {
                 key: s.key.to_ascii_lowercase(),
                 name: s.name.clone(),
@@ -138,12 +167,15 @@ pub(crate) fn cards(m: &Manifest, live: Option<&[LiveServer]>, pings: &HashMap<S
                 join,
                 fingerprint: found.map_or_else(|| s.fingerprint.clone(), |x| x.live.fingerprint.clone()),
                 ping,
+                staff: false,
             }
         })
+        .chain(extra)
         .collect();
     out.sort_by(|a, b| {
-        (b.status == Status::Online)
-            .cmp(&(a.status == Status::Online))
+        a.staff
+            .cmp(&b.staff)
+            .then((b.status == Status::Online).cmp(&(a.status == Status::Online)))
             .then(a.ping.order().cmp(&b.ping.order()))
             .then(b.players.map_or(0, |p| p.0).cmp(&a.players.map_or(0, |p| p.0)))
             .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
@@ -154,7 +186,7 @@ pub(crate) fn cards(m: &Manifest, live: Option<&[LiveServer]>, pings: &HashMap<S
 #[cfg(test)]
 mod tests {
     use super::super::fetch::test_server::{routes, serve};
-    use super::super::format::LiveEntry;
+    use super::super::format::{LiveEntry, verify_live};
     use super::*;
     use gameroo_channel::Server;
     use gameroo_channel::live::listing_of;
@@ -223,12 +255,12 @@ mod tests {
         let (a, b, c) = (Identity::generate().unwrap(), Identity::generate().unwrap(), Identity::generate().unwrap());
         let m = manifest(vec![entry(&a, "Alpha"), entry(&b, "Bravo"), entry(&c, "Charlie")]);
         // Unreachable hub: all unknown, the manifest's address and pin.
-        let unknown = cards(&m, None, &HashMap::new());
+        let unknown = cards(&m, None, &HashMap::new(), &[]);
         assert!(unknown.iter().all(|c| c.status == Status::Unknown && c.players.is_none()));
         assert_eq!(unknown[0].join, "play.example.com:30120");
         assert_eq!(unknown[0].fingerprint, "a".repeat(64));
         let live = verify_live(&[beat(&c, 1), beat(&b, 5)], &m);
-        let got = cards(&m, Some(&live), &HashMap::new());
+        let got = cards(&m, Some(&live), &HashMap::new(), &[]);
         let names: Vec<_> = got.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["Bravo", "Charlie", "Alpha"], "online first, then players; the manifest's names");
         assert_eq!(got[0].status, Status::Online);
@@ -237,16 +269,42 @@ mod tests {
         // The hub's word on the queue rides beside the signed listing.
         let mut queued = beat(&b, 5);
         (queued.queued, queued.free) = (7, Some(0));
-        let got = cards(&m, Some(&verify_live(&[queued], &m)), &HashMap::new());
+        let got = cards(&m, Some(&verify_live(&[queued], &m)), &HashMap::new(), &[]);
         assert_eq!((got[0].queued, got[0].free, got[0].players), (7, Some(0), Some((5, 32))));
         let live = verify_live(&[beat(&c, 1), beat(&b, 5)], &m);
-        let got = cards(&m, Some(&live), &HashMap::new());
+        let got = cards(&m, Some(&live), &HashMap::new(), &[]);
         assert_eq!(got[0].join, "127.0.0.1:30121");
         assert_eq!(got[0].fingerprint, "b".repeat(64));
         assert_eq!(got[0].tags, ["freeroam"]);
         assert_eq!(got[0].description, "Free roam");
         assert_eq!(got[2].status, Status::Offline);
         assert_eq!(got[2].join, "play.example.com:30120");
+    }
+
+    #[test]
+    fn an_admin_also_gets_the_staff_servers_that_are_online() {
+        let (a, beta, stranger) = (Identity::generate().unwrap(), Identity::generate().unwrap(), Identity::generate().unwrap());
+        let m = manifest(vec![entry(&a, "Alpha")]);
+        let mut forged = beat(&stranger, 9);
+        forged.key = beta.public_hex();
+        let live = verify_signed(&[beat(&beta, 4), beat(&a, 1), beat(&stranger, 40), forged]);
+        assert_eq!(live.len(), 3, "each signed by its own key; the forged one is gone");
+        // A player: only the channel's server, whatever the hub lists.
+        let got = cards(&m, Some(&live), &HashMap::new(), &[]);
+        assert_eq!(got.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Alpha"]);
+        // An admin the hub told of the beta: it comes last, marked, joined at
+        // what its own key signed.
+        let staff = [beta.public_hex().to_uppercase(), a.public_hex(), "c".repeat(64)];
+        let got = cards(&m, Some(&live), &HashMap::new(), &staff);
+        assert_eq!(got.len(), 2, "no second card for a channel server, none for the stranger");
+        assert!(!got[0].staff && got[0].name == "Alpha");
+        let b = &got[1];
+        assert!(b.staff && b.status == Status::Online);
+        assert_eq!((b.key.as_str(), b.players, b.fingerprint.as_str()), (beta.public_hex().as_str(), Some((4, 32)), "b".repeat(64).as_str()));
+        assert_eq!(b.tags, ["staff only", "freeroam"]);
+        // Offline, or the hub unreachable: no card for it.
+        assert_eq!(cards(&m, Some(&verify_signed(&[beat(&a, 1)])), &HashMap::new(), &staff).len(), 1);
+        assert_eq!(cards(&m, None, &HashMap::new(), &staff).len(), 1);
     }
 
     #[test]
@@ -266,7 +324,7 @@ mod tests {
             ("play.example.com:30120".to_owned(), None),
         ]
         .into();
-        let got = cards(&m, Some(&beats), &pings);
+        let got = cards(&m, Some(&beats), &pings, &[]);
         let order: Vec<_> = got.iter().map(|c| (c.name.as_str(), c.ping)).collect();
         assert_eq!(
             order,
@@ -277,7 +335,7 @@ mod tests {
         assert_eq!(Ping::Ms(51).order(), Ping::Ms(74).order());
         assert!(Ping::Ms(74).order() < Ping::Ms(75).order());
         // Not measured yet.
-        assert!(cards(&m, Some(&live), &HashMap::new()).iter().all(|c| c.ping == Ping::Measuring));
+        assert!(cards(&m, Some(&live), &HashMap::new(), &[]).iter().all(|c| c.ping == Ping::Measuring));
         let show = |p: Ping| (p.bars(), p.text());
         assert_eq!(show(Ping::Ms(0)), (Some(3), "<1 ms".into()));
         assert_eq!(show(Ping::Ms(79)), (Some(3), "79 ms".into()));
@@ -298,12 +356,11 @@ mod tests {
     #[test]
     fn fetches_the_list_from_the_hub() {
         let a = Identity::generate().unwrap();
-        let m = manifest(vec![entry(&a, "Alpha")]);
         let body = serde_json::json!({ "servers": [beat(&a, 3)] }).to_string();
         let hub = serve(routes(&[("/v1/servers", body.as_bytes())]));
-        let live = fetch(&hub, &m).unwrap();
+        let live = fetch(&hub).unwrap();
         assert_eq!(live.len(), 1);
         assert_eq!(live[0].live.players.len(), 3);
-        assert!(fetch("http://127.0.0.1:9", &m).is_err());
+        assert!(fetch("http://127.0.0.1:9").is_err());
     }
 }

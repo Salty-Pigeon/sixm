@@ -1139,6 +1139,7 @@ impl App {
 
     fn poll_hub(&mut self, ctx: &egui::Context) {
         let Some(h) = self.hub.as_mut() else { return };
+        h.staff = self.account.as_ref().map(Account::staff_servers).unwrap_or_default();
         h.tick_live(self.tab == Tab::Play);
         h.tick_ping(self.tab == Tab::Play);
         let (said, ended) = h.poll();
@@ -1252,7 +1253,7 @@ impl App {
             Some(Ok(l)) => Some(l.as_slice()),
             _ => None,
         };
-        Some(live::cards(&a.manifest, live, &h.pings))
+        Some(live::cards(&a.manifest, live, &h.pings, &h.staff))
     }
 
     fn note(&mut self, tone: Tone, line: String) {

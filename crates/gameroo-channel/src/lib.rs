@@ -17,7 +17,7 @@ pub mod account;
 pub mod live;
 pub mod resource;
 
-pub use live::{Live, LiveEntry, LiveServer, verify_live};
+pub use live::{Live, LiveEntry, LiveServer, verify_live, verify_signed};
 
 /// The manifest's `format`.
 pub const FORMAT: &str = "gameroo-channel";

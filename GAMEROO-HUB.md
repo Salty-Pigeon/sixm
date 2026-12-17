@@ -200,7 +200,7 @@ All bodies and answers are JSON, and bodies are at most 4 KiB. An error is `{"er
 | `POST /v1/auth/register` | `{display_name, email, password, label?}` → `201 {token, user}`. `403` when registration is closed, `409` if the name or email is taken |
 | `POST /v1/auth/login` | `{login, password, label?}`, where `login` is the email or the display name, in any case → `{token, user}` |
 | `POST /v1/auth/logout` | Ends the current session |
-| `GET /v1/me` | `{id, display_name, email, created, level, tier, tier_bonus, supporter_tiers, supporter, next_tier_level, linked_keys: [{key, linked}]}`. Tiers and supporters are explained below |
+| `GET /v1/me` | `{id, display_name, email, created, level, tier, tier_bonus, supporter_tiers, supporter, next_tier_level, linked_keys: [{key, linked}], staff_servers: [key]}`. Tiers and supporters are explained below. `staff_servers` is the hub's `extra_server_keys` for an admin or super admin, and empty for everyone else |
 | `POST /v1/me/supporter/checkout` | `{quantity}` (1 to 100) → `{url}`: the Stripe page where the account pays. `404` when the hub takes no payments, `502` when Stripe can't be reached |
 | `POST /v1/me/display-name` | `{display_name}` → the account, as in `/v1/me` |
 | `POST /v1/me/password` | `{current, new}` → `{ok, sessions_ended}`. Every other session of the account ends. A wrong `current` is `403`, not `401` |
@@ -511,6 +511,7 @@ With a hub:
 - **Play** on a card installs or updates, then starts the game. It joins `join` with the pin `fingerprint`, which goes into `last-server.txt` as `addr fp`.
 - If the game is already running, nothing is installed. When SixM is installed and is the build the channel offers, Play asks the running game to join: it appends `<id> mod sixm join <addr> <fp>` to the game's control file (`LARP_CONTROL`, else `larp\control.txt` in the game's local folder). Otherwise it says to close the game to update SixM first.
 - The server played last comes first, marked **Last played**.
+- **Staff servers.** A signed-in admin also gets a card for each online server whose key is in their `staff_servers` (`GET /v1/me`): a server outside the channel, such as a beta. These cards come last and carry a **STAFF ONLY** tag. Their name, address and fingerprint are from the listing the server's own key signed. Which keys count comes from the hub over HTTPS, not from the signed manifest, so only an admin's launcher shows them. An offline staff server has no card.
 - There is no free-text server box. Direct connect is under Settings → Developer.
 
 ### Updates

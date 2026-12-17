@@ -279,7 +279,7 @@ mod tests {
     use super::*;
 
     fn card(players: Option<(usize, u32)>, queued: u32, free: Option<u32>) -> Card {
-        Card { key: "a".repeat(64), name: "Alpha".into(), region: None, description: String::new(), tags: vec![], players, queued, free, status: Status::Online, join: "play.example.com:30120".into(), fingerprint: "b".repeat(64), ping: Ping::Measuring }
+        Card { key: "a".repeat(64), name: "Alpha".into(), region: None, description: String::new(), tags: vec![], players, queued, free, status: Status::Online, join: "play.example.com:30120".into(), fingerprint: "b".repeat(64), ping: Ping::Measuring, staff: false }
     }
 
     #[test]

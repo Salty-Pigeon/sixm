@@ -56,6 +56,9 @@ pub(crate) struct Hub {
     pub live: Option<Result<Vec<LiveServer>, String>>,
     /// The last ping to each server, by join address (`None`: no answer).
     pub pings: HashMap<String, Option<u32>>,
+    /// The keys of the servers the hub shows only its admins: the signed-in
+    /// account's, set by the window.
+    pub staff: Vec<String>,
     pub progress: Option<(String, u64, u64)>,
     pub launcher: LauncherUpdate,
 }
@@ -81,6 +84,7 @@ impl Hub {
             error: None,
             live: None,
             pings: HashMap::new(),
+            staff: Vec::new(),
             progress: None,
             launcher: LauncherUpdate::Current,
         }
@@ -130,15 +134,15 @@ impl Hub {
         if !visible || !due || self.live_busy {
             return;
         }
-        let Some(m) = self.accepted.as_ref().map(|a| a.manifest.clone()) else { return };
-        if m.servers.is_empty() {
+        let Some(a) = &self.accepted else { return };
+        if a.manifest.servers.is_empty() && self.staff.is_empty() {
             return;
         }
         self.live_busy = true;
         self.live_asked = Some(Instant::now());
         let (tx, hub) = (self.tx.clone(), self.url.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::Live(live::fetch(&hub, &m)));
+            let _ = tx.send(Msg::Live(live::fetch(&hub)));
         });
     }
 
@@ -155,7 +159,7 @@ impl Hub {
             Some(Ok(l)) => Some(l.as_slice()),
             _ => None,
         };
-        let mut joins: Vec<String> = live::cards(&a.manifest, live, &HashMap::new()).into_iter().map(|c| c.join).collect();
+        let mut joins: Vec<String> = live::cards(&a.manifest, live, &HashMap::new(), &self.staff).into_iter().map(|c| c.join).collect();
         joins.sort();
         joins.dedup();
         joins
