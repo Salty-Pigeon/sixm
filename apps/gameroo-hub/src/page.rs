@@ -744,7 +744,7 @@ mod tests {
 
     #[test]
     fn pings_only_go_to_named_hosts() {
-        assert_eq!(ping_origin("us1.gameroo.com.au:30120").as_deref(), Some("https://us1.gameroo.com.au"));
+        assert_eq!(ping_origin("us1.gameroo.org:30120").as_deref(), Some("https://us1.gameroo.org"));
         assert_eq!(ping_origin("Play.Example.COM:1").as_deref(), Some("https://play.example.com"));
         for bad in ["1.2.3.4:30120", "[::1]:30120", "localhost:1", "a\"b.com:1", "x y.com:1", "-a.com:1", ".a.com:1"] {
             assert_eq!(ping_origin(bad), None, "{bad}");
