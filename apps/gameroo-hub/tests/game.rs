@@ -345,3 +345,38 @@ fn players_queue_by_tier_and_the_server_lets_them_in() {
     assert_eq!(place(&hub, "GET", "not-a-ticket").0, 404);
     let _ = std::fs::remove_dir_all(&hub.dir);
 }
+
+#[test]
+fn a_super_admin_orders_a_restart_and_the_server_gets_it_once() {
+    let hub = start("orders");
+    let server = hub.server.public_hex();
+    let order = |token: Option<&str>, key: &str, word: &str| player(&hub, "POST", &format!("/v1/staff/servers/{key}/order"), token, Some(json!({ "order": word })));
+    let ask = || game(&hub, &hub.server, "POST", "/v1/game/queue", Some(json!({ "free": 1, "players": [] }))).1;
+    let (boss, boss_id) = account(&hub, "Boss", &Identity::generate().unwrap());
+    let (pat, _) = account(&hub, "Pat", &Identity::generate().unwrap());
+
+    // Nobody but a super admin, and only for a server that is online.
+    assert_eq!(order(None, &server, "restart").0, 401);
+    assert_eq!(order(Some(&boss), &server, "restart").0, 403);
+    let db = gameroo_hub::accounts::Db::open(&gameroo_hub::accounts::db_path(&hub.dir.join("data"))).unwrap();
+    db.set_super_admin(boss_id.parse().unwrap(), true, gameroo_hub::accounts::now()).unwrap();
+    assert_eq!(order(Some(&pat), &server, "restart").0, 403, "another account");
+    assert_eq!(order(Some(&boss), &server, "restart").0, 409, "the server is offline");
+    let listing = larp_net::list::Listing { name: "Test".into(), port: 30120, max_players: 2, fingerprint: "b".repeat(64), version: 6, ..Default::default() };
+    let beat = larp_net::list::beat_body(&hub.server, &listing, now()).unwrap();
+    let r = agent().post(&format!("{}/api/heartbeat", hub.url)).header("Content-Type", "application/json").send(beat.as_bytes()).unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(ask()["orders"], json!([]), "nothing ordered yet");
+    assert_eq!(order(Some(&boss), &"c".repeat(64), "restart").0, 409, "no such server");
+    assert_eq!(order(Some(&boss), &server, "stop gameroo").0, 400, "only the listed words");
+    assert_eq!(player(&hub, "POST", &format!("/v1/staff/servers/{server}/order"), Some(&boss), Some(json!({ "do": "restart" }))).0, 400);
+
+    // The order rides the server's next signed question, once.
+    let (s, v) = order(Some(&boss), &server.to_uppercase(), "restart");
+    assert_eq!((s, &v["ok"]), (200, &json!(true)), "{v}");
+    assert_eq!(order(Some(&boss), &server, "restart_gameroo").0, 200);
+    // Another server's key, were it official, would get none of it: a stranger gets 403.
+    assert_eq!(game(&hub, &Identity::generate().unwrap(), "POST", "/v1/game/queue", Some(json!({ "free": 1 }))).0, 403);
+    assert_eq!(ask()["orders"], json!(["restart", "restart_gameroo"]));
+    assert_eq!(ask()["orders"], json!([]));
+}

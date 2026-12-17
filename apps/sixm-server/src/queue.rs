@@ -10,6 +10,12 @@
 //!
 //! A hub that doesn't answer for [`GIVE_UP`] is a queue nobody runs: what it
 //! last said is forgotten, and the server lets players in as they come.
+//!
+//! The same answer carries what the hub's super admins ordered of this
+//! server on its admin page (`orders`): a restart, or a restart of the
+//! GameRoo resource. Each is one of a few fixed words ([`order_line`]), done
+//! as if typed in the server's window; any other word is left alone.
+//! `[list] orders = false` in server.toml takes none.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -42,6 +48,23 @@ pub struct Said {
     pub waiting: usize,
     /// The keys that are staff, if it said.
     pub staff: Option<HashSet<String>>,
+    /// What its super admins ordered, as lines for the server's console.
+    pub orders: Vec<&'static str>,
+}
+
+/// The most orders taken from one answer.
+const MAX_ORDERS: usize = 4;
+
+/// The console line an order's word stands for: `None` for any other word,
+/// so the hub can have this server do these things and nothing else.
+pub fn order_line(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "restart" => "restart",
+        "restart_now" => "restart now",
+        "restart_cancel" => "restart cancel",
+        "restart_gameroo" => "restart gameroo",
+        _ => return None,
+    })
 }
 
 fn key(v: &Json) -> Option<String> {
@@ -55,7 +78,8 @@ pub fn read(body: &str) -> Option<Said> {
     let admit = v.get("admit")?.as_array()?.iter().filter_map(|a| Some((key(a.get("key")?)?, Duration::from_secs(a.get("left")?.as_u64()?.min(MAX_HOLD))))).collect();
     let waiting = v.get("queued")?.as_u64()?.min(100_000) as usize;
     let staff = v.get("staff").and_then(Json::as_array).map(|s| s.iter().filter_map(key).collect());
-    Some(Said { admit, waiting, staff })
+    let orders = v.get("orders").and_then(Json::as_array).map(|o| o.iter().filter_map(|w| order_line(w.as_str()?)).take(MAX_ORDERS).collect()).unwrap_or_default();
+    Some(Said { admit, waiting, staff, orders })
 }
 
 /// The running queue: dropped, its thread stops and the server forgets it.
@@ -69,15 +93,16 @@ impl Drop for Queue {
     }
 }
 
-/// Starts asking `hub` on `server`'s behalf.
-pub fn start(hub: &str, identity: Identity, server: Handle, log: impl Fn(String) + Send + 'static) -> Queue {
+/// Starts asking `hub` on `server`'s behalf. `order` gets each console line
+/// the hub's super admins ordered (`None`: this server takes no orders).
+pub fn start(hub: &str, identity: Identity, server: Handle, order: Option<Box<dyn Fn(&'static str) + Send>>, log: impl Fn(String) + Send + 'static) -> Queue {
     let stop = Arc::new(AtomicBool::new(false));
     let (hub, stopped) = (hub.trim_end_matches('/').to_owned(), stop.clone());
-    std::thread::Builder::new().name("sixm-queue".into()).spawn(move || work(&hub, &identity, &server, &stopped, &log)).expect("the queue's thread");
+    std::thread::Builder::new().name("sixm-queue".into()).spawn(move || work(&hub, &identity, &server, &stopped, order.as_deref(), &log)).expect("the queue's thread");
     Queue { stop }
 }
 
-fn work(hub: &str, identity: &Identity, server: &Handle, stop: &AtomicBool, log: &dyn Fn(String)) {
+fn work(hub: &str, identity: &Identity, server: &Handle, stop: &AtomicBool, order: Option<&(dyn Fn(&'static str) + Send)>, log: &dyn Fn(String)) {
     let mut heard = Instant::now();
     // What was last said of the queue, so it is said once.
     let mut state = "";
@@ -96,6 +121,15 @@ fn work(hub: &str, identity: &Identity, server: &Handle, stop: &AtomicBool, log:
                     heard = Instant::now();
                     server.set_queue(&said.admit, said.waiting, said.staff);
                     say("on", "queue: the hub runs this server's queue".into());
+                    for line in said.orders {
+                        match order {
+                            Some(order) => {
+                                log(format!("the hub's admin page ordered: {line}"));
+                                order(line);
+                            }
+                            None => log(format!("the hub's admin page ordered `{line}`: not done ([list] orders = false)")),
+                        }
+                    }
                 }
                 None => say("odd", "queue: the hub's answer wasn't understood".into()),
             },
@@ -129,13 +163,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_listed_orders_become_console_lines() {
+        let said = read(&json!({ "admit": [], "queued": 0, "orders": ["restart_gameroo", "stop gameroo", "restart", 7, "admin add #1", "restart_now; who home", "restart_cancel", "restart_now", "restart"] }).to_string()).unwrap();
+        assert_eq!(said.orders, vec!["restart gameroo", "restart", "restart cancel", "restart now"], "the known words, at most four");
+        assert_eq!(read(r#"{"admit":[],"queued":0,"orders":"restart"}"#).unwrap().orders, Vec::<&str>::new());
+        for word in ["", "Restart", "restart ", "restart 5m", "refresh", "who everyone"] {
+            assert_eq!(order_line(word), None, "{word}");
+        }
+    }
+
+    #[test]
     fn the_hubs_answer_is_read_with_care() {
         let (a, b) = ("a".repeat(64), "B".repeat(64));
         let said = read(&json!({ "admit": [{ "key": a, "left": 170 }, { "key": "short", "left": 5 }, { "key": b, "left": 999_999 }], "queued": 4, "hold": 180, "staff": [b, 7] }).to_string()).unwrap();
         assert_eq!(said.admit, vec![(a.clone(), Duration::from_secs(170)), (b.to_lowercase(), Duration::from_secs(MAX_HOLD))]);
         assert_eq!((said.waiting, said.staff), (4, Some([b.to_lowercase()].into())));
+        assert!(said.orders.is_empty(), "a hub that orders nothing");
         // An older hub says nothing of staff: as before.
-        assert_eq!(read(r#"{"admit":[],"queued":0}"#), Some(Said { admit: vec![], waiting: 0, staff: None }));
+        assert_eq!(read(r#"{"admit":[],"queued":0}"#), Some(Said { admit: vec![], waiting: 0, staff: None, orders: vec![] }));
         for bad in ["", "[]", r#"{"queued":1}"#, r#"{"admit":{},"queued":1}"#, r#"{"admit":[]}"#] {
             assert_eq!(read(bad), None, "{bad}");
         }

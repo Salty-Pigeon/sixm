@@ -251,6 +251,9 @@ struct ListConfig {
     public: Option<String>,
     /// Listed twice: free roam and story mode.
     story: Option<bool>,
+    /// false: what a GameRoo hub's super admins order of this server on its
+    /// admin page (a restart) is not done.
+    orders: Option<bool>,
 }
 
 impl Config {
@@ -452,6 +455,9 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
         && !flag("list_story")
     {
         args.list_story = v;
+    }
+    if l.orders == Some(false) {
+        args.no_hub_orders = true;
     }
     if let Some(v) = l.public.filter(|p| !p.trim().is_empty())
         && !flag("public")
