@@ -1,0 +1,350 @@
+//! The addons marketplace end to end: a hub on this machine, a stand-in for
+//! Stripe's API beside it, and webhooks signed as Stripe signs them.
+
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use gameroo_hub::config::{Addons, Supporter};
+use gameroo_hub::{Config, accounts, serve};
+use larp_net::Identity;
+use serde_json::{Value, json};
+
+const SECRET: &str = "whsec_test_secret";
+const PW: &str = "correct horse battery";
+
+/// A stand-in for Stripe: answers each call as Stripe would, and keeps what
+/// it was sent (headers and body).
+fn fake_stripe() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let keep = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                got.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&got).to_string();
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    if n == 0 {
+                        break;
+                    }
+                    continue;
+                };
+                let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                if body.len() >= length || n == 0 {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&got).to_string();
+            let line = text.lines().next().unwrap_or_default().to_owned();
+            let body = if line.starts_with("POST /v1/checkout/sessions") {
+                json!({ "id": "cs_test_1", "url": "https://checkout.stripe.example/c/pay/cs_test_1" })
+            } else if line.starts_with("POST /v1/account_links") {
+                json!({ "url": "https://connect.stripe.example/setup/acct_maker" })
+            } else if line.starts_with("POST /v1/accounts") {
+                json!({ "id": "acct_maker" })
+            } else if line.starts_with("GET /v1/accounts/acct_maker") {
+                json!({ "id": "acct_maker", "payouts_enabled": true, "details_submitted": true, "capabilities": { "transfers": "active" } })
+            } else if line.starts_with("GET /v1/payment_intents/") {
+                json!({ "id": "pi", "latest_charge": "ch_test_1" })
+            } else if line.starts_with("POST /v1/transfers") {
+                json!({ "id": "tr_test_1" })
+            } else if line.starts_with("POST /v1/refunds") {
+                json!({ "id": "re_test_1" })
+            } else {
+                json!({ "error": { "message": "the stand-in knows no such call" } })
+            };
+            keep.lock().unwrap().push(text);
+            let status = if body["error"].is_null() { "200 OK" } else { "404 Not Found" };
+            let body = body.to_string();
+            let _ = stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+        }
+    });
+    (at, seen)
+}
+
+struct Hub {
+    url: String,
+    data: PathBuf,
+}
+
+fn start(name: &str, stripe: &str, paid: bool) -> Hub {
+    let dir = std::env::temp_dir().join(format!("gameroo-addons-test-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let data = dir.join("data");
+    let config = Config {
+        bind: "127.0.0.1:0".into(),
+        data_dir: data.clone(),
+        name: "GameRoo Test".into(),
+        release_key: Identity::generate().unwrap().public_hex(),
+        admin_token_sha256: gameroo_channel::sha256_hex(b"test-token"),
+        trusted_proxy: None,
+        extra_server_keys: Vec::new(),
+        max_file_mib: 1,
+        accounts: true,
+        registration_open: true,
+        source: None,
+        community_webhook: None,
+        supporter: Some(Supporter {
+            stripe_secret_key: "sk_test_key".into(),
+            stripe_webhook_secret: SECRET.into(),
+            public_url: "https://hub.example".into(),
+            price_cents: 500,
+            currency: "usd".into(),
+            tiers: 1,
+            credits: 0,
+            stripe_api: stripe.into(),
+        }),
+        email: None,
+        addons: Some(Addons { public_url: "https://addons.example".into(), fee_percent: 10, paid, max_file_mib: 1, rates: [("AUD".to_owned(), 1.5)].into_iter().collect() }),
+    };
+    Hub { url: format!("http://{}", serve::spawn(config).unwrap()), data }
+}
+
+impl Hub {
+    fn send(&self, method: &str, path: &str, token: Option<&str>, headers: &[(&str, String)], body: &[u8]) -> (u16, Vec<u8>) {
+        let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+        let url = format!("{}{path}", self.url);
+        let auth = token.map(|t| format!("Bearer {t}"));
+        let res = if method == "GET" {
+            let mut req = agent.get(&url);
+            if let Some(a) = &auth {
+                req = req.header("Authorization", a);
+            }
+            for (k, v) in headers {
+                req = req.header(*k, v);
+            }
+            req.call()
+        } else {
+            let mut req = if method == "PUT" { agent.put(&url) } else { agent.post(&url) };
+            if let Some(a) = &auth {
+                req = req.header("Authorization", a);
+            }
+            for (k, v) in headers {
+                req = req.header(*k, v);
+            }
+            req.send(body)
+        };
+        // A refused upload may be cut off before the client has sent it all.
+        let Ok(mut res) = res else { return (0, Vec::new()) };
+        let bytes = res.body_mut().read_to_vec().unwrap_or_default();
+        (res.status().as_u16(), bytes)
+    }
+
+    fn get(&self, path: &str, token: Option<&str>) -> (u16, Value) {
+        let (s, b) = self.send("GET", path, token, &[], b"");
+        (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
+    }
+
+    fn act(&self, action: &str, token: &str, body: Value) -> (u16, Value) {
+        let (s, b) = self.send("POST", &format!("/v1/market/{action}"), Some(token), &[("Content-Type", "application/json".to_owned())], body.to_string().as_bytes());
+        (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
+    }
+
+    fn put(&self, path: &str, token: &str, body: &[u8]) -> (u16, Value) {
+        let (s, b) = self.send("PUT", path, Some(token), &[], body);
+        (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
+    }
+
+    fn register(&self, name: &str) -> (String, i64) {
+        let body = json!({ "display_name": name, "email": format!("{name}@example.com"), "password": PW });
+        let (s, b) = self.send("POST", "/v1/auth/register", None, &[("Content-Type", "application/json".to_owned())], body.to_string().as_bytes());
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(s, 201, "{v}");
+        (v["token"].as_str().unwrap().to_owned(), v["user"]["id"].as_i64().unwrap())
+    }
+
+    /// A paid checkout, told as Stripe tells it.
+    #[allow(clippy::too_many_arguments)]
+    fn paid(&self, kind: &str, checkout: &str, payment: &str, user: i64, id: i64, amount: i64, total: i64) -> u16 {
+        let event = json!({ "type": "checkout.session.completed", "data": { "object": {
+            "id": checkout, "payment_intent": payment, "payment_status": "paid", "amount_total": total, "currency": "usd",
+            "metadata": { "kind": kind, "user": user.to_string(), "ref": id.to_string(), "amount": amount.to_string() },
+        } } });
+        let body = event.to_string();
+        let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, SECRET.as_bytes());
+        let sig: String = ring::hmac::sign(&key, format!("{t}.{body}").as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        self.send("POST", "/v1/stripe/webhook", None, &[("Stripe-Signature", format!("t={t},v1={sig}")), ("Content-Type", "application/json".to_owned())], body.as_bytes()).0
+    }
+
+    fn make_admin(&self, id: i64) {
+        let db = accounts::Db::open(&accounts::db_path(&self.data)).unwrap();
+        db.set_role(id, accounts::Role::Admin, 1).unwrap();
+    }
+}
+
+fn zip(fill: u8) -> Vec<u8> {
+    let mut z = b"PK\x03\x04".to_vec();
+    z.extend(std::iter::repeat_n(fill, 200));
+    z
+}
+
+const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
+
+/// The calls the stand-in got whose first line starts with `line`.
+fn calls(seen: &Arc<Mutex<Vec<String>>>, line: &str) -> Vec<String> {
+    seen.lock().unwrap().iter().filter(|c| c.starts_with(line)).cloned().collect()
+}
+
+#[test]
+fn an_addon_is_sold_refunded_and_a_job_is_paid_out() {
+    let (stripe, seen) = fake_stripe();
+    let hub = start("flow", &stripe, true);
+    let (maker, maker_id) = hub.register("Maker");
+    let (buyer, buyer_id) = hub.register("Buyer");
+    let (warden, warden_id) = hub.register("Warden");
+    hub.make_admin(warden_id);
+
+    // The site: on its own address at `/`, and at `/addons` anywhere.
+    let (s, page) = hub.send("GET", "/", None, &[("Host", "addons.example".to_owned())], b"");
+    assert!(s == 200 && String::from_utf8_lossy(&page).contains("/addons.js"), "the marketplace's address shows the marketplace");
+    assert!(!String::from_utf8_lossy(&hub.send("GET", "/", None, &[], b"").1).contains("/addons.js"), "the hub's own page is untouched");
+    assert_eq!(hub.send("GET", "/addons.js", None, &[], b"").0, 200);
+    let (s, config) = hub.get("/v1/market/config", None);
+    assert_eq!((s, config["paid"].as_bool(), config["fee_percent"].as_i64(), config["rates"]["AUD"].as_f64()), (200, Some(true), Some(10), Some(1.5)));
+
+    // A paid addon needs payouts first.
+    let draft = json!({ "title": "Drift pack", "summary": "Ten tuned drift cars.", "description": "Drop it in resources.", "category": "vehicle", "price": 500 });
+    assert_eq!(hub.act("addon.save", &maker, draft.clone()).1["field"], "price");
+    assert_eq!(hub.act("payouts.connect", &maker, json!({})).1["url"], "https://connect.stripe.example/setup/acct_maker");
+    assert_eq!(hub.act("payouts.refresh", &maker, json!({})).1["ready"], true);
+    assert!(calls(&seen, "POST /v1/accounts ")[0].contains("capabilities%5Btransfers%5D%5Brequested%5D=true"));
+    let (s, made) = hub.act("addon.save", &maker, draft);
+    assert_eq!(s, 200, "{made}");
+    let addon = made["id"].as_i64().unwrap();
+
+    // Its file and picture: only real ones, only the owner's, and nothing is public before staff say so.
+    let up = format!("/v1/market/upload/version?id={addon}&version=1.0.0&name=Drift%20pack.zip&notes=First");
+    assert_eq!(hub.put(&up, &maker, b"not a zip at all, just some text").0, 400);
+    assert_eq!(hub.put(&up, &buyer, &zip(1)).0, 403);
+    assert!(matches!(hub.put(&up, &maker, &vec![b'P'; (1 << 20) + 1]).0, 413 | 0), "too big");
+    let (s, v) = hub.put(&up, &maker, &zip(1));
+    assert_eq!(s, 200, "{v}");
+    let version = v["version"].as_i64().unwrap();
+    assert_eq!(hub.put(&format!("/v1/market/upload/cover?id={addon}"), &maker, b"<svg onload=alert(1)>").0, 400);
+    let (s, cover) = hub.put(&format!("/v1/market/upload/cover?id={addon}"), &maker, PNG);
+    assert_eq!(s, 200, "{cover}");
+    let (s, img) = hub.send("GET", &format!("/v1/market/img/{}", cover["sha"].as_str().unwrap()), None, &[], b"");
+    assert_eq!((s, img.as_slice()), (200, PNG));
+    assert_eq!(hub.get("/v1/market/addons", None).1["addons"].as_array().unwrap().len(), 0);
+    assert_eq!(hub.get(&format!("/v1/market/addon?id={addon}"), Some(&buyer)).0, 404);
+    assert_eq!(hub.act("staff.version", &buyer, json!({ "id": version, "approve": true })).0, 404);
+    assert_eq!(hub.send("GET", &format!("/v1/market/file/version/{version}"), Some(&warden), &[], b"").1, zip(1), "staff read it first");
+    assert_eq!(hub.act("staff.version", &warden, json!({ "id": version, "approve": true })).0, 200);
+    let listed = hub.get("/v1/market/addons?q=drift&price=paid", None).1;
+    assert_eq!((listed["addons"][0]["title"].as_str(), listed["addons"][0]["price"].as_i64()), (Some("Drift pack"), Some(500)));
+    assert_eq!(hub.get("/v1/market/addons?q=100%25", None).1["addons"].as_array().unwrap().len(), 0);
+
+    // Buying: Stripe's page, then Stripe's word. Nothing before that.
+    assert_eq!(hub.send("GET", &format!("/v1/market/file/addon/{addon}"), None, &[], b"").0, 401);
+    assert_eq!(hub.send("GET", &format!("/v1/market/file/addon/{addon}"), Some(&buyer), &[], b"").0, 403);
+    let (s, pay) = hub.act("addon.get", &buyer, json!({ "id": addon }));
+    assert_eq!((s, pay["url"].as_str()), (200, Some("https://checkout.stripe.example/c/pay/cs_test_1")));
+    let asked = calls(&seen, "POST /v1/checkout/sessions").pop().unwrap();
+    for part in ["metadata%5Bkind%5D=gameroo-addon", "line_items%5B0%5D%5Bprice_data%5D%5Bunit_amount%5D=500", "line_items%5B0%5D%5Bprice_data%5D%5Bcurrency%5D=usd", "success_url=https%3A%2F%2Faddons.example%2F%23%2Faddon%2F"] {
+        assert!(asked.contains(part), "{part} in {asked}");
+    }
+    assert_eq!(hub.send("GET", &format!("/v1/market/file/addon/{addon}"), Some(&buyer), &[], b"").0, 403);
+    assert_eq!(hub.paid("gameroo-addon", "cs_u", "pi_u", buyer_id, addon, 500, 400), 200, "less than the price: taken as nothing");
+    assert_eq!(hub.send("GET", &format!("/v1/market/file/addon/{addon}"), Some(&buyer), &[], b"").0, 403);
+    assert_eq!(hub.paid("gameroo-addon", "cs_a", "pi_a", buyer_id, addon, 500, 500), 200);
+    assert_eq!(hub.paid("gameroo-addon", "cs_a", "pi_a", buyer_id, addon, 500, 500), 200, "told twice");
+    let (s, file) = hub.send("GET", &format!("/v1/market/file/addon/{addon}"), Some(&buyer), &[], b"");
+    assert_eq!((s, file), (200, zip(1)));
+    let me = hub.get("/v1/market/me", Some(&buyer)).1;
+    assert_eq!((me["purchases"].as_array().unwrap().len(), me["purchases"][0]["state"].as_str()), (1, Some("paid")));
+    assert_eq!(hub.get("/v1/market/me", Some(&maker)).1["creator"]["pending"], 450);
+    assert_eq!(hub.act("addon.review", &buyer, json!({ "id": addon, "rating": 4, "body": "Slides well." })).0, 200);
+
+    // A refund through a dispute: the creator gives in, Stripe refunds once, the addon goes back.
+    let (s, d) = hub.act("addon.refund", &buyer, json!({ "id": addon, "reason": "It crashes my server on start." }));
+    assert_eq!(s, 200, "{d}");
+    let dispute = d["dispute"].as_i64().unwrap();
+    assert_eq!(hub.get(&format!("/v1/market/dispute?id={dispute}"), Some(&warden)).0, 200);
+    assert_eq!(hub.get(&format!("/v1/market/dispute?id={dispute}"), None).0, 404);
+    assert_eq!(hub.act("dispute.offer", &maker, json!({ "id": dispute, "refund_percent": 100 })).1["closed"], true);
+    let refunds = calls(&seen, "POST /v1/refunds");
+    assert_eq!(refunds.len(), 1);
+    assert!(refunds[0].contains("payment_intent=pi_a") && refunds[0].contains("amount=500") && refunds[0].to_ascii_lowercase().contains("idempotency-key: mk-purchase-1-refund"), "{}", refunds[0]);
+    assert!(calls(&seen, "POST /v1/transfers").is_empty(), "nothing is paid out for a refunded sale");
+    assert_eq!(hub.send("GET", &format!("/v1/market/file/addon/{addon}"), Some(&buyer), &[], b"").0, 403);
+    assert_eq!(hub.get("/v1/market/me", Some(&buyer)).1["purchases"][0]["state"], "refunded");
+
+    // A request, an application, a paid job, a delivery, and the release that pays the creator.
+    let (s, r) = hub.act("request.save", &buyer, json!({ "title": "A taxi job", "body": "Drive passengers around the city for fares.", "category": "script", "budget": 5000 }));
+    assert_eq!(s, 200, "{r}");
+    let request = r["id"].as_i64().unwrap();
+    assert_eq!(hub.act("apply", &maker, json!({ "request": request, "price": 4000, "days": 7, "message": "I have built two of these before." })).0, 200);
+    assert_eq!(hub.get(&format!("/v1/market/request?id={request}"), Some(&warden)).1["applications"].as_array().unwrap().len(), 1);
+    let app = hub.get(&format!("/v1/market/request?id={request}"), Some(&buyer)).1["applications"][0]["id"].as_i64().unwrap();
+    let (s, j) = hub.act("application.accept", &buyer, json!({ "id": app }));
+    assert_eq!((s, j["url"].is_string()), (200, true), "{j}");
+    let job = j["job"].as_i64().unwrap();
+    let deliver = format!("/v1/market/upload/delivery?id={job}&name=taxi.zip&note=Here%20it%20is");
+    assert_eq!(hub.put(&deliver, &maker, &zip(2)).0, 409, "not before it is paid");
+    assert_eq!(hub.paid("gameroo-job", "cs_w", "pi_w", buyer_id, job, 100, 100), 200, "not the job's price: taken as nothing");
+    assert_eq!(hub.get(&format!("/v1/market/job?id={job}"), Some(&maker)).1["job"]["state"], "unpaid");
+    assert_eq!(hub.paid("gameroo-job", "cs_j", "pi_j", buyer_id, job, 4000, 4000), 200);
+    assert_eq!(hub.get(&format!("/v1/market/job?id={job}"), Some(&maker)).1["job"]["state"], "working");
+    assert_eq!(hub.get(&format!("/v1/market/job?id={job}"), Some(&warden)).0, 200);
+    assert_eq!(hub.act("job.release", &buyer, json!({ "id": job })).0, 409);
+    assert_eq!(hub.put(&deliver, &buyer, &zip(2)).0, 403);
+    assert_eq!(hub.put(&deliver, &maker, &zip(2)).0, 200);
+    assert_eq!(hub.send("GET", &format!("/v1/market/file/delivery/{job}"), Some(&buyer), &[], b"").1, zip(2));
+    assert_eq!(hub.act("job.release", &maker, json!({ "id": job })).0, 403, "the client releases");
+    let (s, done) = hub.act("job.release", &buyer, json!({ "id": job }));
+    assert_eq!((s, done["settling"].is_null()), (200, true), "{done}");
+    let transfers = calls(&seen, "POST /v1/transfers");
+    assert_eq!(transfers.len(), 1);
+    for part in ["amount=3600", "destination=acct_maker", "source_transaction=ch_test_1", "currency=usd"] {
+        assert!(transfers[0].contains(part), "{part} in {}", transfers[0]);
+    }
+    assert!(transfers[0].to_ascii_lowercase().contains("idempotency-key: mk-job-1-pay"));
+    assert_eq!(hub.get(&format!("/v1/market/job?id={job}"), Some(&buyer)).1["job"]["state"], "released");
+    assert_eq!(hub.act("job.release", &buyer, json!({ "id": job })).0, 409, "once");
+    assert_eq!(calls(&seen, "POST /v1/transfers").len(), 1);
+    assert_eq!(hub.get("/v1/market/me", Some(&maker)).1["creator"]["paid_out"], 3600);
+    assert_eq!(hub.act("job.review", &buyer, json!({ "id": job, "rating": 5, "body": "Fast and tidy." })).0, 200);
+    assert_eq!(hub.get(&format!("/v1/market/creator?id={maker_id}"), None).1["job_reviews"][0]["rating"], 5);
+    assert_eq!(hub.get("/v1/market/staff", Some(&buyer)).0, 403);
+    assert!(hub.get("/v1/market/staff", Some(&warden)).1["stuck"].as_array().unwrap().is_empty());
+    for call in seen.lock().unwrap().iter() {
+        assert!(call.to_ascii_lowercase().contains("authorization: bearer sk_test_key"), "the key goes in a header");
+        assert!(!call.contains("example.com"), "no email address goes to Stripe");
+    }
+}
+
+#[test]
+fn nothing_can_be_charged_while_payments_are_off_and_free_addons_still_work() {
+    let (stripe, seen) = fake_stripe();
+    let hub = start("free", &stripe, false);
+    let (maker, _) = hub.register("Maker");
+    let (buyer, _) = hub.register("Buyer");
+    let (warden, warden_id) = hub.register("Warden");
+    hub.make_admin(warden_id);
+    assert_eq!(hub.get("/v1/market/config", None).1["paid"], false);
+    assert_eq!(hub.act("payouts.connect", &maker, json!({})).0, 409);
+    let mut draft = json!({ "title": "Drift pack", "summary": "Ten tuned drift cars.", "description": "", "category": "vehicle", "price": 500 });
+    assert_eq!(hub.act("addon.save", &maker, draft.clone()).1["field"], "price");
+    draft["price"] = 0.into();
+    let addon = hub.act("addon.save", &maker, draft).1["id"].as_i64().unwrap();
+    let version = hub.put(&format!("/v1/market/upload/version?id={addon}&version=1.0&name=drift.zip"), &maker, &zip(3)).1["version"].as_i64().unwrap();
+    assert_eq!(hub.act("staff.version", &warden, json!({ "id": version, "approve": false, "note": "It has an exe in it." })).0, 200);
+    assert_eq!(hub.get("/v1/market/addons", None).1["addons"].as_array().unwrap().len(), 0);
+    let version = hub.put(&format!("/v1/market/upload/version?id={addon}&version=1.1&name=drift.zip"), &maker, &zip(4)).1["version"].as_i64().unwrap();
+    assert_eq!(hub.act("staff.version", &warden, json!({ "id": version, "approve": true })).0, 200);
+    assert_eq!(hub.act("addon.get", &buyer, json!({ "id": addon })).1["owned"], true);
+    assert_eq!(hub.send("GET", &format!("/v1/market/file/addon/{addon}"), Some(&buyer), &[], b"").1, zip(4));
+    assert_eq!(hub.act("addon.report", &buyer, json!({ "id": addon, "reason": "It steals admin rights." })).0, 200);
+    assert_eq!(hub.get("/v1/market/staff", Some(&warden)).1["reports"].as_array().unwrap().len(), 1);
+    assert_eq!(hub.get("/v1/market/me", Some("no-such-session")).0, 401);
+    assert_eq!(hub.act("no.such", &buyer, json!({})).0, 404);
+    assert!(seen.lock().unwrap().is_empty(), "Stripe is never called while payments are off");
+}

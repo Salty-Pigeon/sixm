@@ -46,6 +46,7 @@ Build it with `cargo build --release -p gameroo-hub`.
    - Unknown keys are an error, so a typo doesn't go unnoticed.
    - To take supporter payments through Stripe, add a `[supporter]` table: see Supporters in [GAMEROO-HUB.md](../../GAMEROO-HUB.md).
    - To send password reset links and supporter receipts through Postmark, add an `[email]` table: see Email in the same file.
+   - To run the addons marketplace, add an `[addons]` table and point its address at the hub: see Addons in the same file. Its files are kept in `data/market`.
 
 3. Run it:
 

@@ -5,6 +5,8 @@
 //! commands) and [`auth`] its routes.
 
 pub mod accounts;
+pub mod addons;
+pub mod addons_page;
 pub mod admin;
 pub mod auth;
 pub mod client;
@@ -12,6 +14,7 @@ pub mod community;
 pub mod config;
 pub mod game;
 pub mod maps;
+pub mod market;
 pub mod keeper;
 pub mod mail;
 pub mod orders;

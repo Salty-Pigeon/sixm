@@ -86,6 +86,7 @@ fn start(name: &str, postmark: Option<&str>, payments: bool) -> Hub {
             stream: "outbound".into(),
             postmark_api: api.into(),
         }),
+        addons: None,
     };
     Hub { url: format!("http://{}", serve::spawn(config).unwrap()) }
 }

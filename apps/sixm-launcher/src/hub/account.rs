@@ -764,6 +764,7 @@ mod tests {
             community_webhook: None,
         supporter: None,
         email: None,
+        addons: None,
         };
         format!("http://{}", gameroo_hub::serve::spawn(config).unwrap())
     }

@@ -45,6 +45,7 @@ fn start(name: &str, extra_server_keys: Vec<String>, max_file_mib: u64) -> Hub {
         community_webhook: None,
         supporter: None,
         email: None,
+        addons: None,
     };
     let at = serve::spawn(config).unwrap();
     Hub { url: format!("http://{at}"), key, token, data }
@@ -351,6 +352,7 @@ fn a_restarted_hub_keeps_its_channels() {
         community_webhook: None,
         supporter: None,
         email: None,
+        addons: None,
     };
     let again = Hub { url: format!("http://{}", serve::spawn(config).unwrap()), key: Identity::from_pkcs8(hub.key.pkcs8()).unwrap(), token: hub.token.clone(), data: hub.data.clone() };
     assert_eq!(again.live().seq, 3);

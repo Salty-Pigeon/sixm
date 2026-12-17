@@ -40,6 +40,7 @@ fn config(data: PathBuf, accounts: bool, registration_open: bool) -> Config {
         community_webhook: None,
         supporter: None,
         email: None,
+        addons: None,
     }
 }
 

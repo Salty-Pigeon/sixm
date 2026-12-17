@@ -53,6 +53,40 @@ pub struct Config {
     /// Email through Postmark (`crate::mail`). None: none is sent.
     #[serde(default)]
     pub email: Option<Email>,
+    /// The addons marketplace (`crate::addons`). None: there is none.
+    #[serde(default)]
+    pub addons: Option<Addons>,
+}
+
+/// `[addons]`: the addons marketplace. Needs `accounts`; taking money
+/// (`paid`) also needs `[supporter]`, whose Stripe account and webhook it uses.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Addons {
+    /// The marketplace's own address (`https://...`): requests to it get the
+    /// site at `/`, and Stripe sends people back to it.
+    pub public_url: String,
+    /// What the hub keeps of each payment released to a creator.
+    #[serde(default = "default_fee")]
+    pub fee_percent: u32,
+    /// Whether addons and jobs may cost money.
+    #[serde(default)]
+    pub paid: bool,
+    /// The biggest addon or delivery, in MiB.
+    #[serde(default = "default_addon_mib")]
+    pub max_file_mib: u64,
+    /// Rough rates for showing prices in other currencies (`AUD = 1.5`: one
+    /// US dollar is 1.5 of them). Payments are always in US dollars.
+    #[serde(default)]
+    pub rates: std::collections::BTreeMap<String, f64>,
+}
+
+fn default_fee() -> u32 {
+    10
+}
+
+fn default_addon_mib() -> u64 {
+    50
 }
 
 /// `[email]`: the hub's own mail (password reset links, supporter
@@ -229,6 +263,24 @@ impl Config {
             }
             if !(50..=100_000).contains(&s.price_cents) || !(1..=100).contains(&s.tiers) || s.credits > 1_000_000 {
                 return Err("supporter: price_cents 50-100000, tiers 1-100, credits at most 1000000".into());
+            }
+        }
+        if let Some(a) = &mut self.addons {
+            if !self.accounts {
+                return Err("addons: needs accounts = true".into());
+            }
+            a.public_url = a.public_url.trim().trim_end_matches('/').to_owned();
+            if !(a.public_url.starts_with("https://") || a.public_url.starts_with("http://127.0.0.1:")) || a.public_url.len() < 12 {
+                return Err("addons.public_url: the marketplace's https:// address".into());
+            }
+            if a.fee_percent > 50 || !(1..=500).contains(&a.max_file_mib) {
+                return Err("addons: fee_percent 0-50, max_file_mib 1-500".into());
+            }
+            if a.paid && self.supporter.is_none() {
+                return Err("addons.paid: needs the [supporter] table (its Stripe keys and webhook)".into());
+            }
+            if a.rates.len() > 20 || a.rates.iter().any(|(k, v)| k.len() != 3 || !k.bytes().all(|b| b.is_ascii_uppercase()) || !(*v > 0.0 && *v < 1_000_000.0)) {
+                return Err("addons.rates: at most 20, like AUD = 1.5".into());
             }
         }
         if let Some(e) = &mut self.email {
