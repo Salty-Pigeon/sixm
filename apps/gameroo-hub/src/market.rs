@@ -1169,6 +1169,17 @@ impl Db {
         Ok(ids)
     }
 
+    /// The name of the file `sha`, when it is the current version of a free
+    /// addon that is live: such a file is anyone's to have, so it can be
+    /// served from a public address that a cache in front may keep.
+    pub fn mk_public_file(&self, sha: &str) -> Result<Option<String>, Fail> {
+        let row = self.mk_one(
+            "SELECT v.name FROM mk_addons a JOIN mk_versions v ON v.id = a.version_id WHERE v.sha256 = ?1 AND v.state = 'live' AND a.state = 'live' AND a.price = 0 LIMIT 1",
+            [sha],
+        )?;
+        Ok(row.map(|r| s(&r, "name").to_owned()))
+    }
+
     /// The sha256 of every file the marketplace still needs.
     pub fn mk_used(&self) -> Result<std::collections::HashSet<String>, Fail> {
         let rows = self.mk_all("SELECT sha256 FROM mk_versions WHERE state IN ('pending', 'live') UNION SELECT sha256 FROM mk_jobs WHERE sha256 IS NOT NULL", [])?;

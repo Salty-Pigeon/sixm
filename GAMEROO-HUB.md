@@ -314,6 +314,7 @@ While `paid` is off (the default) every price must be 0 and Stripe is never call
 | `PUT /v1/market/upload/{kind}?id=...` | The body is a picture. `cover` and `shot`: a PNG, JPEG or WebP of at most 2 MiB for addon `id` |
 | `PUT /v1/market/chunk/{upload}?at=...` | The next piece of a zip, at most 16 MiB, starting at byte `at`. First `POST /v1/market/upload.begin` with `{kind, id, name, size}` and what goes with it (`version` and `notes` for a `version` of addon `id`; `note` for the `delivery` of job `id`): it answers `{upload, chunk}`. A piece out of turn gets 416, and `upload.state` says how much has arrived. The last piece answers `{done: true}` |
 | `GET /v1/market/file/{kind}/{id}` | `addon` (its live version), `version`, `delivery`: the zip, for an account that may have it: signed in, or with `?t=` a link from `file.ticket` |
+| `GET /v1/market/dl/{sha}/{name}` | The file of a free addon that is live, for anyone, with `Cache-Control: public, max-age=14400` so a CDN in front can serve it. `file.ticket` answers `{url}` with this address for such an addon. A paid addon, one version and a delivery are never served here. A file taken down can still come from the CDN's cache for up to four hours |
 | `GET /v1/market/img/{sha}` | A cover or screenshot |
 
 ### Game servers
