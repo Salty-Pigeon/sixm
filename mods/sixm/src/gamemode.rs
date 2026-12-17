@@ -170,10 +170,12 @@ pub fn set_health(m: &Mod, value: i32) -> Result<(), String> {
 }
 
 /// `ped.kill()`: as a death from any other cause; FasterMP tells the server and
-/// brings the player back as after any death. Invincibility is let go first.
+/// brings the player back as after any death. Invincibility is let go first:
+/// this fork's own hold, and the protection a `ped.set` or the `god` resource
+/// asked for ([`crate::god`]), which is set again for the next character.
 pub fn kill(m: &Mod) -> Result<(), String> {
     let ped = me(m)?;
-    if !holds().invincible.is_empty() {
+    if !holds().invincible.is_empty() || crate::god::on() {
         invincible(m, ped, false);
     }
     world::set_health(m, ped, 0).ok_or_else(|| "the game refused".to_owned())
