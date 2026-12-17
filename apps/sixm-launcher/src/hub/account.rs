@@ -670,6 +670,7 @@ mod tests {
             accounts: true,
             registration_open: true,
             source: None,
+            community_webhook: None,
         };
         format!("http://{}", gameroo_hub::serve::spawn(config).unwrap())
     }
