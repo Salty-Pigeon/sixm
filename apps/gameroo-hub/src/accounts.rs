@@ -23,6 +23,13 @@ pub const SESSION_SECS: u64 = SESSION_DAYS * 24 * 3600;
 const TOUCH_EVERY: u64 = 3600;
 /// The most SixM keys one account holds.
 pub const MAX_KEYS: usize = 8;
+/// How long a password reset link works.
+pub const RESET_SECS: u64 = 3600;
+/// An account is sent one reset link in this long,
+const RESET_GAP: u64 = 120;
+/// and at most this many a day.
+const RESETS_A_DAY: i64 = 5;
+const DAY: u64 = 24 * 3600;
 /// The longest session label (`"GameRoo Launcher"` and such).
 pub const MAX_LABEL: usize = 64;
 
@@ -114,6 +121,14 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX purchases_payment ON purchases(payment);
     CREATE INDEX purchases_user ON purchases(user_id);",
+    // 8: password reset links sent by email: the hash of each link's token.
+    "CREATE TABLE password_resets (
+        token_sha256 BLOB PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created INTEGER NOT NULL,
+        expires INTEGER NOT NULL
+    );
+    CREATE INDEX password_resets_user ON password_resets(user_id);",
 ];
 
 /// A tier is earned every this many levels.
@@ -789,9 +804,69 @@ impl Db {
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Fail::db)
     }
 
-    /// Drops sessions that have run out.
+    /// Drops sessions that have run out, and reset links a day old (kept
+    /// that long to count how many an account was sent).
     pub fn tidy(&self, at: u64) -> Result<usize, Fail> {
+        self.conn.execute("DELETE FROM password_resets WHERE created <= ?1", [at.saturating_sub(DAY) as i64]).map_err(Fail::db)?;
         self.conn.execute("DELETE FROM sessions WHERE expires <= ?1", [at as i64]).map_err(Fail::db)
+    }
+
+    // ---- password reset links ----
+
+    /// Keeps a new reset link's token hash for `user`. False, and nothing
+    /// kept, when the account was sent one moments ago or too many today.
+    pub fn new_reset(&self, user: i64, token_sha256: &[u8; 32], at: u64) -> Result<bool, Fail> {
+        let (recent, today): (i64, i64) = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(SUM(created > ?2), 0), COUNT(*) FROM password_resets WHERE user_id = ?1 AND created > ?3",
+                params![user, at.saturating_sub(RESET_GAP) as i64, at.saturating_sub(DAY) as i64],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(Fail::db)?;
+        if recent > 0 || today >= RESETS_A_DAY {
+            return Ok(false);
+        }
+        self.conn
+            .execute(
+                "INSERT INTO password_resets (token_sha256, user_id, created, expires) VALUES (?1, ?2, ?3, ?4)",
+                params![&token_sha256[..], user, at as i64, (at + RESET_SECS) as i64],
+            )
+            .map_err(Fail::db)?;
+        Ok(true)
+    }
+
+    /// The account a reset link's token hash is for, if the link still
+    /// works and the account is enabled.
+    pub fn reset_user(&self, token_sha256: &[u8; 32], at: u64) -> Result<Option<User>, Fail> {
+        let user: Option<i64> = self
+            .conn
+            .query_row("SELECT user_id FROM password_resets WHERE token_sha256 = ?1 AND expires > ?2", params![&token_sha256[..], at as i64], |r| r.get(0))
+            .optional()
+            .map_err(Fail::db)?;
+        match user {
+            Some(id) => Ok(self.user(id)?.filter(|u| !u.disabled)),
+            None => Ok(None),
+        }
+    }
+
+    /// Uses a reset link: `user`'s password becomes `hash`, and every
+    /// session and every other link of the account ends. False, and nothing
+    /// changed, if the link no longer works: one works once.
+    pub fn use_reset(&self, token_sha256: &[u8; 32], user: i64, hash: &str, at: u64) -> Result<bool, Fail> {
+        let tx = self.conn.unchecked_transaction().map_err(Fail::db)?;
+        let live = tx
+            .execute("DELETE FROM password_resets WHERE token_sha256 = ?1 AND user_id = ?2 AND expires > ?3", params![&token_sha256[..], user, at as i64])
+            .map_err(Fail::db)?
+            > 0;
+        if !live {
+            return Ok(false);
+        }
+        tx.execute("UPDATE users SET password_hash = ?2, updated = ?3 WHERE id = ?1", params![user, hash, at as i64]).map_err(Fail::db)?;
+        tx.execute("DELETE FROM password_resets WHERE user_id = ?1", [user]).map_err(Fail::db)?;
+        tx.execute("DELETE FROM sessions WHERE user_id = ?1", [user]).map_err(Fail::db)?;
+        tx.commit().map_err(Fail::db)?;
+        Ok(true)
     }
 
     // ---- SixM keys ----
@@ -1055,6 +1130,37 @@ mod tests {
         assert_eq!(d.player(&key).unwrap(), None);
         d.delete(b.id).unwrap();
         assert!(d.keys(b.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_reset_link_works_once_within_the_hour_and_few_are_sent() {
+        let db = db("resets");
+        let u = db.create_user("Roo", "roo@example.com", "old", 1000).unwrap();
+        let (a, b, c) = ([1u8; 32], [2u8; 32], [3u8; 32]);
+        db.new_session(u.id, &[9u8; 32], "pc", 1000).unwrap();
+        assert!(db.new_reset(u.id, &a, 1000).unwrap());
+        assert!(!db.new_reset(u.id, &b, 1000 + RESET_GAP - 1).unwrap(), "one in a while");
+        assert!(db.new_reset(u.id, &b, 1000 + RESET_GAP).unwrap());
+        assert_eq!(db.reset_user(&a, 1000 + RESET_SECS - 1).unwrap().map(|u| u.id), Some(u.id));
+        assert!(db.reset_user(&a, 1000 + RESET_SECS).unwrap().is_none(), "run out");
+        assert!(db.reset_user(&c, 1001).unwrap().is_none(), "never sent");
+        assert!(!db.use_reset(&a, u.id, "new", 1000 + RESET_SECS).unwrap());
+        assert_eq!(db.find("roo@example.com").unwrap().unwrap().1, "old");
+        // Used: the password, and every session and other link is gone.
+        assert!(db.use_reset(&b, u.id, "new", 2000).unwrap());
+        assert_eq!(db.find("roo@example.com").unwrap().unwrap().1, "new");
+        assert!(db.sessions(u.id).unwrap().is_empty());
+        assert!(!db.use_reset(&b, u.id, "newer", 2001).unwrap(), "once");
+        assert!(db.reset_user(&a, 2001).unwrap().is_none());
+        // Five a day, however spaced; a disabled account's link finds nobody.
+        for i in 0..RESETS_A_DAY as u64 {
+            assert!(db.new_reset(u.id, &[10 + i as u8; 32], 10_000 + i * RESET_GAP).unwrap(), "{i}");
+        }
+        assert!(!db.new_reset(u.id, &[40u8; 32], 10_000 + 10 * RESET_GAP).unwrap());
+        db.set_disabled(u.id, true, 10_001).unwrap();
+        assert!(db.reset_user(&[10u8; 32], 10_002).unwrap().is_none());
+        db.tidy(10_000 + DAY + 10 * RESET_GAP).unwrap();
+        assert!(db.new_reset(u.id, &[41u8; 32], 10_000 + DAY + 10 * RESET_GAP).unwrap(), "old links are forgotten");
     }
 
     #[test]

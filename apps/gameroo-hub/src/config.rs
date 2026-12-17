@@ -50,6 +50,43 @@ pub struct Config {
     /// Supporter payments (`crate::supporter`). None: none are taken.
     #[serde(default)]
     pub supporter: Option<Supporter>,
+    /// Email through Postmark (`crate::mail`). None: none is sent.
+    #[serde(default)]
+    pub email: Option<Email>,
+}
+
+/// `[email]`: the hub's own mail (password reset links, supporter
+/// receipts), sent through Postmark. Needs `accounts`.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Email {
+    /// The Postmark server's API token.
+    pub postmark_token: String,
+    /// Who the mail is from: an address of a sender Postmark has checked
+    /// (`noreply@example.com`, or `Name <noreply@example.com>`).
+    pub from: String,
+    /// This hub's public address (`https://...`): where a reset link leads.
+    pub public_url: String,
+    /// The Postmark message stream.
+    #[serde(default = "default_stream")]
+    pub stream: String,
+    /// Postmark's API (the tests put a stand-in here).
+    #[serde(default = "default_postmark")]
+    pub postmark_api: String,
+}
+
+/// The token is never printed.
+impl std::fmt::Debug for Email {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Email").field("from", &self.from).field("public_url", &self.public_url).field("stream", &self.stream).finish_non_exhaustive()
+    }
+}
+
+fn default_stream() -> String {
+    "outbound".into()
+}
+fn default_postmark() -> String {
+    "https://api.postmarkapp.com".into()
 }
 
 /// `[supporter]`: payments through Stripe Checkout, each giving the paying
@@ -194,6 +231,30 @@ impl Config {
                 return Err("supporter: price_cents 50-100000, tiers 1-100, credits at most 1000000".into());
             }
         }
+        if let Some(e) = &mut self.email {
+            if !self.accounts {
+                return Err("email: needs accounts = true".into());
+            }
+            for v in [&mut e.postmark_token, &mut e.from, &mut e.public_url, &mut e.stream, &mut e.postmark_api] {
+                *v = v.trim().trim_end_matches('/').to_owned();
+            }
+            if e.postmark_token.is_empty() || e.postmark_token.len() > 128 || !e.postmark_token.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err("email.postmark_token: the Postmark server's API token".into());
+            }
+            if !e.from.contains('@') || e.from.len() > 320 || e.from.chars().any(char::is_control) {
+                return Err("email.from: an address, like noreply@example.com".into());
+            }
+            if !e.public_url.starts_with("https://") {
+                return Err("email.public_url: this hub's https:// address".into());
+            }
+            if e.stream.is_empty() || !e.stream.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+                return Err("email.stream: a Postmark message stream, like outbound".into());
+            }
+            // The token goes there: https, or this machine (the tests).
+            if !(e.postmark_api.starts_with("https://") || e.postmark_api.starts_with("http://127.0.0.1:")) {
+                return Err("email.postmark_api: an https:// address".into());
+            }
+        }
         self.proxies()?;
         Ok(())
     }
@@ -316,5 +377,17 @@ mod tests {
         assert!(wrong.check().is_err());
         let mut off: Config = toml::from_str(&format!("accounts = false\n{good}{pay}")).unwrap();
         assert!(off.check().is_err(), "payments need accounts");
+        let mail = "[email]\npostmark_token = \"pm-token-1\"\nfrom = \"Roo <noreply@hub.example>\"\npublic_url = \"https://hub.example/\"\n";
+        let mut mailed: Config = toml::from_str(&format!("{good}{mail}")).unwrap();
+        mailed.check().unwrap();
+        let e = mailed.email.clone().unwrap();
+        assert_eq!((e.public_url.as_str(), e.stream.as_str(), e.postmark_api.as_str()), ("https://hub.example", "outbound", "https://api.postmarkapp.com"));
+        assert!(!format!("{mailed:?}").contains("pm-token-1"), "the token is never printed");
+        for bad in [mail.replace("noreply@hub.example", "nobody"), mail.replace("https://hub.example/", "http://hub.example"), mail.replace("pm-token-1", " ")] {
+            let mut c: Config = toml::from_str(&format!("{good}{bad}")).unwrap();
+            assert!(c.check().is_err(), "{bad}");
+        }
+        let mut off: Config = toml::from_str(&format!("accounts = false\n{good}{mail}")).unwrap();
+        assert!(off.check().is_err(), "email needs accounts");
     }
 }

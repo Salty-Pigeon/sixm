@@ -46,6 +46,8 @@ pub(crate) enum Class {
     Auth,
     /// Making an account.
     Register,
+    /// Asking for a password reset link: each one may send an email.
+    Forgot,
     /// A launcher asking after its place in a queue, every few seconds.
     Queue,
     /// A game server's signed request (also limited per server key).
@@ -64,6 +66,7 @@ impl Class {
             Class::Auth => (30.0, 20.0),
             // Twelve an hour, five at once.
             Class::Register => (0.2, 5.0),
+            Class::Forgot => (0.2, 5.0),
             Class::Queue => (120.0, 60.0),
             Class::Game => (1800.0, 600.0),
             Class::Webhook => (600.0, 300.0),
@@ -442,6 +445,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/v1/admin/channel/{name}", put(publish).layer(DefaultBodyLimit::max(MAX_PUBLISH)))
         .route("/v1/auth/register", post(auth::register).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
         .route("/v1/auth/login", post(auth::login).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
+        .route("/v1/auth/forgot", post(auth::forgot).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
+        .route("/v1/auth/reset", post(auth::reset).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
+        .route("/reset", get(reset_page))
+        .route("/reset.js", get(page::reset_script))
         .route("/v1/auth/logout", post(auth::logout).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
         .route("/v1/me", get(auth::get_me))
         .route("/v1/me/display-name", post(auth::rename).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
@@ -550,8 +557,19 @@ async fn front(State(hub): Shared, ConnectInfo(peer): Peer, headers: HeaderMap) 
     let accounts = hub.config.accounts.then_some(hub.config.registration_open);
     let manifest = stable.as_ref().map(|(m, _)| m);
     let queued = |key: &str| hub.queue.counts(key).queued;
-    let html = page::front(&hub.config.name, manifest, &hub.listings(), &queued, accounts, hub.config.source.as_deref());
+    let html = page::front(&hub.config.name, manifest, &hub.listings(), &queued, accounts, hub.config.email.is_some(), hub.config.source.as_deref());
     page::secured(axum::response::Html(html).into_response(), &manifest.map(page::ping_origins).unwrap_or_default())
+}
+
+/// `GET /reset`: where a password reset link leads. 404 when the hub sends none.
+async fn reset_page(State(hub): Shared, ConnectInfo(peer): Peer, headers: HeaderMap) -> Response {
+    if let Err(r) = hub.admit(peer, &headers, Class::Read) {
+        return r;
+    }
+    if !hub.config.accounts || hub.config.email.is_none() {
+        return error(StatusCode::NOT_FOUND, "this hub sends no email");
+    }
+    page::secured(axum::response::Html(page::reset(&hub.config.name)).into_response(), &[])
 }
 
 /// A stored file as a response, or 404.

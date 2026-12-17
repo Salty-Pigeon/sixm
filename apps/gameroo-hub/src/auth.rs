@@ -577,6 +577,108 @@ pub async fn link_key(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInf
     }
 }
 
+#[derive(Deserialize)]
+struct Forgot {
+    email: String,
+}
+
+/// `POST /v1/auth/forgot {email}` → `{ok}`: a reset link is sent to the
+/// account with that email. The answer is the same whether or not there is
+/// one, so it doesn't tell who has an account.
+pub async fn forgot(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
+    if let Err(r) = accounts(&hub) {
+        return r;
+    }
+    let Some(mail) = hub.config.email.clone() else { return error(StatusCode::NOT_FOUND, "this hub sends no email") };
+    if let Err(r) = hub.admit(peer, &headers, Class::Forgot) {
+        return r;
+    }
+    let r: Forgot = match parse(&body) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let email = match gameroo_channel::account::check_email(&r.email) {
+        Ok(e) => e,
+        Err(e) => return fail(Fail::new(400, Some("email"), e)),
+    };
+    let name = hub.config.name.clone();
+    let done = blocking(&hub, move |a| {
+        let Some((u, _)) = a.db(|db| db.find(&email))?.filter(|(u, _)| !u.disabled) else { return Ok(()) };
+        let (token, hash) = accounts::new_token().map_err(|e| Fail::new(500, None, e))?;
+        // Asked again too soon, or too often today: the link already sent stands.
+        if a.db(|db| db.new_reset(u.id, &hash, now()))? {
+            crate::mail::send_later(&mail, crate::mail::reset(&mail, &name, &u, &token));
+            println!("account {}: password reset link asked for", u.id);
+        }
+        Ok(())
+    })
+    .await;
+    match done {
+        Ok(()) => reply(StatusCode::OK, json!({ "ok": true })),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+struct Reset {
+    token: String,
+    new: String,
+}
+
+const DEAD_LINK: &str = "This reset link has run out or was already used. Ask for a new one.";
+
+/// `POST /v1/auth/reset {token, new}` → `{ok}`: the token of a reset link
+/// (`forgot`) sets a new password. The link works once; every session of
+/// the account ends.
+pub async fn reset(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
+    let a = match accounts(&hub) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let Some(mail) = hub.config.email.clone() else { return error(StatusCode::NOT_FOUND, "this hub sends no email") };
+    if let Err(r) = hub.admit(peer, &headers, Class::Auth) {
+        return r;
+    }
+    let r: Reset = match parse(&body) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let token = r.token.trim();
+    if token.is_empty() || token.len() > 128 {
+        return fail(Fail::new(400, Some("token"), DEAD_LINK));
+    }
+    let link = token_hash(token);
+    let u = match blocking(&hub, move |a| a.db(|db| db.reset_user(&link, now()))).await {
+        Ok(Some(u)) => u,
+        Ok(None) => return fail(Fail::new(400, Some("token"), DEAD_LINK)),
+        Err(r) => return r,
+    };
+    if let Err(f) = accounts::check_new_password(&r.new, &u.email, &u.display_name) {
+        return fail(Fail { field: Some("new"), ..f });
+    }
+    let _hashing = match a.hashing_turn().await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let name = hub.config.name.clone();
+    let done = blocking(&hub, move |a| {
+        let hash = hash_password(&r.new).map_err(|e| Fail::new(500, None, e))?;
+        if !a.db(|db| db.use_reset(&link, u.id, &hash, now()))? {
+            return Err(Fail::new(400, Some("token"), DEAD_LINK));
+        }
+        // Whoever was locked out by wrong guesses may sign in with the new one.
+        a.throttle.lock().unwrap().failures.remove(&format!("login:{}", u.email));
+        println!("account {}: password reset by link", u.id);
+        crate::mail::send_later(&mail, crate::mail::changed(&mail, &name, &u));
+        Ok(())
+    })
+    .await;
+    match done {
+        Ok(()) => reply(StatusCode::OK, json!({ "ok": true })),
+        Err(r) => r,
+    }
+}
+
 /// `DELETE /v1/me/keys/<key>`: takes a SixM key off the account (the
 /// launcher, signing out on a PC). No proof is needed: it is the account's own.
 pub async fn unlink_key(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, UrlPath(key): UrlPath<String>) -> Response {

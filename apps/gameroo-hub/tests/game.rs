@@ -38,6 +38,7 @@ fn start(name: &str) -> Hub {
         source: None,
         community_webhook: None,
         supporter: None,
+        email: None,
     };
     let at = serve::spawn(config).unwrap();
     Hub { url: format!("http://{at}"), dir, server }
