@@ -817,14 +817,24 @@ fn open_folder(_: &Path) -> Result<(), String> {
     Err("Opening folders requires Windows.".into())
 }
 
-/// Opens a web page (the hub's) in the player's browser.
+/// An address the browser may be handed: http(s), one word, no quotes.
+/// Longer than a hub's address may be: a payment page's runs to hundreds
+/// of characters.
+fn web_page(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://")) && url.len() <= 2000 && url.chars().all(|c| c.is_ascii_graphic() && c != '"')
+}
+
+/// Opens a web page (the hub's, or one it sent) in the player's browser.
 #[cfg(windows)]
 fn open_url(url: &str) -> Result<(), String> {
-    if !hubs::valid_url(url) {
+    if !web_page(url) {
         return Err(format!("Not a web address: {url}"));
     }
+    // Not explorer.exe: it cuts an address off at about 260 characters,
+    // and a payment page's address is longer than that.
     let windows = env_path("SystemRoot").ok_or("Windows SystemRoot is unavailable.")?;
-    std::process::Command::new(windows.join("explorer.exe"))
+    std::process::Command::new(windows.join("System32").join("rundll32.exe"))
+        .arg("url.dll,FileProtocolHandler")
         .arg(url)
         .spawn()
         .map_err(|e| format!("Could not open {url}: {e}"))?;
@@ -4474,6 +4484,18 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_payment_pages_long_address_is_a_web_page() {
+        let long = format!("https://checkout.example/c/pay/cs_live_abc#{}", "fid%2F".repeat(80));
+        assert!(long.len() > 400);
+        assert!(web_page(&long));
+        assert!(web_page("http://127.0.0.1:8080/supporter/thanks"));
+        assert!(!web_page("file:///C:/Windows/notepad.exe"));
+        assert!(!web_page("https://a.example/ b"));
+        assert!(!web_page("https://a.example/\" & calc"));
+        assert!(!web_page(&format!("https://a.example/{}", "a".repeat(2000))));
+    }
 
     #[test]
     fn the_window_icon_is_the_launchers_icon() {
