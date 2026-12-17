@@ -61,6 +61,13 @@ CREATE INDEX mk_messages_dispute ON mk_messages(dispute_id);
 CREATE TABLE mk_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, addon_id INTEGER NOT NULL, user_id INTEGER NOT NULL, reason TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open', created INTEGER NOT NULL);
 ";
 
+pub const SCHEMA_UPLOADS: &str = "
+CREATE TABLE mk_scans (sha256 TEXT PRIMARY KEY, state TEXT NOT NULL, malicious INTEGER NOT NULL DEFAULT 0, suspicious INTEGER NOT NULL DEFAULT 0, harmless INTEGER NOT NULL DEFAULT 0, undetected INTEGER NOT NULL DEFAULT 0,
+    sent INTEGER, checked INTEGER NOT NULL);
+CREATE TABLE mk_uploads (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, kind TEXT NOT NULL, ref_id INTEGER NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, received INTEGER NOT NULL DEFAULT 0,
+    meta TEXT NOT NULL DEFAULT '{}', created INTEGER NOT NULL);
+";
+
 pub const CATEGORIES: &[&str] = &["gamemode", "map", "vehicle", "weapon", "script", "ui", "tool", "other"];
 const DAY: u64 = 24 * 3600;
 /// How long a buyer may ask for an addon's refund, and its payment is held.
@@ -82,6 +89,12 @@ pub const MAX_VERSIONS: i64 = 50;
 pub const MAX_SHOTS: usize = 5;
 pub const MAX_OPEN_REQUESTS: i64 = 10;
 pub const MAX_MESSAGES: i64 = 200;
+/// The most uploads one account may have under way.
+pub const MAX_OPEN_UPLOADS: i64 = 3;
+/// How long an upload may take before what came of it is thrown away.
+pub const UPLOAD_SECS: u64 = DAY;
+/// How long a scan may take before it is called failed.
+pub const SCAN_SECS: u64 = 3 * 3600;
 
 /// What the hub's config says of money.
 #[derive(Clone, Copy, Debug)]
@@ -89,6 +102,40 @@ pub struct Rules {
     pub fee_percent: i64,
     /// Whether anything may cost money.
     pub paid: bool,
+    /// The biggest file a creator may upload, in bytes (staff: any size).
+    pub max_bytes: u64,
+    /// Bytes free on the disk the files are kept on, when that can be told.
+    pub free: Option<u64>,
+    /// Bytes of that disk always left free: unapproved files make way for it.
+    pub reserve_bytes: u64,
+}
+
+impl Rules {
+    /// Rules with room for anything: for tests.
+    pub fn open(fee_percent: i64, paid: bool) -> Rules {
+        Rules { fee_percent, paid, max_bytes: 1 << 40, free: None, reserve_bytes: 0 }
+    }
+}
+
+/// What a virus scan found of a file (`mk_scans`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Found {
+    pub malicious: i64,
+    pub suspicious: i64,
+    pub harmless: i64,
+    pub undetected: i64,
+}
+
+fn mb(bytes: u64) -> String {
+    if bytes >= 1 << 30 { format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64) } else { format!("{} MB", bytes.div_ceil(1 << 20)) }
+}
+
+/// A version's name: letters, digits, dots and dashes, at most 20.
+fn check_version(version: &str) -> Result<(), Fail> {
+    if version.is_empty() || version.len() > 20 || !version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+')) {
+        return Err(Fail::new(400, Some("version"), "A version like 1.0.0: letters, digits, dots and dashes, at most 20."));
+    }
+    Ok(())
 }
 
 /// An email owed to an account.
@@ -482,10 +529,13 @@ impl Db {
                 }
                 Ok(json!({
                     "versions": self.mk_all(
-                        "SELECT v.id, v.addon_id, v.version, v.notes, v.size, v.name, v.created, a.title, a.price, COALESCE(u.display_name, '(deleted)') AS by FROM mk_versions v JOIN mk_addons a ON a.id = v.addon_id LEFT JOIN users u ON u.id = a.user_id
+                        "SELECT v.id, v.addon_id, v.version, v.notes, v.size, v.name, v.created, v.sha256, a.title, a.price, COALESCE(u.display_name, '(deleted)') AS by,
+                         s.state AS scan, s.malicious, s.suspicious, s.harmless, s.undetected, s.checked
+                         FROM mk_versions v JOIN mk_addons a ON a.id = v.addon_id LEFT JOIN users u ON u.id = a.user_id LEFT JOIN mk_scans s ON s.sha256 = v.sha256
                          WHERE v.state = 'pending' AND a.state != 'removed' ORDER BY v.id",
                         [],
                     )?,
+                    "usage": { "pending": self.mk_int("SELECT SUM(size) FROM mk_versions WHERE state = 'pending'", [])?, "kept": self.mk_int("SELECT SUM(size) FROM mk_versions WHERE state = 'live'", [])? + self.mk_int("SELECT SUM(size) FROM mk_jobs WHERE sha256 IS NOT NULL", [])? },
                     "reports": self.mk_all(
                         "SELECT r.id, r.addon_id, r.reason, r.created, a.title, COALESCE(u.display_name, '(deleted)') AS by FROM mk_reports r LEFT JOIN mk_addons a ON a.id = r.addon_id LEFT JOIN users u ON u.id = r.user_id WHERE r.state = 'open' ORDER BY r.id",
                         [],
@@ -911,15 +961,7 @@ impl Db {
     #[allow(clippy::too_many_arguments)]
     pub fn mk_new_version(&self, me: &User, addon: i64, version: &str, notes: &str, sha: &str, size: u64, name: &str, at: u64) -> Result<i64, Fail> {
         let a = self.mk_own_addon(me, addon)?;
-        if version.is_empty() || version.len() > 20 || !version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+')) {
-            return Err(Fail::new(400, Some("version"), "A version like 1.0.0: letters, digits, dots and dashes, at most 20."));
-        }
-        if self.mk_int("SELECT COUNT(*) FROM mk_versions WHERE addon_id = ?1 AND version = ?2 AND state != 'rejected'", params![addon, version])? > 0 {
-            return Err(Fail::new(409, Some("version"), "This addon has that version already: raise the number."));
-        }
-        if self.mk_int("SELECT COUNT(*) FROM mk_versions WHERE addon_id = ?1", [addon])? >= MAX_VERSIONS {
-            return Err(no(409, "This addon has too many versions."));
-        }
+        self.mk_version_free(addon, version)?;
         let notes: String = notes.chars().filter(|c| *c == '\n' || !c.is_control()).take(2000).collect();
         // One waits at a time: a newer upload replaces it.
         self.mk_run("UPDATE mk_versions SET state = 'rejected', note = 'Replaced by a newer upload.' WHERE addon_id = ?1 AND state = 'pending'", [addon])?;
@@ -998,6 +1040,168 @@ impl Db {
             }
             _ => Err(gone()),
         }
+    }
+
+    /// Whether `addon` can take a version named `version`.
+    fn mk_version_free(&self, addon: i64, version: &str) -> Result<(), Fail> {
+        check_version(version)?;
+        if self.mk_int("SELECT COUNT(*) FROM mk_versions WHERE addon_id = ?1 AND version = ?2 AND state IN ('pending', 'live')", params![addon, version])? > 0 {
+            return Err(Fail::new(409, Some("version"), "This addon has that version already: raise the number."));
+        }
+        if self.mk_int("SELECT COUNT(*) FROM mk_versions WHERE addon_id = ?1", [addon])? >= MAX_VERSIONS {
+            return Err(no(409, "This addon has too many versions."));
+        }
+        Ok(())
+    }
+
+    /// Whether `me` may send a file of `size` bytes as a `version` of addon
+    /// `id` or the `delivery` of job `id`. There must be room for it with
+    /// the reserve left free ([`Db::mk_evict`] makes room first).
+    pub fn mk_admit(&self, me: &User, rules: &Rules, kind: &str, id: i64, size: u64) -> Result<(), Fail> {
+        if kind == "version" {
+            self.mk_own_addon(me, id)?;
+        } else {
+            let j = self.mk_job(id)?;
+            if n(&j, "creator_id") != me.id {
+                return Err(no(403, "Only the job's creator delivers it."));
+            }
+            if !matches!(s(&j, "state"), "working" | "delivered") {
+                return Err(no(409, "This job takes no delivery now."));
+            }
+        }
+        if size == 0 {
+            return Err(no(400, "The file is empty."));
+        }
+        if !staff(me) && size > rules.max_bytes {
+            return Err(no(413, &format!("Files are at most {}.", mb(rules.max_bytes))));
+        }
+        if rules.free.is_some_and(|free| free < self.mk_room_needed(size, rules)) {
+            eprintln!("market: an upload of {size} bytes was refused: the disk is too full");
+            return Err(no(507, "The marketplace's storage is full for now. Try again later."));
+        }
+        Ok(())
+    }
+
+    /// The free bytes an upload of `size` needs: itself, what the uploads
+    /// under way have still to send, and the reserve.
+    pub fn mk_room_needed(&self, size: u64, rules: &Rules) -> u64 {
+        let coming = self.mk_int("SELECT SUM(size - received) FROM mk_uploads", []).unwrap_or(0).max(0) as u64;
+        size + coming + rules.reserve_bytes
+    }
+
+    /// Makes room for an upload of `size` bytes when the disk is too full
+    /// for it, if what waits for staff is enough to. Who to tell.
+    pub fn mk_make_room(&self, size: u64, rules: &Rules) -> Result<Vec<Note>, Fail> {
+        let Some(free) = rules.free else { return Ok(Vec::new()) };
+        let short = self.mk_room_needed(size, rules).saturating_sub(free);
+        if short == 0 || (self.mk_int("SELECT SUM(size) FROM mk_versions WHERE state = 'pending'", [])?.max(0) as u64) < short {
+            return Ok(Vec::new());
+        }
+        self.mk_evict(short)
+    }
+
+    /// Makes room on a full disk: versions still waiting for staff lose
+    /// their files, the biggest first, until `bytes` are freed (or none are
+    /// left). Their scans stay on record, and the same file can be sent
+    /// again. Approved files are never touched. Who to tell.
+    pub fn mk_evict(&self, bytes: u64) -> Result<Vec<Note>, Fail> {
+        let rows = self.mk_all("SELECT v.id, v.version, v.size, a.user_id, a.title FROM mk_versions v JOIN mk_addons a ON a.id = v.addon_id WHERE v.state = 'pending' ORDER BY v.size DESC, v.id", [])?;
+        let (mut freed, mut notes) = (0u64, Vec::new());
+        for r in rows {
+            if freed >= bytes {
+                break;
+            }
+            freed += n(&r, "size") as u64;
+            self.mk_run("UPDATE mk_versions SET state = 'expired', note = 'Removed to make room before staff got to it. Upload it again.' WHERE id = ?1", [n(&r, "id")])?;
+            println!("market: version {} ({} bytes) lost its file to make room", n(&r, "id"), n(&r, "size"));
+            notes.push(Note {
+                to: n(&r, "user_id"),
+                subject: format!("\"{}\" {} needs uploading again", s(&r, "title"), s(&r, "version")),
+                text: format!("The marketplace ran low on space before staff got to version {} of \"{}\", so its file was removed. Its virus scan stays on record.\n\nUpload the same file again and it goes back in the queue.", s(&r, "version"), s(&r, "title")),
+            });
+        }
+        Ok(notes)
+    }
+
+    /// Starts an upload sent in pieces: its id, and the uploads it replaces
+    /// (their part files are to be deleted). `meta`: what is kept for the end
+    /// (`version` and `notes`, or `note`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn mk_upload_begin(&self, me: &User, rules: &Rules, kind: &str, id: i64, name: &str, size: u64, meta: &Value, at: u64) -> Result<(i64, Vec<i64>), Fail> {
+        if !matches!(kind, "version" | "delivery") {
+            return Err(no(404, "no such upload"));
+        }
+        let old: Vec<i64> = self.mk_all("SELECT id FROM mk_uploads WHERE user_id = ?1 AND kind = ?2 AND ref_id = ?3", params![me.id, kind, id])?.iter().map(|r| n(r, "id")).collect();
+        self.mk_run("DELETE FROM mk_uploads WHERE user_id = ?1 AND kind = ?2 AND ref_id = ?3", params![me.id, kind, id])?;
+        self.mk_admit(me, rules, kind, id, size)?;
+        if kind == "version" {
+            self.mk_version_free(id, s(meta, "version"))?;
+        }
+        if self.mk_int("SELECT COUNT(*) FROM mk_uploads WHERE user_id = ?1", [me.id])? >= MAX_OPEN_UPLOADS {
+            return Err(no(409, "You have 3 uploads under way: let one finish first."));
+        }
+        self.mk_run(
+            "INSERT INTO mk_uploads (user_id, kind, ref_id, name, size, meta, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![me.id, kind, id, name, size as i64, meta.to_string(), at as i64],
+        )?;
+        Ok((self.mk_id(), old))
+    }
+
+    /// `me`'s upload `id`: `{id, kind, ref_id, name, size, received, meta}`.
+    pub fn mk_upload(&self, me: &User, id: i64) -> Result<Value, Fail> {
+        self.mk_one("SELECT id, kind, ref_id, name, size, received, meta FROM mk_uploads WHERE id = ?1 AND user_id = ?2", [id, me.id])?.ok_or_else(|| no(404, "No such upload: start it again."))
+    }
+
+    /// `len` more bytes of upload `id` are on disk.
+    pub fn mk_upload_add(&self, id: i64, len: u64) -> Result<(), Fail> {
+        self.mk_run("UPDATE mk_uploads SET received = received + ?2 WHERE id = ?1", params![id, len as i64]).map(drop)
+    }
+
+    pub fn mk_upload_end(&self, id: i64) -> Result<(), Fail> {
+        self.mk_run("DELETE FROM mk_uploads WHERE id = ?1", [id]).map(drop)
+    }
+
+    /// Uploads that never finished: forgotten, and their ids (for their part files).
+    pub fn mk_uploads_stale(&self, at: u64) -> Result<Vec<i64>, Fail> {
+        let old = at.saturating_sub(UPLOAD_SECS) as i64;
+        let ids = self.mk_all("SELECT id FROM mk_uploads WHERE created <= ?1", [old])?.iter().map(|r| n(r, "id")).collect();
+        self.mk_run("DELETE FROM mk_uploads WHERE created <= ?1", [old])?;
+        Ok(ids)
+    }
+
+    /// The sha256 of every file the marketplace still needs.
+    pub fn mk_used(&self) -> Result<std::collections::HashSet<String>, Fail> {
+        let rows = self.mk_all("SELECT sha256 FROM mk_versions WHERE state IN ('pending', 'live') UNION SELECT sha256 FROM mk_jobs WHERE sha256 IS NOT NULL", [])?;
+        Ok(rows.iter().map(|r| s(r, "sha256").to_owned()).collect())
+    }
+
+    // ---- virus scans ----
+
+    /// Files to ask the scanner about, at most `most`: `(sha256, size, sent)`.
+    /// `sent`: when the file was handed over, if it was; None: never asked.
+    pub fn mk_scan_todo(&self, most: usize) -> Result<Vec<(String, u64, Option<u64>)>, Fail> {
+        let rows = self.mk_all(
+            "SELECT v.sha256, MAX(v.size) AS size, s.sent FROM mk_versions v LEFT JOIN mk_scans s ON s.sha256 = v.sha256
+             WHERE (v.state = 'pending' AND s.sha256 IS NULL) OR s.state = 'sent' GROUP BY v.sha256 ORDER BY MIN(v.id) LIMIT ?1",
+            [most as i64],
+        )?;
+        Ok(rows.iter().map(|r| (s(r, "sha256").to_owned(), n(r, "size") as u64, r["sent"].as_u64())).collect())
+    }
+
+    /// What is known of a file's scan: `state` is `sent` (handed over, no
+    /// answer yet), `done`, `toobig` or `failed`.
+    pub fn mk_scan_set(&self, sha: &str, state: &str, found: Found, sent: Option<u64>, at: u64) -> Result<(), Fail> {
+        self.mk_run(
+            "INSERT INTO mk_scans (sha256, state, malicious, suspicious, harmless, undetected, sent, checked) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT (sha256) DO UPDATE SET state = ?2, malicious = ?3, suspicious = ?4, harmless = ?5, undetected = ?6, sent = COALESCE(?7, sent), checked = ?8",
+            params![sha, state, found.malicious, found.suspicious, found.harmless, found.undetected, sent.map(|t| t as i64), at as i64],
+        )
+        .map(drop)
+    }
+
+    /// Forgets a file's scan, so it is asked about again.
+    pub fn mk_scan_forget(&self, version: i64) -> Result<(), Fail> {
+        self.mk_run("DELETE FROM mk_scans WHERE sha256 = (SELECT sha256 FROM mk_versions WHERE id = ?1)", [version]).map(drop)
     }
 
     // ---- money ----
@@ -1145,7 +1349,7 @@ impl Db {
 mod tests {
     use super::*;
 
-    const RULES: Rules = Rules { fee_percent: 10, paid: true };
+    const RULES: Rules = Rules { fee_percent: 10, paid: true, max_bytes: 1 << 40, free: None, reserve_bytes: 0 };
 
     fn db(name: &str) -> (Db, Vec<User>) {
         let dir = std::env::temp_dir().join(format!("gameroo-market-test-{name}-{}", std::process::id()));
@@ -1337,10 +1541,85 @@ mod tests {
     #[test]
     fn nothing_costs_money_while_payments_are_off() {
         let (db, u) = db("off");
-        let off = Rules { fee_percent: 10, paid: false };
+        let off = Rules::open(10, false);
         let v = json!({ "title": "Drift pack", "summary": "Ten tuned drift cars.", "description": "", "category": "vehicle", "price": 500 });
         assert_eq!(db.mk_tx(|| db.mk_act(&u[0], &off, "addon.save", &v, 1)).unwrap_err().field, Some("price"));
         let v = json!({ "title": "A taxi job", "body": "Drive passengers around the city for fares.", "category": "script", "budget": 500 });
         assert_eq!(db.mk_tx(|| db.mk_act(&u[1], &off, "request.save", &v, 1)).unwrap_err().field, Some("budget"));
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::*;
+
+    #[test]
+    fn a_full_disk_refuses_uploads_and_unapproved_files_make_room() {
+        let dir = std::env::temp_dir().join(format!("gameroo-market-test-room-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = Db::open(&dir.join("accounts.db")).unwrap();
+        let maker = db.create_user("Maker", "maker@example.com", "x", 1).unwrap();
+        let boss = db.create_user("Warden", "warden@example.com", "x", 1).unwrap();
+        db.set_role(boss.id, Role::Admin, 1).unwrap();
+        let boss = db.user(boss.id).unwrap().unwrap();
+        let rules = Rules { fee_percent: 10, paid: false, max_bytes: 1000, free: Some(10_000), reserve_bytes: 5_000 };
+        let save = |who: &User, title: &str| n(&db.mk_tx(|| db.mk_act(who, &rules, "addon.save", &json!({ "title": title, "summary": "Ten tuned drift cars.", "description": "", "category": "vehicle", "price": 0 }), 1)).unwrap().reply, "id");
+        let (one, two, three) = (save(&maker, "One pack"), save(&maker, "Two pack"), save(&boss, "Staff pack"));
+        // A creator's file has a size limit; staff's has none.
+        assert_eq!(db.mk_admit(&maker, &rules, "version", one, 1001).unwrap_err().status, 413);
+        assert!(db.mk_admit(&boss, &rules, "version", three, 4000).is_ok());
+        assert_eq!(db.mk_admit(&maker, &rules, "version", three, 10).unwrap_err().status, 403, "not theirs");
+        // Nobody's fits when it would eat into the reserve: 10,000 free, 5,000 kept free.
+        assert_eq!(db.mk_admit(&boss, &rules, "version", three, 5001).unwrap_err().status, 507);
+        // An upload under way counts for what it has still to send.
+        let (up, old) = db.mk_upload_begin(&maker, &rules, "version", one, "one.zip", 900, &json!({ "version": "1.0" }), 5).unwrap();
+        assert!(old.is_empty());
+        assert_eq!(db.mk_room_needed(100, &rules), 100 + 900 + 5000);
+        db.mk_upload_add(up, 400).unwrap();
+        assert_eq!((db.mk_room_needed(100, &rules), n(&db.mk_upload(&maker, up).unwrap(), "received")), (100 + 500 + 5000, 400));
+        assert!(db.mk_upload(&boss, up).is_err(), "an upload is its sender's");
+        assert_eq!(db.mk_tx(|| db.mk_upload_begin(&maker, &rules, "version", two, "two.zip", 900, &json!({ "version": "bad version!" }), 6)).unwrap_err().field, Some("version"));
+        // Starting again replaces the one under way.
+        let (again, old) = db.mk_upload_begin(&maker, &rules, "version", one, "one.zip", 10, &json!({ "version": "1.0" }), 6).unwrap();
+        assert_eq!(old, vec![up]);
+        assert!(db.mk_uploads_stale(6 + UPLOAD_SECS - 1).unwrap().is_empty());
+        assert_eq!(db.mk_uploads_stale(6 + UPLOAD_SECS).unwrap(), vec![again]);
+        // Three versions: two waiting, one approved. Making room takes the biggest waiting one first, never the approved.
+        let small = db.mk_new_version(&maker, one, "1.0", "", &"a".repeat(64), 300, "one.zip", 10).unwrap();
+        let big = db.mk_new_version(&maker, two, "1.0", "", &"b".repeat(64), 900, "two.zip", 10).unwrap();
+        let live = db.mk_new_version(&boss, three, "1.0", "", &"c".repeat(64), 4000, "three.zip", 10).unwrap();
+        db.mk_tx(|| db.mk_act(&boss, &rules, "staff.version", &json!({ "id": live, "approve": true }), 11)).unwrap();
+        assert_eq!(db.mk_used().unwrap().len(), 3);
+        assert_eq!(db.mk_evict(500).unwrap().len(), 1);
+        let state = |id: i64| db.mk_one("SELECT state FROM mk_versions WHERE id = ?1", [id]).unwrap().unwrap()["state"].as_str().unwrap().to_owned();
+        assert_eq!((state(small).as_str(), state(big).as_str(), state(live).as_str()), ("pending", "expired", "live"));
+        assert!(!db.mk_used().unwrap().contains(&"b".repeat(64)));
+        assert_eq!(db.mk_evict(u64::MAX).unwrap().len(), 1, "all that wait, and nothing else");
+        assert_eq!((state(small).as_str(), state(live).as_str()), ("expired", "live"));
+        // The same file can come back under the same version number.
+        assert!(db.mk_new_version(&maker, two, "1.0", "", &"b".repeat(64), 900, "two.zip", 20).is_ok());
+    }
+
+    #[test]
+    fn scans_are_kept_by_file_and_asked_for_once() {
+        let dir = std::env::temp_dir().join(format!("gameroo-market-test-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = Db::open(&dir.join("accounts.db")).unwrap();
+        let maker = db.create_user("Maker", "maker@example.com", "x", 1).unwrap();
+        let rules = Rules::open(10, false);
+        let id = n(&db.mk_tx(|| db.mk_act(&maker, &rules, "addon.save", &json!({ "title": "One pack", "summary": "Ten tuned drift cars.", "description": "", "category": "vehicle", "price": 0 }), 1)).unwrap().reply, "id");
+        let sha = "a".repeat(64);
+        let ver = db.mk_new_version(&maker, id, "1.0", "", &sha, 300, "one.zip", 10).unwrap();
+        assert_eq!(db.mk_scan_todo(5).unwrap(), vec![(sha.clone(), 300, None)]);
+        db.mk_scan_set(&sha, "sent", Found::default(), Some(50), 50).unwrap();
+        assert_eq!(db.mk_scan_todo(5).unwrap(), vec![(sha.clone(), 300, Some(50))]);
+        db.mk_scan_set(&sha, "done", Found { malicious: 2, suspicious: 1, harmless: 0, undetected: 60 }, None, 90).unwrap();
+        assert!(db.mk_scan_todo(5).unwrap().is_empty());
+        // The file is removed and sent again: its scan is still there.
+        db.mk_evict(u64::MAX).unwrap();
+        db.mk_new_version(&maker, id, "1.0", "", &sha, 300, "one.zip", 100).unwrap();
+        assert!(db.mk_scan_todo(5).unwrap().is_empty());
+        db.mk_scan_forget(ver).unwrap();
+        assert_eq!(db.mk_scan_todo(5).unwrap().len(), 1);
     }
 }

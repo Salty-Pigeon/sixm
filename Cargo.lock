@@ -1430,6 +1430,7 @@ dependencies = [
  "futures-util",
  "gameroo-channel",
  "larp-net",
+ "libc",
  "ring",
  "rusqlite",
  "serde",

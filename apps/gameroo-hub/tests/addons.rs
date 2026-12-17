@@ -69,12 +69,70 @@ fn fake_stripe() -> (String, Arc<Mutex<Vec<String>>>) {
     (at, seen)
 }
 
+/// A stand-in for VirusTotal: it knows a file once it was sent it, and
+/// keeps the head of every upload it got.
+fn fake_virustotal() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (keep, base) = (seen.clone(), at.clone());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let (mut got, mut buf) = (Vec::new(), vec![0u8; 1 << 16]);
+            let mut want = None;
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                got.extend_from_slice(&buf[..n]);
+                if want.is_none()
+                    && let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    let head = String::from_utf8_lossy(&got[..end]).to_ascii_lowercase();
+                    want = Some(end + 4 + head.lines().find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0));
+                }
+                if n == 0 || want.is_some_and(|w| got.len() >= w) {
+                    break;
+                }
+            }
+            let whole = want == Some(got.len());
+            let text = String::from_utf8_lossy(&got[..got.len().min(600)]).to_string();
+            let line = text.lines().next().unwrap_or_default().to_owned();
+            let keyed = text.to_ascii_lowercase().contains("x-apikey: vtkey");
+            let sent = |sha: &str| keep.lock().unwrap().iter().any(|t| t.contains(&format!("filename=\"{sha}.zip\"")));
+            let (status, body) = if !keyed {
+                ("401 Unauthorized", json!({ "error": { "code": "WrongCredentialsError" } }))
+            } else if line.starts_with("GET /files/upload_url") {
+                ("200 OK", json!({ "data": format!("{base}/big") }))
+            } else if let Some(sha) = line.strip_prefix("GET /files/").and_then(|l| l.split(' ').next()) {
+                if sent(sha) {
+                    ("200 OK", json!({ "data": { "attributes": { "last_analysis_stats": { "malicious": 2, "suspicious": 1, "harmless": 0, "undetected": 60, "timeout": 3 } } } }))
+                } else {
+                    ("404 Not Found", json!({ "error": { "code": "NotFoundError" } }))
+                }
+            } else if (line.starts_with("POST /files ") || line.starts_with("POST /big ")) && whole {
+                keep.lock().unwrap().push(text.clone());
+                ("200 OK", json!({ "data": { "type": "analysis", "id": "an-1" } }))
+            } else {
+                ("400 Bad Request", json!({ "error": { "code": "BadRequestError" } }))
+            };
+            let body = body.to_string();
+            let _ = stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+        }
+    });
+    (at, seen)
+}
+
 struct Hub {
     url: String,
     data: PathBuf,
 }
 
 fn start(name: &str, stripe: &str, paid: bool) -> Hub {
+    start_with(name, stripe, paid, None)
+}
+
+/// `virustotal`: a stand-in for it, when versions are to be scanned.
+fn start_with(name: &str, stripe: &str, paid: bool, virustotal: Option<&str>) -> Hub {
     let dir = std::env::temp_dir().join(format!("gameroo-addons-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let data = dir.join("data");
@@ -102,7 +160,16 @@ fn start(name: &str, stripe: &str, paid: bool) -> Hub {
             stripe_api: stripe.into(),
         }),
         email: None,
-        addons: Some(Addons { public_url: "https://addons.example".into(), fee_percent: 10, paid, max_file_mib: 1, rates: [("AUD".to_owned(), 1.5)].into_iter().collect() }),
+        addons: Some(Addons {
+            public_url: "https://addons.example".into(),
+            fee_percent: 10,
+            paid,
+            max_file_mib: 1,
+            reserve_gib: 0,
+            virustotal_key: virustotal.map(|_| "vtkey".to_owned()),
+            virustotal_api: virustotal.unwrap_or("http://127.0.0.1:9").to_owned(),
+            rates: [("AUD".to_owned(), 1.5)].into_iter().collect(),
+        }),
     };
     Hub { url: format!("http://{}", serve::spawn(config).unwrap()), data }
 }
@@ -150,6 +217,17 @@ impl Hub {
     fn put(&self, path: &str, token: &str, body: &[u8]) -> (u16, Value) {
         let (s, b) = self.send("PUT", path, Some(token), &[], body);
         (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
+    }
+
+    /// Sends a zip as the site does, here in one piece: `begin` says what it
+    /// is (`kind`, `id`, `name` and what goes with it).
+    fn zip(&self, token: &str, mut begin: Value, bytes: &[u8]) -> (u16, Value) {
+        begin["size"] = bytes.len().into();
+        let (s, v) = self.act("upload.begin", token, begin);
+        if s != 200 {
+            return (s, v);
+        }
+        self.put(&format!("/v1/market/chunk/{}?at=0", v["upload"]), token, bytes)
     }
 
     fn register(&self, name: &str) -> (String, i64) {
@@ -221,11 +299,12 @@ fn an_addon_is_sold_refunded_and_a_job_is_paid_out() {
     let addon = made["id"].as_i64().unwrap();
 
     // Its file and picture: only real ones, only the owner's, and nothing is public before staff say so.
-    let up = format!("/v1/market/upload/version?id={addon}&version=1.0.0&name=Drift%20pack.zip&notes=First");
-    assert_eq!(hub.put(&up, &maker, b"not a zip at all, just some text").0, 400);
-    assert_eq!(hub.put(&up, &buyer, &zip(1)).0, 403);
-    assert!(matches!(hub.put(&up, &maker, &vec![b'P'; (1 << 20) + 1]).0, 413 | 0), "too big");
-    let (s, v) = hub.put(&up, &maker, &zip(1));
+    let up = json!({ "kind": "version", "id": addon, "version": "1.0.0", "name": "Drift pack.zip", "notes": "First" });
+    assert_eq!(hub.zip(&maker, up.clone(), b"not a zip at all, just some text").0, 400);
+    assert_eq!(hub.zip(&buyer, up.clone(), &zip(1)).0, 403);
+    assert_eq!(hub.zip(&maker, up.clone(), &vec![b'P'; (1 << 20) + 1]).0, 413, "too big");
+    assert_eq!(hub.put(&format!("/v1/market/upload/version?id={addon}"), &maker, &zip(1)).0, 404, "zips come in pieces");
+    let (s, v) = hub.zip(&maker, up, &zip(1));
     assert_eq!(s, 200, "{v}");
     let version = v["version"].as_i64().unwrap();
     assert_eq!(hub.put(&format!("/v1/market/upload/cover?id={addon}"), &maker, b"<svg onload=alert(1)>").0, 400);
@@ -287,16 +366,16 @@ fn an_addon_is_sold_refunded_and_a_job_is_paid_out() {
     let (s, j) = hub.act("application.accept", &buyer, json!({ "id": app }));
     assert_eq!((s, j["url"].is_string()), (200, true), "{j}");
     let job = j["job"].as_i64().unwrap();
-    let deliver = format!("/v1/market/upload/delivery?id={job}&name=taxi.zip&note=Here%20it%20is");
-    assert_eq!(hub.put(&deliver, &maker, &zip(2)).0, 409, "not before it is paid");
+    let deliver = json!({ "kind": "delivery", "id": job, "name": "taxi.zip", "note": "Here it is" });
+    assert_eq!(hub.zip(&maker, deliver.clone(), &zip(2)).0, 409, "not before it is paid");
     assert_eq!(hub.paid("gameroo-job", "cs_w", "pi_w", buyer_id, job, 100, 100), 200, "not the job's price: taken as nothing");
     assert_eq!(hub.get(&format!("/v1/market/job?id={job}"), Some(&maker)).1["job"]["state"], "unpaid");
     assert_eq!(hub.paid("gameroo-job", "cs_j", "pi_j", buyer_id, job, 4000, 4000), 200);
     assert_eq!(hub.get(&format!("/v1/market/job?id={job}"), Some(&maker)).1["job"]["state"], "working");
     assert_eq!(hub.get(&format!("/v1/market/job?id={job}"), Some(&warden)).0, 200);
     assert_eq!(hub.act("job.release", &buyer, json!({ "id": job })).0, 409);
-    assert_eq!(hub.put(&deliver, &buyer, &zip(2)).0, 403);
-    assert_eq!(hub.put(&deliver, &maker, &zip(2)).0, 200);
+    assert_eq!(hub.zip(&buyer, deliver.clone(), &zip(2)).0, 403);
+    assert_eq!(hub.zip(&maker, deliver, &zip(2)).0, 200);
     assert_eq!(hub.send("GET", &format!("/v1/market/file/delivery/{job}"), Some(&buyer), &[], b"").1, zip(2));
     assert_eq!(hub.act("job.release", &maker, json!({ "id": job })).0, 403, "the client releases");
     let (s, done) = hub.act("job.release", &buyer, json!({ "id": job }));
@@ -335,10 +414,10 @@ fn nothing_can_be_charged_while_payments_are_off_and_free_addons_still_work() {
     assert_eq!(hub.act("addon.save", &maker, draft.clone()).1["field"], "price");
     draft["price"] = 0.into();
     let addon = hub.act("addon.save", &maker, draft).1["id"].as_i64().unwrap();
-    let version = hub.put(&format!("/v1/market/upload/version?id={addon}&version=1.0&name=drift.zip"), &maker, &zip(3)).1["version"].as_i64().unwrap();
+    let version = hub.zip(&maker, json!({ "kind": "version", "id": addon, "version": "1.0", "name": "drift.zip" }), &zip(3)).1["version"].as_i64().unwrap();
     assert_eq!(hub.act("staff.version", &warden, json!({ "id": version, "approve": false, "note": "It has an exe in it." })).0, 200);
     assert_eq!(hub.get("/v1/market/addons", None).1["addons"].as_array().unwrap().len(), 0);
-    let version = hub.put(&format!("/v1/market/upload/version?id={addon}&version=1.1&name=drift.zip"), &maker, &zip(4)).1["version"].as_i64().unwrap();
+    let version = hub.zip(&maker, json!({ "kind": "version", "id": addon, "version": "1.1", "name": "drift.zip" }), &zip(4)).1["version"].as_i64().unwrap();
     assert_eq!(hub.act("staff.version", &warden, json!({ "id": version, "approve": true })).0, 200);
     assert_eq!(hub.act("addon.get", &buyer, json!({ "id": addon })).1["owned"], true);
     assert_eq!(hub.send("GET", &format!("/v1/market/file/addon/{addon}"), Some(&buyer), &[], b"").1, zip(4));
@@ -347,4 +426,88 @@ fn nothing_can_be_charged_while_payments_are_off_and_free_addons_still_work() {
     assert_eq!(hub.get("/v1/market/me", Some("no-such-session")).0, 401);
     assert_eq!(hub.act("no.such", &buyer, json!({})).0, 404);
     assert!(seen.lock().unwrap().is_empty(), "Stripe is never called while payments are off");
+}
+
+#[test]
+fn zips_come_in_pieces_staff_send_any_size_and_see_the_scan() {
+    let (stripe, _) = fake_stripe();
+    let (vt, sent) = fake_virustotal();
+    let hub = start_with("pieces", &stripe, false, Some(&vt));
+    let ((maker, _), (other, _), (warden, warden_id)) = (hub.register("Maker"), hub.register("Other"), hub.register("Warden"));
+    hub.make_admin(warden_id);
+    assert_eq!(hub.get("/v1/market/config", None).1["scans"], true);
+    let draft = |title: &str| json!({ "title": title, "summary": "Ten tuned drift cars.", "description": "", "category": "vehicle", "price": 0 });
+    let addon = hub.act("addon.save", &maker, draft("Drift pack")).1["id"].as_i64().unwrap();
+
+    // A creator's file in two pieces. A piece out of turn is refused, and the site can ask where it got to.
+    let file = zip(5);
+    let begin = json!({ "kind": "version", "id": addon, "version": "1.0", "name": "drift.zip", "notes": "First", "size": file.len() });
+    let mut over = begin.clone();
+    over["size"] = ((1 << 20) + 1).into();
+    assert_eq!(hub.act("upload.begin", &maker, over).0, 413, "a creator's limit");
+    let (s, up) = hub.act("upload.begin", &maker, begin);
+    assert_eq!(s, 200, "{up}");
+    let piece = |at: usize| format!("/v1/market/chunk/{}?at={at}", up["upload"]);
+    assert_eq!(hub.put(&piece(0), &other, &file[..100]).0, 404, "someone else's upload");
+    assert_eq!(hub.put(&piece(0), &maker, &file[..100]), (200, json!({ "received": 100 })));
+    assert_eq!(hub.put(&piece(0), &maker, &file[..100]).0, 416);
+    assert_eq!(hub.put(&piece(100), &maker, &[&file[100..], b"more than was said"].concat()).0, 416);
+    assert_eq!(hub.act("upload.state", &maker, json!({ "id": up["upload"] })).1["received"], 100);
+    let (s, done) = hub.put(&piece(100), &maker, &file[100..]);
+    assert_eq!((s, &done["done"]), (200, &json!(true)), "{done}");
+    let version = done["version"].as_i64().unwrap();
+    assert_eq!(hub.put(&piece(100), &maker, &file[100..]).0, 404, "it is finished");
+
+    // Staff see it waiting with its scan: first sent to be scanned, then the result.
+    let waiting = || hub.get("/v1/market/staff", Some(&warden)).1["versions"][0].clone();
+    assert_eq!((waiting()["id"].as_i64(), waiting()["scan"].is_null()), (Some(version), true));
+    assert_eq!(hub.act("staff.tick", &warden, json!({})).0, 200);
+    assert_eq!(waiting()["scan"], "sent");
+    let head = sent.lock().unwrap()[0].clone();
+    let sha = waiting()["sha256"].as_str().unwrap().to_owned();
+    assert!(head.starts_with("POST /files ") && head.contains(&format!("filename=\"{sha}.zip\"")) && !head.contains("drift.zip"), "{head}");
+    assert_eq!(hub.act("staff.tick", &warden, json!({})).0, 200);
+    let w = waiting();
+    assert_eq!((&w["scan"], &w["malicious"], &w["suspicious"], &w["undetected"]), (&json!("done"), &json!(2), &json!(1), &json!(60)), "{w}");
+    assert_eq!(sent.lock().unwrap().len(), 1, "sent once");
+    assert_eq!(hub.act("staff.rescan", &maker, json!({ "id": version })).0, 404, "staff only");
+    assert_eq!(hub.act("staff.rescan", &warden, json!({ "id": version })).0, 200);
+    assert!(waiting()["scan"].is_null());
+
+    // A download link works for its one file, without being signed in.
+    assert_eq!(hub.act("file.ticket", &other, json!({ "kind": "version", "id": version })).0, 403, "not theirs to have");
+    let ticket = hub.act("file.ticket", &warden, json!({ "kind": "version", "id": version })).1["ticket"].as_str().unwrap().to_owned();
+    assert_eq!(hub.send("GET", &format!("/v1/market/file/version/{version}?t={ticket}"), None, &[], b""), (200, file.clone()));
+    assert_eq!(hub.send("GET", &format!("/v1/market/file/version/{}?t={ticket}", version + 1), None, &[], b"").0, 403);
+    assert_eq!(hub.send("GET", &format!("/v1/market/file/version/{version}?t=nope"), None, &[], b"").0, 403);
+
+    // Staff's own file can be any size (here 33 MiB against a 1 MiB limit), and still waits for approval.
+    let own = hub.act("addon.save", &warden, draft("Staff pack")).1["id"].as_i64().unwrap();
+    let mut big = b"PK\x03\x04".to_vec();
+    big.resize((33 << 20) + 5, 7);
+    let (s, up) = hub.act("upload.begin", &warden, json!({ "kind": "version", "id": own, "version": "2.0", "name": "big.zip", "size": big.len() }));
+    assert_eq!(s, 200, "{up}");
+    let step = up["chunk"].as_u64().unwrap() as usize;
+    let mut last = Value::Null;
+    for (i, part) in big.chunks(step).enumerate() {
+        let (s, v) = hub.put(&format!("/v1/market/chunk/{}?at={}", up["upload"], i * step), &warden, part);
+        assert_eq!(s, 200, "{v}");
+        last = v;
+    }
+    assert_eq!((&last["done"], &last["received"]), (&json!(true), &json!(big.len())));
+    assert_eq!(hub.get("/v1/market/addons", None).1["addons"].as_array().unwrap().len(), 0, "not public before it is approved");
+    let listed = hub.get("/v1/market/staff", Some(&warden)).1;
+    assert_eq!((listed["versions"].as_array().unwrap().len(), listed["usage"]["pending"].as_u64()), (2, Some((file.len() + big.len()) as u64)));
+    // A big file goes to the address VirusTotal gives out for it.
+    assert_eq!(hub.act("staff.tick", &warden, json!({})).0, 200);
+    let heads = sent.lock().unwrap().clone();
+    assert!(heads.len() == 2 && heads[1].starts_with("POST /big "), "{heads:?}");
+    assert_eq!(hub.act("staff.version", &warden, json!({ "id": last["version"], "approve": true })).0, 200);
+    assert_eq!(hub.get("/v1/market/addons", None).1["addons"].as_array().unwrap().len(), 1);
+    // What nothing names any more is removed from the disk: the rejected file goes, the approved one stays.
+    assert_eq!(hub.act("staff.version", &warden, json!({ "id": version, "approve": false, "note": "It has an exe in it." })).0, 200);
+    assert_eq!(hub.act("staff.tick", &warden, json!({})).0, 200);
+    let kept: Vec<u64> = std::fs::read_dir(hub.data.join("market").join("zip")).unwrap().map(|e| e.unwrap().metadata().unwrap().len()).collect();
+    assert_eq!(kept, vec![big.len() as u64]);
+    assert_eq!(std::fs::read_dir(hub.data.join("market").join("part")).unwrap().count(), 0);
 }

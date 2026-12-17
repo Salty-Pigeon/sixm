@@ -25,5 +25,9 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 argon2 = "0.5"
 
+# Free disk space, for the marketplace's reserve.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [lints]
 workspace = true
