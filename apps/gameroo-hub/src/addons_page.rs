@@ -296,8 +296,8 @@ PAGES.sell = async function () {
   if (!need()) return [];
   const me = await get("me");
   return [h("div", { class: "row" }, h("h1", { class: "grow" }, "Your addons"), h("a", { class: "btn", href: "#/edit/new" }, "List an addon")),
-    h("p", { class: "dim" }, "Listing is free. " + (CFG.paid ? "On paid addons " + (CFG.name || "GameRoo") + " keeps " + CFG.fee_percent + "% and you get the rest, " + CFG.refund_days + " days after each sale." : "Paid addons open later: for now everything is free.")),
-    CFG.paid && !me.creator.ready ? h("div", { class: "note" }, "To charge for addons or take paid jobs, ", h("a", { href: "#/account/payouts" }, "set up payouts"), " first.") : null,
+    h("p", { class: "dim" }, "Listing is free. " + (CFG.paid ? ME.staff ? "You are staff: what your paid addons and jobs earn stays in " + (CFG.name || "GameRoo") + "'s own Stripe account, with no fee and no payout." : "On paid addons " + (CFG.name || "GameRoo") + " keeps " + CFG.fee_percent + "% and you get the rest, " + CFG.refund_days + " days after each sale." : "Paid addons open later: for now everything is free.")),
+    CFG.paid && !me.creator.ready && !ME.staff ? h("div", { class: "note" }, "To charge for addons or take paid jobs, ", h("a", { href: "#/account/payouts" }, "set up payouts"), " first.") : null,
     table(["Addon", "Price", "Status", "Downloads", ""], me.addons.map(a => [h("a", { href: "#/addon/" + a.id }, a.title), money(a.price), [tag(a.state), a.pending ? [" ", tag("pending")] : null], a.got, h("a", { href: "#/edit/" + a.id }, "Edit")]), "You haven't listed anything yet.")];
 };
 
@@ -311,7 +311,7 @@ PAGES.edit = async function (id) {
     { k: "title", label: "Name", value: a.title },
     { k: "summary", label: "One line about it", value: a.summary, hint: "Shown on the card. 10 to 160 characters." },
     { k: "category", label: "Category", type: "select", options: cats(false), value: a.category },
-    { k: "price", label: "Price in US dollars (0 is free)", type: "money", value: a.price, hint: CFG.paid ? "You get " + (100 - CFG.fee_percent) + "% of each sale." : "Paid addons aren't open yet: leave it at 0." },
+    { k: "price", label: "Price in US dollars (0 is free)", type: "money", value: a.price, hint: CFG.paid ? ME.staff ? "A staff listing: each sale stays in " + (CFG.name || "GameRoo") + "'s Stripe account." : "You get " + (100 - CFG.fee_percent) + "% of each sale." : "Paid addons aren't open yet: leave it at 0." },
     { k: "description", label: "Description", type: "textarea", rows: 10, value: a.description, hint: "What it does, how to install it, what it needs." },
   ], fresh ? "Save and continue" : "Save", async v => { const d = await act("addon.save", Object.assign({ id: fresh ? 0 : a.id }, v)); if (fresh) go("/edit/" + d.id); else render(); });
   if (fresh) return [h("h1", {}, "List an addon"), h("p", { class: "dim" }, "First the details, then the pictures and the file."), details];
@@ -375,7 +375,7 @@ PAGES.request = async function (id) {
     if (own) out.push(h("div", { class: "box" }, h("div", { class: "row" }, "Your application: ", h("span", { class: "price" }, money(own.price)), own.days + " days", tag(own.state)), h("p", { class: "pre", style: "margin:10px 0" }, own.message),
       own.state === "sent" ? doer("Withdraw", async () => { await act("application.withdraw", { id: own.id }); render(); }, "ghost") : null));
     if (q.state === "open" && (!own || own.state === "sent" || own.state === "withdrawn")) out.push(token() ? form([
-      { k: "price", label: "Your price in US dollars (0 if you'd do it free)", type: "money", value: own ? own.price : q.budget, hint: CFG.paid ? "You get " + (100 - CFG.fee_percent) + "% when the job is released." : "Paid jobs aren't open yet." },
+      { k: "price", label: "Your price in US dollars (0 if you'd do it free)", type: "money", value: own ? own.price : q.budget, hint: CFG.paid ? ME && ME.staff ? "Staff work: the payment stays in " + (CFG.name || "GameRoo") + "'s Stripe account." : "You get " + (100 - CFG.fee_percent) + "% when the job is released." : "Paid jobs aren't open yet." },
       { k: "days", label: "Days you need", type: "number", value: own ? own.days : 7 },
       { k: "message", label: "Why you", type: "textarea", rows: 5, value: own ? own.message : "", hint: "How you'd build it and what you've made before." },
     ], own ? "Change application" : "Apply", async v => { await act("apply", Object.assign({ request: q.id }, v)); render(); }) : h("a", { class: "btn", href: "#/signin", on: { click: () => sessionStorage.setItem("gr-after", location.hash) } }, "Sign in to apply"));
@@ -391,7 +391,7 @@ PAGES.job = async function (id, flag) {
   out.push(h("div", { class: "row" }, h("h1", { class: "grow" }, j.title), tag(j.state)),
     h("p", { class: "dim" }, "Client ", h("a", { href: "#/creator/" + j.client_id }, j.client), " · Creator ", h("a", { href: "#/creator/" + j.creator_id }, j.creator), " · ", h("span", { class: "price" }, j.amount ? usd(j.amount) : "Unpaid"), " · ", h("a", { href: "#/request/" + j.request_id }, "The request")));
   const fee = Math.floor(j.amount * j.fee_percent / 100);
-  if (j.amount && m.creator && ["working", "delivered"].includes(j.state)) out.push(h("p", { class: "small dim" }, "You get " + usd(j.amount - fee) + " when it is released (" + usd(fee) + " fee)."));
+  if (j.amount && m.creator && ["working", "delivered"].includes(j.state)) out.push(h("p", { class: "small dim" }, j.fee_percent >= 100 ? "Staff work: the payment stays in " + (CFG.name || "GameRoo") + "'s Stripe account when it is released." : "You get " + usd(j.amount - fee) + " when it is released (" + usd(fee) + " fee)."));
   if (j.dispute) out.push(h("div", { class: "note" }, "There is an open dispute on this job. ", h("a", { href: "#/dispute/" + j.dispute }, "Open it")));
   else if (r.last_dispute) out.push(h("p", { class: "small" }, h("a", { href: "#/dispute/" + r.last_dispute }, "See the closed dispute")));
   if (j.state === "unpaid") out.push(h("div", { class: "box" }, m.client ? [h("p", {}, "Pay " + usd(j.amount) + " to start the job. It is held, and only goes to the creator when you release it."),
