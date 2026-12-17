@@ -222,6 +222,7 @@ mod tests {
             player_count: None,
             fingerprint: "b".repeat(64),
             version: 6,
+            icon: None,
         };
         let body: serde_json::Value = serde_json::from_str(&beat_body(key, &listing, 1).unwrap()).unwrap();
         let payload = body["payload"].as_str().unwrap().to_owned();

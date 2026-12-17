@@ -19,7 +19,7 @@
 
 /// Draw the fork's built-in list of who is talking (see its use).
 #[cfg(windows)]
-const OWN_TALKING_LIST: bool = false;
+const OWN_TALKING_LIST: bool = true;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -306,6 +306,14 @@ pub(crate) fn rising_seq(prev: u32) -> u32 {
     if now.wrapping_sub(prev).wrapping_sub(1) < u32::MAX / 2 { now } else { prev.wrapping_add(1) }
 }
 
+/// How often [`set_name`] saved a name, so a copy of [`name`] knows when
+/// to read it again.
+static NAME_CHANGES: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn name_changes() -> u32 {
+    NAME_CHANGES.load(Ordering::Acquire)
+}
+
 pub fn name(m: &Mod) -> String {
     std::fs::read_to_string(m.data_dir().join("name.txt")).ok()
         // No more of it than a server reads.
@@ -324,6 +332,7 @@ pub fn set_name(m: &Mod, name: &str) -> Result<String, String> {
     let name = larp_net::names::softened(&name).ok_or("that name is not allowed; choose another")?;
     std::fs::create_dir_all(m.data_dir()).map_err(|e| e.to_string())?;
     std::fs::write(m.data_dir().join("name.txt"), &name).map_err(|e| e.to_string())?;
+    NAME_CHANGES.fetch_add(1, Ordering::AcqRel);
     Ok(format!("name set to {name} (takes effect at the next connect)"))
 }
 
@@ -393,7 +402,7 @@ fn open(m: &Mod, addr: &str) -> Result<String, String> {
         let n = net();
         (n.pin.clone(), n.share_fluxer)
     };
-    let client = Client::connect_listed(addr, &name, identity, pin.as_deref(), Some(crate::update::BUILD), share).map_err(|e| format!("Check the address and port with the host. {e}"))?;
+    let client = Client::connect_streaming(addr, &name, identity, pin.as_deref(), Some(crate::update::BUILD), share, m.data_dir().join("stream-cache")).map_err(|e| format!("Check the address and port with the host. {e}"))?;
     DELIVERY.lock().unwrap_or_else(|e| e.into_inner()).start(None);
     crate::things::stop();
     // Mutes use this server's session numbers, not global player identities.
@@ -730,9 +739,24 @@ pub fn leave_for_good(m: &Mod) {
     disconnect_and_clear(m);
 }
 
+pub fn streams(choice:Option<&str>,token:Option<&str>)->Result<String,String> {
+    let files=with_client(|c|c.downloads.clone()).flatten().ok_or("no download session")?;
+    match choice {
+        None=>Ok(files.status(false).unwrap_or_else(||"No stream files offered".into())),
+        Some("cancel")=>{files.cancel(); Ok("Download cancelled".into())}
+        Some(c @ ("download"|"without"))=>{
+            files.answer(c,token.unwrap_or_default())?;
+            Ok(if c=="download" {"Download approved"} else {"Joining without files"}.into())
+        }
+        _=>Err("streams [download CODE|without CODE|cancel]".into()),
+    }
+}
+
 pub fn disconnect_and_clear(m: &Mod) -> bool {
     let was = disconnect();
     clear_replicas(m);
+    // Textures the server sent: the game's own go back where they can, and the player is told of what stays.
+    crate::stream_mount::left(m);
     was
 }
 
@@ -742,9 +766,10 @@ pub fn disconnect_and_clear(m: &Mod) -> bool {
 /// anew), so keeping them left each car and person twice once it sent them
 /// again (2026-12-12).
 fn clear_replicas(m: &Mod) {
+    crate::story::suppress_shops(m, false);
     net().wanted.stop(m);
     crate::tp::disconnected(m);
-    puppets::forget_far_bodies();
+    puppets::forget_connection();
     puppets::purge_streamed(m);
     objects::clear(m);
     crate::vehicle_looks::reset_session();
@@ -754,6 +779,7 @@ fn clear_replicas(m: &Mod) {
     combat::reset();
     crate::things::stop();
     combat::disconnected(m);
+    crate::ipl_probe::clear_scan();
     crate::ride::reset(m);
     crate::radio::reset();
 }
@@ -833,6 +859,8 @@ pub(crate) fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Opt
     let mut s = PlayerState { time, health, model, weapon, ..PlayerState::default() };
     s.armour = if dead { Some(0.0) } else { world::armour(m, player) };
     log_armour(m, s.armour);
+    // The phone while it is out (larp-net sends it only where agreed).
+    s.phone = if dead { None } else { crate::phone_held::state().and_then(crate::phone_held::wire) };
     match world::vehicle_of(m, player) {
         Some(v) => {
             let at = game::coords(m, v)?;
@@ -1178,8 +1206,28 @@ pub fn tick(m: &Mod) {
     let mut progress = n.progress;
     let mut story_notice = n.story_notice;
     if let Some(client) = n.client.as_ref() {
+        if let Some(text)=client.downloads.as_ref().and_then(|d|d.status(true)) {
+            console::line_from(m,"streams",&text,larp_mod_api::Tone::Value);
+            crate::ui::notify(m,&format!("F9: {text}"),5000);
+        }
+        // Files that finished downloading are given to the game once the server has let us in.
+        if let Some(d)=client.downloads.as_ref().filter(|_|client.joined()) {
+            crate::stream_mount::tick(m,d,n.server.as_deref().unwrap_or("this server"));
+        }
         let events = client.events();
         let view_now = client.view();
+        let empty_world = empty_world(&view_now);
+        if empty_world && crate::story::must_switch(m, false)
+        {
+            drop(n);
+            leave_for_good(m);
+            let hint = "This server requires Free Roam. Switch to Online and rejoin.";
+            crate::menu::refused(hint);
+            crate::ui::notify(m, hint, 8000);
+            console::line_from(m, "net", hint, larp_mod_api::Tone::Warn);
+            return;
+        }
+        crate::story::suppress_shops(m, empty_part(&view_now, larp_net::proto::EmptyParts::BLOCK_SHOPS));
         // Even a teleport or a missing body can skip the later NPC tick.
         if view_now.id.is_none() || !crate::story::free(m) { npcs::stock_tick(m); }
         crate::scene::tick(m, client);
@@ -1228,6 +1276,7 @@ pub fn tick(m: &Mod) {
                 crate::vehicle_looks::reset_session();
                 crate::scene::reset();
                 crate::radio::reset();
+                crate::server_radio::reset();
                 crate::voice::set_radio_armed(false);
                 crate::npcs::set_traffic(true);
                 // The server may keep story players and free roam apart.
@@ -1281,6 +1330,15 @@ pub fn tick(m: &Mod) {
             }
             if matches!(e, Event::Disconnected(_) | Event::Refused(_)) {
                 crate::voice::set_radio_armed(false);
+                crate::server_radio::reset();
+            }
+            // The server's own radio station: its name, or null when it went off the air.
+            if let Event::Script { name, args } = &e
+                && name == larp_net::station::STATION_EVENT
+            {
+                let station = args.first().and_then(|v| v.as_str()).map(|n| n.chars().take(48).collect::<String>());
+                m.log(&format!("server radio: {}", station.as_deref().unwrap_or("off the air")));
+                crate::server_radio::set_station(station);
             }
             if let Event::Script { name, args } = &e
                 && name == "sixm:flightreq"
@@ -1290,6 +1348,22 @@ pub fn tick(m: &Mod) {
                 // but not with the player's reports off.
                 let id = args.first().and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_i64().map(|n| n.to_string()))).unwrap_or_default();
                 let _ = send_flight(m, &format!("bug{id}"), crate::recorder::current(), "bug");
+            }
+            if let Event::Script { name, args } = &e
+                && name == "sixm:doors1"
+            {
+                if empty_world {
+                    crate::door_probe::snapshot(m, args);
+                }
+                continue;
+            }
+            if let Event::Script { name, args } = &e
+                && name == "sixm:doors_open1"
+            {
+                if empty_world {
+                    crate::door_probe::open_snapshot(m, args);
+                }
+                continue;
             }
             resources::queue(&e);
             // Pings go every few seconds on their own: `players` shows them.
@@ -1322,6 +1396,7 @@ pub fn tick(m: &Mod) {
                 }
                 Event::Connected { .. } => {
                     crate::update::server::joined(m, view_now.same_build);
+                    crate::outfit::server_same_build(view_now.same_build);
                     crate::ui::notify(&m, &format!("sixm: {e}"), 3000);
                     console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Good);
                 }
@@ -1357,6 +1432,10 @@ pub fn tick(m: &Mod) {
                 }
             }
             if let Some(line)=puppets::ped_admission::report(crate::crash::enabled) { client.emit("sixm:stats",vec![line.into()]); }
+            if let Some(line)=crate::create_line::report() {
+                m.log(&line);
+                if crate::crash::enabled() { client.emit("sixm:stats",vec![line.into()]); }
+            }
             let mut delivery = DELIVERY.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(r) = delivery.due(Instant::now()) {
                 if let Some(f) = &r.fatal {
@@ -1561,8 +1640,8 @@ pub fn tick(m: &Mod) {
     });
     puppets::unseen::flush(client);
     crate::nameplates::pick(&view);
-    // The fork's own talking list. Off since upstream build 192: the voice
-    // resource now lists who is heard itself (/voicelist), in the same corner.
+    // The fork's own talking list. On again since upstream build 194, whose
+    // voice resource no longer lists who is heard (its /voicelist was taken out).
     #[cfg(windows)]
     if OWN_TALKING_LIST {
         // Who is talking, by name: needed where voice isn't by distance.
@@ -1592,6 +1671,7 @@ pub fn tick(m: &Mod) {
         }
         crate::timed(m, "net/objects", || objects::tick(m, client, &view));
         crate::timed(m, "net/radio", || crate::radio::tick(m, client, &view));
+        crate::timed(m, "net/server_radio", || crate::server_radio::tick(m, client, &view));
         n.wanted.tick(m, client, &view);
         crate::timed(m, "net/doubles", || crate::parked::sweep_doubles(m));
         crate::timed(m, "net/npcs", || npcs::tick(m, client, &view));
@@ -1678,6 +1758,27 @@ pub fn destination() -> Option<(String, Option<String>)> {
 pub(crate) fn sample_clock() -> u32 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u32
+}
+
+pub(crate) fn empty_world(view: &larp_net::View) -> bool {
+    view.id.is_some()
+        && view.mod_bits & larp_net::world::EMPTY_WORLD != 0
+        && view.world_now().is_some_and(|world| world.empty_world)
+}
+
+/// Whether the server keeps `part` (a [`larp_net::proto::EmptyParts`] bit)
+/// of its empty world on. A server from before parts keeps them all on.
+pub(crate) fn empty_part(view: &larp_net::View, part: u32) -> bool {
+    empty_world(view) && view.world_now().is_some_and(|world| world.empty_part(part))
+}
+
+pub(crate) fn tick_resources(m: &Mod) {
+    let network = net();
+    let loopback = network.server.as_deref()
+        .and_then(|address| address.parse::<std::net::SocketAddr>().ok())
+        .is_some_and(|address| address.ip().is_loopback());
+    let client = network.client.as_ref();
+    resources::tick(m, client, client.map(Client::view), loopback);
 }
 
 pub fn view() -> Option<larp_net::View> {

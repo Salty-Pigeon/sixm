@@ -27,6 +27,8 @@ mod dump;
 mod dump_ddl;
 mod maintenance;
 mod store;
+mod pg;
+mod pg_sql;
 use typed::Cell;
 use typed::Declared;
 include!("settings.rs");
@@ -703,6 +705,7 @@ on("resource_stopping",function() db.run("INSERT INTO saves VALUES(8)") end)"#,
             folder,
             Default::default(),
             Default::default(),
+            false,
             None,
             |line| eprintln!("{line}"),
         );

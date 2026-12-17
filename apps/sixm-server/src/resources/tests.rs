@@ -86,6 +86,67 @@ fn unknown_event_logs_are_escaped_and_sampled() {
     assert_eq!(sample.sample(now + UNKNOWN_EVENT_LOG_WINDOW), (true, Some(1)));
 }
 
+#[test]
+fn door_policy_reaches_late_join_and_clears_on_stop() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    server.set_world(|w| w.empty_world = true);
+    let dir = std::env::temp_dir().join(format!("sixm-doors-{}-{}", std::process::id(), server.addr.port()));
+    std::fs::create_dir(&dir).unwrap();
+    let resource = dir.join("building");
+    std::fs::create_dir(&resource).unwrap();
+    std::fs::write(resource.join("resource.toml"), r#"server_scripts = ["server.luau"]"#).unwrap();
+    std::fs::write(resource.join("server.luau"), "SixM.SetDoorLocked('6812ab5a722ab8ad', true)").unwrap();
+    let host = Resources::start(&server, dir.clone(), Admins::default(), |line| println!("{line}"));
+    assert!(host.console("resources").contains("building"));
+    let client = Client::connect(&server.addr.to_string(), "alice", Identity::generate().unwrap()).unwrap();
+    let received = |expected: Json| {
+        let until = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < until {
+            if wait(&client, 50).iter().any(|e| matches!(e, Event::Script { name, args }
+                if name == "sixm:doors1" && args.first() == Some(&expected))) { return true; }
+        }
+        false
+    };
+    assert!(received(json!({"6812ab5a722ab8ad":true})));
+    host.console("stop building");
+    assert!(received(json!({})));
+    drop(client);
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn door_open_policy_reaches_late_join_and_clears_on_stop() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    server.set_world(|w| w.empty_world = true);
+    let dir = std::env::temp_dir().join(format!("sixm-doors-open-{}-{}", std::process::id(), server.addr.port()));
+    std::fs::create_dir(&dir).unwrap();
+    let resource = dir.join("gate");
+    std::fs::create_dir(&resource).unwrap();
+    std::fs::write(resource.join("resource.toml"), r#"server_scripts = ["server.luau"]"#).unwrap();
+    std::fs::write(resource.join("server.luau"), "SixM.SetDoorOpen('6812ab5a722ab8ad', 1.0)").unwrap();
+    let host = Resources::start(&server, dir.clone(), Admins::default(), |line| println!("{line}"));
+    assert!(host.console("resources").contains("gate"));
+    let client = Client::connect(&server.addr.to_string(), "alice", Identity::generate().unwrap()).unwrap();
+    let received = |expected: Json| {
+        let until = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < until {
+            if wait(&client, 50).iter().any(|e| matches!(e, Event::Script { name, args }
+                if name == "sixm:doors_open1" && args.first() == Some(&expected))) { return true; }
+        }
+        false
+    };
+    assert!(received(json!({"6812ab5a722ab8ad": 1.0})));
+    host.console("stop gate");
+    assert!(received(json!({})));
+    drop(client);
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}
 fn shipped() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources")
 }
@@ -205,7 +266,7 @@ fn voice_resource_controls_range_and_live_start_stop() {
     let opts = ServerOptions { bind:"127.0.0.1:0".parse().unwrap(), max_players:8, ..Default::default() };
     let server = rt.block_on(start(opts, |_| {})).unwrap();
     let host = Resources::start(&server, shipped(), Admins::default(), |l| eprintln!("{l}"));
-    assert!(host.console("resources").contains("voice 1.7: running, sent to players"));
+    assert!(host.console("resources").contains("voice 1.8: running, sent to players"));
     let join = |name, x| {
         let c = Client::connect(&server.addr.to_string(), name, Identity::generate().unwrap()).unwrap();
         let events = wait(&c, 350);
@@ -307,7 +368,7 @@ end, { restricted = true })
         l.lock().unwrap().push(line)
     });
     assert!(
-        host.console("resources").contains("voice 1.7: running"),
+        host.console("resources").contains("voice 1.8: running"),
         "{}",
         host.console("resources")
     );
@@ -449,21 +510,8 @@ fn another_resource_joins_players_to_voice_channels() {
     std::fs::create_dir_all(root.join("voice")).unwrap();
     std::fs::create_dir_all(root.join("radio")).unwrap();
     std::fs::create_dir_all(root.join("voice/ui")).unwrap();
-    for file in [
-        "resource.toml",
-        "server.luau",
-        "client.luau",
-        "ui/index.html",
-        "ui/voicemap.css",
-        "ui/voicemap.js",
-        "ui/voicelist.css",
-        "ui/voicelist.js",
-    ] {
-        std::fs::copy(
-            shipped().join("voice").join(file),
-            root.join("voice").join(file),
-        )
-        .unwrap();
+    for file in ["resource.toml", "server.luau", "client.luau", "ui/index.html", "ui/voicemap.css", "ui/voicemap.js"] {
+        std::fs::copy(shipped().join("voice").join(file), root.join("voice").join(file)).unwrap();
     }
     std::fs::write(
         root.join("radio/resource.toml"),
@@ -584,8 +632,6 @@ fn voice_join_takes_a_word_for_how_they_are_on_the_channel() {
         "ui/index.html",
         "ui/voicemap.css",
         "ui/voicemap.js",
-        "ui/voicelist.css",
-        "ui/voicelist.js",
     ] {
         std::fs::copy(
             shipped().join("voice").join(file),
@@ -803,6 +849,62 @@ end)
     assert_eq!(ask(), nothing(), "0 is none known: absent");
     drop((asker, holder));
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// A script reads a player's ping from `player(id).ping` and `players()`: a
+/// whole number of milliseconds, there for anyone connected.
+#[test]
+fn scripts_read_the_ping_of_a_player() {
+    let root = std::env::temp_dir().join(format!("sixm-ping-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("ping")).unwrap();
+    std::fs::write(root.join("ping/resource.toml"), "server_scripts = [\"server.luau\"]\n").unwrap();
+    let script = r#"register_command("ping", function(src, args)
+    local of = tonumber(args[1])
+    local listed = nil
+    for _, p in ipairs(players()) do if p.id == of then listed = p.ping end end
+    net.emit(src, "ping:is", type(player(of).ping), type(listed), player(of).ping)
+end)
+"#;
+    std::fs::write(root.join("ping/server.luau"), script).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let _host = Resources::start(&server, root.clone(), Admins::default(), |_| {});
+    let c = Client::connect(&server.addr.to_string(), "p", Identity::generate().unwrap()).unwrap();
+    until("joined", || c.view().id.is_some());
+    c.command(&format!("ping {}", c.view().id.unwrap()));
+    let mut answer = None;
+    until("an answer", || {
+        for e in c.events() {
+            if let Event::Script { name, args } = e {
+                if name == "ping:is" {
+                    answer = Some((args[0].as_str().unwrap().to_owned(), args[1].as_str().unwrap().to_owned(), args[2].as_f64().unwrap()));
+                }
+            }
+        }
+        answer.is_some()
+    });
+    let (own, listed, ms) = answer.unwrap();
+    assert_eq!((own.as_str(), listed.as_str()), ("number", "number"), "in both");
+    assert!(ms.fract() == 0.0 && (0.0..5000.0).contains(&ms), "whole milliseconds: {ms}");
+    drop(c);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Only `player` and `players` carry the ping: a record built without it, as
+/// the events' are, has none.
+#[test]
+fn the_ping_is_added_only_where_it_is_read() {
+    let info = larp_net::PlayerInfo { id: 3, name: "n".into(), key: "k".into(), fluxer: None };
+    let mut record = player_json(&info, None, Some(0), None, None);
+    assert!(record.get("ping").is_none(), "an event's record");
+    with_ping(&mut record, None);
+    assert!(record.get("ping").is_none(), "no such player");
+    with_ping(&mut record, Some(0));
+    assert_eq!(record["ping"], json!(0), "0 ms is a ping");
+    with_ping(&mut record, Some(48));
+    assert_eq!(record["ping"], json!(48));
 }
 
 /// Only `player` and `players` carry the weapon: a player record built
@@ -1274,7 +1376,7 @@ fn nui_manifest_builds_a_ui_only_hashed_bundle() {
     let unique = dir.join("first.html");
     std::fs::write(&unique, "<p>Hello SixM</p>").unwrap();
     let manifest: Manifest = toml::from_str("ui_page='first.html'\nfiles=['first.html']").unwrap();
-    let bundle = client_bundle("welcome", &dir, &manifest, None).unwrap();
+    let bundle = client_bundle("welcome", &dir, &manifest, None, &Default::default()).unwrap();
     assert!(bundle.is_whole());
     assert!(bundle.scripts.is_empty());
     let (page, assets) = sixm_script::nui::unpack(&bundle.files, &bundle.scripts)
@@ -1283,7 +1385,7 @@ fn nui_manifest_builds_a_ui_only_hashed_bundle() {
     assert_eq!(page, "first.html");
     assert_eq!(assets[&page], b"<p>Hello SixM</p>");
     let wrong: Manifest = toml::from_str("ui_page='../first.html'").unwrap();
-    assert!(client_bundle("welcome", &dir, &wrong, None).is_err());
+    assert!(client_bundle("welcome", &dir, &wrong, None, &Default::default()).is_err());
     std::fs::remove_file(unique).unwrap();
     let _ = std::fs::remove_dir(dir);
 }
@@ -1293,7 +1395,7 @@ fn nui_manifest_builds_a_ui_only_hashed_bundle() {
 fn nui_demo_resource_runs_command_and_callback() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/nui_demo");
     let manifest: Manifest = toml::from_str(&std::fs::read_to_string(dir.join("resource.toml")).unwrap()).unwrap();
-    let bundle = client_bundle("nui_demo", &dir, &manifest, None).unwrap();
+    let bundle = client_bundle("nui_demo", &dir, &manifest, None, &Default::default()).unwrap();
     let (entry, assets) = sixm_script::nui::unpack(&bundle.files, &bundle.scripts).unwrap().unwrap();
     assert_eq!(entry, "ui/index.html");
     assert!(assets.contains_key("ui/main.js") && assets.contains_key("ui/main.css"));
@@ -1367,11 +1469,11 @@ fn a_fivem_folder_becomes_a_bundle_without_its_server_code() {
     let (m, fx) = fivem::load(&dir, "fxmanifest.lua").unwrap();
     assert_eq!(m.client_scripts, ["config.lua", "client.lua"]);
     assert_eq!(m.server_scripts, ["config.lua", "server.lua"]);
-    let b = client_bundle("demo", &dir, &m, Some(&fx)).unwrap();
+    let b = client_bundle("demo", &dir, &m, Some(&fx), &Default::default()).unwrap();
     assert!(b.files.contains_key("locale.json") && b.files.contains_key("ui/img/a.png"));
     assert!(!b.files.contains_key("server.lua"), "{:?}", b.files.keys());
     let notes = fx.notes.join("\n");
-    for n in ["@other/lib.lua", "client/*.lua", "stream/", "other: exports"] {
+    for n in ["@other/lib.lua", "client/*.lua", "other: exports"] {
         assert!(notes.contains(n), "{n} in {notes}");
     }
     let (page, assets) = sixm_script::nui::unpack(&b.files, &b.scripts).unwrap().unwrap();
@@ -1403,6 +1505,220 @@ fn a_fivem_resource_runs_on_the_server() {
     assert!(said.contains("doesn't have: ESXGetThing"), "{said}");
     assert_eq!(std::fs::read_to_string(root.join("demo/out.json")).unwrap(), r#"["one","two"]"#);
     a.close();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// `[convars]` is for the server's scripts alone; the copy a player's game is
+/// sent holds `[convars_players]` and nothing else, whatever a name looks like
+/// and whatever the player's game asks for.
+#[test]
+fn a_server_setting_never_reaches_a_players_game_unless_the_host_lists_it_for_players() {
+    let root = fivem_folder("convars");
+    std::fs::write(
+        root.join("demo/server.lua"),
+        "print('read ' .. GetConvar('mysql_connection_string', 'none') .. ' ' .. GetConvar('sv_hostname', 'none') .. ' ' .. GetConvar('shop_name', 'none') .. ' ' .. GetConvarInt('shop_cap', 0) .. ' ' .. tostring(GetConvarBool('shop_open', false)))",
+    )
+    .unwrap();
+    let convars = toml::from_str::<crate::config::Config>(
+        "[convars]\nmysql_connection_string = \"the-private-value\"\nsv_hostname = \"the-sv-value\"\nSV_Token = \"another-private-value\"\n[convars_players]\nshop_name = \"Corner\"\nshop_cap = 12\nshop_open = true\n",
+    )
+    .unwrap()
+    .convars()
+    .unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        max_players: 8,
+        ..Default::default()
+    };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = lines.clone();
+    let _r = Resources::configured(
+        crate::database::Engine::new(root.join("data"), Default::default()),
+        &server,
+        root.clone(),
+        Admins::default(),
+        (Default::default(), convars),
+        false,
+        None,
+        move |line| l.lock().unwrap().push(line),
+    );
+    let a = Client::connect(
+        &server.addr.to_string(),
+        "alice",
+        Identity::generate().unwrap(),
+    )
+    .unwrap();
+    wait(&a, 500);
+    let said = lines.lock().unwrap().join("\n");
+    assert!(
+        said.contains("read the-private-value the-sv-value Corner 12 true"),
+        "the server reads every setting: {said}"
+    );
+    a.fetch("demo");
+    let got = wait(&a, 1000);
+    let bundle = got.iter().find_map(|e| match e {
+        Event::Bundle(b) if b.name == "demo" => Some(b),
+        _ => None,
+    });
+    let bundle = bundle.unwrap_or_else(|| panic!("the bundle came: {got:?}"));
+    let info: sixm_script::fivem::Info =
+        serde_json::from_str(&bundle.files[sixm_script::fivem::INDEX]).unwrap();
+    let want: BTreeMap<String, String> = [
+        ("shop_name", "Corner"),
+        ("shop_cap", "12"),
+        ("shop_open", "true"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect();
+    assert_eq!(info.convars, want);
+    for (path, text) in &bundle.files {
+        assert!(
+            !text.contains("private-value")
+                && !text.contains("the-sv-value")
+                && !text.to_lowercase().contains("mysql_connection_string")
+                && !text.to_lowercase().contains("sv_"),
+            "{path}"
+        );
+    }
+    // The server prints no setting's value except what the script itself printed.
+    assert!(
+        !said.contains("another-private-value"),
+        "the server's lines leak a setting: {said}"
+    );
+    a.close();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// How many `name` events are among `events`, and the first argument of each.
+fn heard(events: &[Event], name: &str) -> Vec<Json> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Script { name: n, args } if n == name => Some(args.first().cloned().unwrap_or(Json::Null)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_script_limits_how_often_each_player_sends_an_event() {
+    let root = std::env::temp_dir().join(format!("sixm-limits-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("shop");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("resource.toml"), "server_scripts = [\"server.luau\"]\n").unwrap();
+    std::fs::write(dir.join("server.luau"), r#"
+        net.limit("shop:buy", 3, 3000)
+        net.limit("shop:ping", 1, 300)
+        net.on("shop:buy", function(src) net.emit(src, "shop:done", 1) end)
+        net.on("shop:ping", function(src) net.emit(src, "shop:pong", 1) end)
+        on("net_limited", function(src, name) net.emit(src, "shop:limited", name) end)
+        register_command("unlimit", function() print("cleared", net.limit("shop:buy", nil)) end, {restricted = true})
+        for _, bad in {{"shop:buy", 0, 10}, {"shop:buy", 1.5, 10}, {"shop:buy", 1, 3600001}, {"", 1, 10}, {5, 1, 10}} do
+            local ok, why = pcall(net.limit, bad[1], bad[2], bad[3])
+            print("bad", ok, why)
+        end
+    "#).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = lines.clone();
+    let r = Resources::start(&server, root.clone(), Admins::default(), move |line| l.lock().unwrap().push(line));
+    let addr = server.addr.to_string();
+    let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
+    let b = Client::connect(&addr, "bob", Identity::generate().unwrap()).unwrap();
+    wait(&a, 400);
+    wait(&b, 10);
+    {
+        let said = lines.lock().unwrap().join("\n");
+        assert_eq!(said.matches("bad false").count(), 5, "{said}");
+        assert_eq!(said.matches("net.limit: ").count(), 5, "every refusal says where it is from: {said}");
+    }
+
+    // Eight in a burst: three pass, the rest are dropped, and the resource is told once.
+    for _ in 0..8 {
+        a.emit("shop:buy", vec![]);
+    }
+    let e = wait(&a, 600);
+    assert_eq!(heard(&e, "shop:done").len(), 3, "{e:?}");
+    assert_eq!(heard(&e, "shop:limited"), [json!("shop:buy")]);
+    assert!(!e.iter().any(|e| matches!(e, Event::Disconnected(_))), "nobody is kicked");
+    // Another player has counts of their own.
+    for _ in 0..2 {
+        b.emit("shop:buy", vec![]);
+    }
+    let e = wait(&b, 400);
+    assert_eq!((heard(&e, "shop:done").len(), heard(&e, "shop:limited").len()), (2, 0));
+
+    // A short window frees up again.
+    a.emit("shop:ping", vec![]);
+    a.emit("shop:ping", vec![]);
+    assert_eq!(heard(&wait(&a, 400), "shop:pong").len(), 1);
+    a.emit("shop:ping", vec![]);
+    assert_eq!(heard(&wait(&a, 400), "shop:pong").len(), 1, "the window has moved on");
+
+    // A restart starts its limits, and everyone's counts, over.
+    assert!(r.console("restart shop").contains("restarted"));
+    for _ in 0..4 {
+        a.emit("shop:buy", vec![]);
+    }
+    let e = wait(&a, 500);
+    assert_eq!((heard(&e, "shop:done").len(), heard(&e, "shop:limited").len()), (3, 1));
+
+    // Taken away, the event is not limited.
+    r.console("unlimit");
+    assert!(lines.lock().unwrap().iter().any(|l| l.contains("cleared true")));
+    for _ in 0..6 {
+        a.emit("shop:buy", vec![]);
+    }
+    let e = wait(&a, 500);
+    assert_eq!((heard(&e, "shop:done").len(), heard(&e, "shop:limited").len()), (6, 0));
+
+    a.close();
+    b.close();
+    drop(r);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A limit set in a resource's last callback (`resource_stopping`) goes
+/// with it, on a stop and on a restart: nothing is left throttling the
+/// resources that are still running.
+#[test]
+fn a_limit_set_while_stopping_goes_with_the_resource() {
+    let root = std::env::temp_dir().join(format!("sixm-limits-stop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for (name, script) in [
+        ("listener", r#"net.on("shop:buy", function(src) net.emit(src, "shop:done", 1) end)"#),
+        ("parting", r#"on("resource_stopping", function() print("parting", net.limit("shop:buy", 1, 3600000)) end)"#),
+    ] {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("resource.toml"), "server_scripts = [\"server.luau\"]\n").unwrap();
+        std::fs::write(dir.join("server.luau"), script).unwrap();
+    }
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = lines.clone();
+    let r = Resources::start(&server, root.clone(), Admins::default(), move |line| l.lock().unwrap().push(line));
+    let a = Client::connect(&server.addr.to_string(), "alice", Identity::generate().unwrap()).unwrap();
+    wait(&a, 400);
+    for console in ["restart parting", "stop parting"] {
+        assert!(!r.console(console).contains("not"), "{console}");
+        assert!(lines.lock().unwrap().iter().any(|l| l.contains("parting true")), "the callback set its limit");
+        lines.lock().unwrap().clear();
+        for _ in 0..3 {
+            a.emit("shop:buy", vec![]);
+        }
+        assert_eq!(heard(&wait(&a, 500), "shop:done").len(), 3, "after {console}: no limit left");
+    }
+    a.close();
+    drop(r);
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -1560,6 +1876,245 @@ fn equipment_polls_once_and_older_clients_do_not_need_the_bridge() {
     assert_eq!(vm.eval("return notice").unwrap(), json!("Still waiting for your last choice. Try again when it finishes."));
     for _ in 0..3 { assert!(vm.fire("tick", &[]).is_empty()); }
     assert_eq!(vm.eval("return {starts, polls}").unwrap(), json!([1, 1]));
+}
+
+/// Runs `resources/weapons/server.luau` with the world stood in for: players
+/// 7 and 8 are here, 9 is not. `taken` collects what `weapons:taken` raised
+/// and `asked` what was sent to a player's game.
+fn take_fixture(timeout_ms: u32) -> Vm {
+    let vm = Vm::new("weapons", Limits::SERVER, |_| {}).unwrap();
+    vm.set("weapon_list", "pistol 362c337e\n").unwrap();
+    vm.load("fixture", r#"
+        taken, asked, admin = {}, {}, false
+        function now() return 0 end
+        function is_admin(id) return admin end
+        function player(id) return if id == 7 or id == 8 then {pos={}} else nil end
+        function emit(event, id, hash, ok, why) taken[#taken + 1] = {event, id, hash, ok, why} end
+        function net.emit(id, event, hash) asked[#asked + 1] = {id, event, hash} end
+        function report()
+            local r = {}
+            for _, t in taken do
+                assert(t[1] == "weapons:taken")
+                r[#r + 1] = {t[2], t[3], t[4], t[5] or "-"}
+            end
+            return r
+        end
+    "#).unwrap();
+    let src = include_str!("../../resources/weapons/server.luau")
+        .replace("local answer_ms = 5000", &format!("local answer_ms = {timeout_ms}"));
+    vm.load("server.luau", &src).unwrap();
+    vm
+}
+
+/// What `weapons:taken` raised so far, as (id, hash, ok, why or "-").
+fn reported(vm: &Vm) -> Vec<serde_json::Value> {
+    vm.eval("return report()").unwrap().as_array().cloned().unwrap_or_default()
+}
+
+/// What was asked of players' games, as (id, event, hash).
+fn asked(vm: &Vm) -> Vec<serde_json::Value> {
+    vm.eval("return asked").unwrap().as_array().cloned().unwrap_or_default()
+}
+
+/// Taking is not limited by the target's admin status or the host's `access`
+/// choice, only a server script starts it, and the answer is checked.
+#[test]
+fn a_server_script_takes_a_weapon_from_any_player() {
+    for admin in [false, true] {
+        let vm = take_fixture(5000);
+        vm.load("admin", &format!("admin = {admin}")).unwrap();
+        assert!(vm.fire("weapons:take", &[json!(7), json!("362C337E")]).is_empty());
+        // Asked once, in lower case; nothing is reported until the game answers.
+        assert_eq!(asked(&vm), [json!([7, "weapons:remove", "362c337e"])]);
+        assert!(reported(&vm).is_empty());
+        // A client cannot start a take, for itself or anyone.
+        assert!(vm.fire_net("weapons:take", Some(7), &[json!(7), json!("362c337e")]).is_empty());
+        assert_eq!(asked(&vm).len(), 1);
+        // Another player's answer, another weapon's and malformed ones are ignored.
+        assert!(vm.fire_net("weapons:removed", Some(8), &[json!("362c337e"), json!(true), json!("")]).is_empty());
+        assert!(vm.fire_net("weapons:removed", Some(7), &[json!("13a8dc79"), json!(true), json!("")]).is_empty());
+        assert!(vm.fire_net("weapons:removed", Some(7), &[json!("362c337e"), json!("yes"), json!("")]).is_empty());
+        assert!(vm.fire_net("weapons:removed", Some(7), &[json!("362c337e"), json!(true), json!(""), json!(1)]).is_empty());
+        assert!(reported(&vm).is_empty());
+        assert!(vm.fire_net("weapons:removed", Some(7), &[json!("362c337e"), json!(true), json!("")]).is_empty());
+        assert_eq!(reported(&vm), [json!([7, "362c337e", true, "-"])]);
+        // The same answer twice raises nothing more, and the player can be asked again.
+        assert!(vm.fire_net("weapons:removed", Some(7), &[json!("362c337e"), json!(true), json!("")]).is_empty());
+        assert_eq!(reported(&vm).len(), 1);
+        assert!(vm.fire("weapons:take", &[json!(7), json!("362c337e")]).is_empty());
+        assert_eq!(asked(&vm).len(), 2);
+    }
+}
+
+/// The refusals: each says why on `weapons:taken` and asks nobody.
+#[test]
+fn taking_a_weapon_refuses_what_it_cannot_do() {
+    let vm = take_fixture(5000);
+    for (id, hash, why) in [
+        (9, "362c337e", "no such player"),
+        (7, "pistol", "not a weapon"),
+        (7, "0", "not a weapon"),
+        (7, "000000000", "not a weapon"),
+        (7, "", "not a weapon"),
+    ] {
+        assert!(vm.fire("weapons:take", &[json!(id), json!(hash)]).is_empty());
+        let last = reported(&vm).pop().unwrap();
+        assert_eq!((&last[0], &last[2], &last[3]), (&json!(id), &json!(false), &json!(why)), "{hash:?}");
+        assert!(asked(&vm).is_empty(), "{hash:?} asks nobody");
+    }
+    // One take at a time for a player, so a script calling it every frame costs one message.
+    let before = reported(&vm).len();
+    assert!(vm.fire("weapons:take", &[json!(7), json!("362c337e")]).is_empty());
+    for _ in 0..3 {
+        assert!(vm.fire("weapons:take", &[json!(7), json!("13a8dc79")]).is_empty());
+    }
+    assert_eq!(asked(&vm).len(), 1);
+    let busy = reported(&vm).iter().filter(|t| t[3] == json!("busy")).count();
+    assert_eq!((busy, reported(&vm).len() - before), (3, 3));
+    // Not a number or not a string: dropped, not an error.
+    assert!(vm.fire("weapons:take", &[json!("8"), json!("362c337e")]).is_empty());
+    assert!(vm.fire("weapons:take", &[json!(8), json!(5)]).is_empty());
+    assert_eq!(asked(&vm).len(), 1);
+    assert_eq!(reported(&vm).len() - before, 3);
+}
+
+/// What the player's game says it could not do is passed on if it is a reason
+/// the client knows and as "refused" if not; a game that never answers, or a
+/// player who leaves, is reported too.
+#[test]
+fn a_take_reports_the_reason_the_game_gave_and_the_ones_that_never_answer() {
+    let vm = take_fixture(0);
+    let ask = |vm: &Vm, id: u32| vm.fire("weapons:take", &[json!(id), json!("362c337e")]);
+    let answer = |vm: &Vm, id: u32, ok: bool, why: &str| {
+        vm.fire_net("weapons:removed", Some(id), &[json!("362c337e"), json!(ok), json!(why)])
+    };
+    for (said, passed_on) in [("not carried", "not carried"), ("in car", "in car"), ("<b>x</b>", "refused"), ("", "refused")] {
+        assert!(ask(&vm, 7).is_empty());
+        assert!(answer(&vm, 7, false, said).is_empty());
+        assert_eq!(reported(&vm).pop().unwrap(), json!([7, "362c337e", false, passed_on]));
+    }
+    // No answer: the timer (here 0 ms) reports it and frees the player for the next take.
+    assert!(ask(&vm, 7).is_empty());
+    assert!(vm.tick().is_empty());
+    assert_eq!(reported(&vm).pop().unwrap(), json!([7, "362c337e", false, "no answer"]));
+    // A late answer to a take already reported is ignored.
+    let before = reported(&vm).len();
+    assert!(answer(&vm, 7, true, "").is_empty());
+    assert_eq!(reported(&vm).len(), before);
+    assert!(ask(&vm, 7).is_empty());
+    assert_eq!(asked(&vm).len(), 6, "free to be asked again");
+    // A player who leaves while asked.
+    let vm = take_fixture(5000);
+    assert!(ask(&vm, 8).is_empty());
+    assert!(vm.fire("player_left", &[json!({"id": 8, "name": "b"})]).is_empty());
+    assert_eq!(reported(&vm), [json!([8, "362c337e", false, "left"])]);
+    assert!(vm.tick().is_empty());
+    assert_eq!(reported(&vm).len(), 1, "nothing left for the timer to report");
+}
+
+/// The client asks its game with `weapon.remove` and says what it answered;
+/// without that function (an older SixM) it says so instead of raising.
+#[test]
+fn the_client_removes_what_the_server_asks_and_answers() {
+    let vm = Vm::new("weapons", Limits::CLIENT, |_| {}).unwrap();
+    vm.load("fixture", r#"
+        ui = { notify = function(text) end }
+        sent, removed = {}, {}
+        function net.emit(event, ...) sent[#sent + 1] = {event, ...} end
+    "#).unwrap();
+    vm.load("client.luau", include_str!("../../resources/weapons/client.luau")).unwrap();
+    let ask = |hash: &str| assert!(vm.fire_net("weapons:remove", None, &[json!(hash)]).is_empty());
+    ask("362c337e");
+    assert_eq!(vm.eval("return sent").unwrap(), json!([["weapons:removed", "362c337e", false, "update SixM"]]));
+    vm.load("game", r#"
+        weapon = { remove = function(hash)
+            removed[#removed + 1] = hash
+            if hash == "362c337e" then return true end
+            if hash == "13a8dc79" then return false, "in car" end
+            error("raised")
+        end }
+        sent = {}
+    "#).unwrap();
+    ask("362c337e");
+    ask("13a8dc79");
+    ask("0208ac5f");
+    // Not a hash: never reaches the game and is not answered.
+    ask("pistol");
+    assert!(vm.fire_net("weapons:remove", None, &[json!(5)]).is_empty());
+    assert_eq!(vm.eval("return removed").unwrap(), json!(["362c337e", "13a8dc79", "0208ac5f"]));
+    assert_eq!(vm.eval("return sent").unwrap(), json!([
+        ["weapons:removed", "362c337e", true, ""],
+        ["weapons:removed", "13a8dc79", false, "in car"],
+        ["weapons:removed", "0208ac5f", false, "the game would not take it"],
+    ]));
+}
+
+/// Through a real server: a second resource calls `take_weapon`, the target's
+/// game is asked, its answer is passed to `weapons:taken`, and a client that
+/// was never asked cannot make one.
+#[test]
+fn take_weapon_asks_the_players_game_and_reports_its_answer() {
+    let root = std::env::temp_dir().join(format!("sixm-take-weapon-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("weapons")).unwrap();
+    std::fs::create_dir_all(root.join("police")).unwrap();
+    for file in ["resource.toml", "server.luau", "client.luau", "weapons.txt"] {
+        std::fs::copy(shipped().join("weapons").join(file), root.join("weapons").join(file)).unwrap();
+    }
+    std::fs::write(root.join("police/resource.toml"), "server_scripts = [\"server.luau\"]\n").unwrap();
+    let script = r#"
+        register_command("seize", function(src, args) take_weapon(tonumber(args[1]), args[2]) end)
+        on("weapons:taken", function(id, hash, ok, why)
+            net.emit(-1, "police:taken", {id = id, hash = hash, ok = ok, why = why})
+        end)
+    "#;
+    std::fs::write(root.join("police/server.luau"), script).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let host = Resources::start(&server, root.clone(), Admins::default(), |l| eprintln!("{l}"));
+    assert!(host.console("resources").contains("police") && host.console("resources").contains("weapons"));
+    let addr = server.addr.to_string();
+    let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
+    let b = Client::connect(&addr, "bob", Identity::generate().unwrap()).unwrap();
+    until("joined", || a.view().id.is_some() && b.view().id.is_some());
+    let (ia, ib) = (a.view().id.unwrap(), b.view().id.unwrap());
+    // The next script event called `name` that `c` hears (or 10 s).
+    let next = |c: &Client, name: &str| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            let found = c.events().into_iter().find_map(|e| match e {
+                Event::Script { name: n, args } if n == name => Some(args),
+                _ => None,
+            });
+            if found.is_some() {
+                return found;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
+    };
+    // Neither player is an admin: alice's command still takes from bob.
+    a.command(&format!("seize {ib} 13A8DC79"));
+    assert_eq!(next(&b, "weapons:remove"), Some(vec![json!("13a8dc79")]));
+    // A client that was not asked cannot report a take, and cannot start one.
+    a.emit("weapons:removed", vec![json!("13a8dc79"), json!(true), json!("")]);
+    a.emit("weapons:take", vec![json!(ib), json!("362c337e")]);
+    b.emit("weapons:removed", vec![json!("362c337e"), json!(true), json!("")]);
+    b.emit("weapons:removed", vec![json!("13a8dc79"), json!(false), json!("not carried")]);
+    assert_eq!(
+        next(&a, "police:taken"),
+        Some(vec![json!({"id": ib, "hash": "13a8dc79", "ok": false, "why": "not carried"})])
+    );
+    a.command(&format!("seize {ia} 362c337e"));
+    assert_eq!(next(&a, "weapons:remove"), Some(vec![json!("362c337e")]));
+    a.emit("weapons:removed", vec![json!("362c337e"), json!(true), json!("")]);
+    assert_eq!(next(&a, "police:taken"), Some(vec![json!({"id": ia, "hash": "362c337e", "ok": true})]));
+    a.command("seize 999 362c337e");
+    assert_eq!(
+        next(&a, "police:taken"),
+        Some(vec![json!({"id": 999, "hash": "362c337e", "ok": false, "why": "no such player"})])
+    );
 }
 
 #[test]
@@ -1740,8 +2295,16 @@ fn admins_lines_carry_their_tag_and_each_admin_sets_their_own() {
         let id = Identity::from_pkcs8(&boss).unwrap();
         admins.write().unwrap().insert(id.public_hex());
         let db = crate::database::Engine::new(root.join("data"), Default::default());
-        let resources =
-            Resources::configured(db, &server, dir.clone(), admins.clone(), tag, None, |_| {});
+        let resources = Resources::configured(
+            db,
+            &server,
+            dir.clone(),
+            admins.clone(),
+            (tag, Default::default()),
+            false,
+            None,
+            |_| {},
+        );
         let addr = server.addr.to_string();
         let a = Client::connect(&addr, "Ann", id).unwrap();
         let b = Client::connect(&addr, "Bo", Identity::from_pkcs8(&bo_key).unwrap()).unwrap();
@@ -2286,6 +2849,63 @@ fn a_resource_sets_a_cars_looks_and_reads_them_back() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// `world.set_nameplates` hides players' names in every game that reads the
+/// world, `world.get()` says so, a repeat changes nothing, and a game that
+/// joins later is told in its `Welcome`.
+#[test]
+fn a_resource_hides_and_shows_names_over_heads() {
+    let root = std::env::temp_dir().join(format!("sixm-names-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("names");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("resource.toml"), "version = \"1.0\"\nserver_scripts = [\"server.luau\"]\n").unwrap();
+    std::fs::write(dir.join("server.luau"), r#"
+        register_command("names", function(src, args)
+            if args[1] == "get" then return print("names", tostring(world.get().nameplates)) end
+            print("names", world.set_nameplates(args[1] == "on"))
+        end)
+    "#).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    assert_eq!(server.world().nameplates, None, "a server that never says leaves each player's own setting");
+    let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = lines.clone();
+    let r = Resources::start(&server, root.clone(), Admins::default(), move |line| l.lock().unwrap().push(line));
+    let a = Client::connect(&server.addr.to_string(), "first", Identity::generate().unwrap()).unwrap();
+    until("joined", || a.view().id.is_some());
+    let say = |line: &str| {
+        lines.lock().unwrap().clear();
+        r.console(line);
+        lines.lock().unwrap().join("\n")
+    };
+    let hidden = |c: &Client| c.view().world_now().is_some_and(|w| w.nameplates == Some(false));
+    assert!(say("names get").contains("names true"), "names are on until told");
+
+    assert!(say("names off").contains("names true"));
+    assert_eq!(server.world().nameplates, Some(false));
+    until("the first game is told", || hidden(&a));
+    assert!(say("names get").contains("names false"));
+    // Nothing changes, so nothing is sent: a script may call it every tick.
+    // `server.world()` is the world as of now, so its clock moves between two
+    // reads: compare everything but the clock.
+    let still = |w: larp_net::World| larp_net::World { hour: 0, minute: 0, second: 0, weather_segment: None, ..w };
+    let before = still(server.world());
+    assert!(say("names off").contains("names true"));
+    assert_eq!(still(server.world()), before);
+
+    let b = Client::connect(&server.addr.to_string(), "second", Identity::generate().unwrap()).unwrap();
+    until("the second joined", || b.view().id.is_some());
+    until("a game that joins later is told", || hidden(&b));
+
+    assert!(say("names on").contains("names true"));
+    until("names come back", || !hidden(&a) && !hidden(&b));
+    assert!(say("names get").contains("names true"));
+    a.close();
+    b.close();
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn local_status_json_reports_roster_and_resource_state() {
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -2685,6 +3305,78 @@ fn refusal_audit_is_bounded_and_strips_control_characters() {
     assert_eq!(super::refusal_text(" hi\nthere\x07 ", 20), "hithere");
 }
 
+/// A lobby resource starts every new player in a zone of their own, so
+/// nobody in zone 0 sees them, and moves them to zone 0 when it chooses. The
+/// setting is the resource's: a restart keeps it, a stop gives it up.
+#[test]
+fn a_resource_chooses_where_new_players_start() {
+    let root = std::env::temp_dir().join(format!("sixm-lobby-{}", std::process::id()));
+    let dir = root.join("lobby");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("resource.toml"),
+        "server_scripts = [\"server.luau\"]\n",
+    )
+    .unwrap();
+    let script = "assert(set_join_zone(500, true) == true)\n\
+        assert(set_join_zone(4294967295, true) == false)\n\
+        on(\"player_joined\", function(p)\n\
+        net.emit(p.id, \"lobby:in\", {zone = p.zone})\n\
+        if p.name == \"chosen\" then set_zone(p.id, 0) end\nend)\n";
+    std::fs::write(dir.join("server.luau"), script).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        max_players: 8,
+        ..Default::default()
+    };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let resources = Resources::start(&server, root.clone(), Admins::default(), |l| {
+        eprintln!("{l}")
+    });
+    let addr = server.addr.to_string();
+    let join = |name: &str| {
+        let c = Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+        until("joined", || c.view().id.is_some());
+        (c.view().id.unwrap(), c)
+    };
+    // In zone 0 before the lobby asked (the resource starts with the server,
+    // so stop it, as a server without one would be).
+    assert!(resources.console("stop lobby").contains("stopped"));
+    let (i0, a) = join("early");
+    assert_eq!(server.zone(i0), Some(0));
+    assert!(resources.console("start lobby").contains("started"));
+
+    let (ib, b) = join("visitor");
+    assert_eq!(server.zone(ib), Some(500 + ib));
+    assert!(
+        b.view().players.is_empty(),
+        "the visitor's Welcome holds nobody from zone 0"
+    );
+    until("told its zone", || {
+        b.events().iter().any(|e| {
+            matches!(e,
+        Event::Script { name, args } if name == "lobby:in" && args[0]["zone"] == json!(500 + ib))
+        })
+    });
+    // Their join was not announced in zone 0.
+    assert!(!a.view().players.contains_key(&ib));
+    // A script moves a player on from player_joined, as it can today.
+    let (ic, c) = join("chosen");
+    until("moved to zone 0", || server.zone(ic) == Some(0));
+    until("seen in zone 0", || a.view().players.contains_key(&ic));
+    until("sees zone 0", || c.view().players.contains_key(&i0));
+    // A restart holds it; a stop gives it up.
+    assert!(resources.console("restart lobby").contains("restarted"));
+    let (id, _d) = join("again");
+    assert_eq!(server.zone(id), Some(500 + id));
+    assert!(resources.console("stop lobby").contains("stopped"));
+    let (ie, _e) = join("last");
+    assert_eq!(server.zone(ie), Some(0));
+    drop((a, b, c, server));
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn preflight_reads_server_scripts_as_text_even_if_bundled_as_ui_assets() {
     let root = std::env::temp_dir().join(format!("sixm-preflight-{}", Identity::generate().unwrap().public_hex()));
@@ -2702,7 +3394,7 @@ fn preflight_reads_server_scripts_as_text_even_if_bundled_as_ui_assets() {
     for (path, bytes) in assets {
         std::fs::write(resource.join(path), bytes).unwrap();
     }
-    let errors = check_declarations(&root);
+    let errors = check_declarations(&root, false);
     for (path, _) in assets {
         std::fs::remove_file(resource.join(path)).unwrap();
     }
@@ -2710,3 +3402,331 @@ fn preflight_reads_server_scripts_as_text_even_if_bundled_as_ui_assets() {
     std::fs::remove_dir(root).unwrap();
     assert_eq!(errors, ["fixture: part.png: server source is not UTF-8"]);
 }
+
+mod online;
+mod roster;
+
+/// The shipped `save` resource keeps a player's record in the database: the
+/// restored clothes survive a death until the game confirms re-dressing.
+#[test]
+fn the_save_resource_keeps_a_players_record() {
+    let base = std::env::temp_dir().join(format!("sixm-record-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let root = base.join("resources");
+    std::fs::create_dir_all(root.join("save")).unwrap();
+    for e in std::fs::read_dir(shipped().join("save")).unwrap().flatten() {
+        std::fs::copy(e.path(), root.join("save").join(e.file_name())).unwrap();
+    }
+    let key = base.join("player.key");
+    let owner = Identity::load_or_create(&key).unwrap().public_hex();
+    let old = json!({"x": 17, "y": 22, "z": 6, "ped": "abc"});
+    let store = root.join("save/store.json");
+    std::fs::write(&store, json!({(owner.clone()): old}).to_string()).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = lines.clone();
+    let r = Resources::start(&server, root.clone(), Admins::default(), move |line| l.lock().unwrap().push(line));
+    let join = || {
+        let c = Client::connect(&server.addr.to_string(), "racer", Identity::load_or_create(&key).unwrap()).unwrap();
+        until("joined", || c.view().id.is_some());
+        c
+    };
+    // The next script event called `name` that `c` hears; what else it hears
+    // waits in `heard`.
+    let next = |c: &Client, heard: &mut Vec<Event>, name: &str| {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            heard.extend(c.events());
+            let at = heard.iter().position(|e| matches!(e, Event::Script { name: n, .. } if n == name));
+            if let Some(Event::Script { args, .. }) = at.map(|i| heard.remove(i)) {
+                return args[0].clone();
+            }
+            assert!(Instant::now() < end, "never: {name}\n{}", lines.lock().unwrap().join("\n"));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let outfit = json!({"items": ["1a2b3c4d", "5e6f7a8b"], "variants": [["1a2b3c4d", "2"]]});
+
+    let (mut ha, mut hb) = (Vec::new(), Vec::new());
+    let a = join();
+    a.emit("save:hello", vec![]);
+    let first = next(&a, &mut ha, "save:restore");
+    assert_eq!(first["x"].as_f64(), Some(17.0));
+    assert_eq!(first["ped"], "abc");
+    a.emit("save:look", vec![json!({"ped": false, "preset": false, "outfit": outfit})]);
+    // A death holds the clothes until the game says they are on again.
+    a.died(None, 0);
+    a.emit("save:look", vec![json!({"ped": false, "preset": false, "outfit": {"items": ["99"], "variants": []}})]);
+    a.respawned();
+    assert_eq!(next(&a, &mut ha, "save:dress"), outfit);
+    a.close();
+    until("left", || server.players().is_empty());
+
+    let b = join();
+    b.emit("save:hello", vec![]);
+    let back = next(&b, &mut hb, "save:restore");
+    assert_eq!(back["outfit"], outfit, "{back}");
+    assert_eq!(back["x"].as_f64(), Some(17.0));
+    assert!(base.join("data/db/save.db").is_file());
+    b.emit("save:look", vec![json!({"ped": "bb", "preset": "ff"})]);
+    b.close();
+    until("left again", || server.players().is_empty());
+    let c = join();
+    c.emit("save:hello", vec![]);
+    let ped = next(&c, &mut Vec::new(), "save:restore");
+    assert_eq!(ped["ped"], "bb");
+    assert_eq!(ped["preset"], "ff");
+    assert!(ped.get("outfit").is_none());
+    c.close();
+    drop((r, server));
+    // store.set writes on the store's own thread: wait for it before reading.
+    assert!(crate::store::flush(Duration::from_secs(10)));
+    let remaining: serde_json::Value = serde_json::from_slice(&std::fs::read(store).unwrap()).unwrap();
+    assert!(remaining.get(owner.as_str()).is_none());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn retired_resources_remain_host_owned_and_keep_their_startup_policy() {
+    use crate::bundled::{HISTORY, When, update};
+    let base = std::env::temp_dir().join(format!("sixm-retired-{}", std::process::id()));
+    let root = base.join("resources");
+    let manifest = "version = '1'
+server_scripts = ['server.luau']
+";
+    let previous = [
+        ("jobs/resource.toml", manifest),
+        ("garage/resource.toml", manifest),
+        ("progress/resource.toml", "autostart = false
+"),
+        ("jobs/server.luau", "print('legacy')"),
+        ("garage/server.luau", "print('original')"),
+    ];
+    update(&root, 193, &previous, "", true, When::Init).unwrap();
+    std::fs::write(root.join("garage/server.luau"), "print('host')").unwrap();
+    std::fs::write(root.join("jobs/store.json"), "{}").unwrap();
+    for name in ["jobs/", "garage/", "progress/"] {
+        assert!(!crate::config::bundled_files().iter().any(|(p, _)| p.starts_with(name)));
+        assert!(!HISTORY.lines().any(|l| l.starts_with(name)));
+    }
+    update(&root, 194, &[("generic/resource.toml", "version = '1'")], HISTORY, true, When::Start).unwrap();
+    for (file, original) in previous {
+        let expected = if file == "garage/server.luau" { "print('host')" } else { original };
+        assert_eq!(std::fs::read_to_string(root.join(file)).unwrap(), expected);
+    }
+    assert_eq!(std::fs::read_to_string(root.join("jobs/store.json")).unwrap(), "{}");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let host = Resources::start(&server, root, Admins::default(), |_| {});
+    let list = host.console("resources");
+    for expected in ["jobs 1: running", "garage 1: running", "progress: stopped (autostart off)"] {
+        assert!(list.contains(expected), "{list}");
+    }
+    drop((host, server));
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// The shipped radio resource is off until started; started, its station is
+/// on the air and players' games are told its name; stopped, it goes off the
+/// air. A script's bad station is refused with why. Nobody is near a tuned
+/// car here, so nothing is fetched.
+#[test]
+fn the_radio_resource_puts_its_station_on_and_off_the_air() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let base = std::env::temp_dir().join(format!("sixm-radio-{}-{}", std::process::id(), server.addr.port()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    for (path, text) in crate::config::bundled_files().iter().filter(|(p, _)| p.starts_with("radio/")) {
+        let to = base.join(path);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    }
+    let bad = base.join("badradio");
+    std::fs::create_dir(&bad).unwrap();
+    std::fs::write(bad.join("resource.toml"), "autostart = false\nserver_scripts = [\"server.luau\"]").unwrap();
+    std::fs::write(bad.join("server.luau"), r#"
+        local ok, why = station.set("Home", "http://2130706433/", 0.5)
+        print("bad: " .. tostring(ok) .. " " .. tostring(why))
+        ok, why = station.set("Home", "ftp://example.org/", 0.5)
+        print("bad: " .. tostring(ok) .. " " .. tostring(why))
+        ok, why = station.set("Home", "http://example.org/", 3)
+        print("bad: " .. tostring(ok) .. " " .. tostring(why))
+    "#).unwrap();
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = log.clone();
+    let host = Resources::start(&server, base.clone(), Admins::default(), move |line| l.lock().unwrap().push(line));
+    assert!(host.console("resources").contains("radio: stopped (autostart off)"), "{}", host.console("resources"));
+    let c = Client::connect(&server.addr.to_string(), "alice", Identity::generate().unwrap()).unwrap();
+    let told = |want: serde_json::Value| {
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            if wait(&c, 50).iter().any(|e| matches!(e, Event::Script { name, args } if name == "sixm:station" && args.first() == Some(&want))) {
+                return true;
+            }
+        }
+        false
+    };
+    // A script's bad stations: refused, and why.
+    host.console("start badradio");
+    let lines = log.lock().unwrap().join("\n");
+    assert_eq!(lines.matches("bad: false").count(), 3, "{lines}");
+    assert!(lines.contains("four numbers") && lines.contains("http://") && lines.contains("0 to 1"), "{lines}");
+    // The shipped one, started: on the air with its placeholder.
+    host.console("start radio");
+    assert!(told(json!("FasterMP Radio")));
+    let status = host.console("station");
+    assert!(log.lock().unwrap().iter().any(|l| l.contains("FasterMP Radio: idle, 0 listening")), "{status} {:?}", log.lock().unwrap());
+    // Stopped: off the air, and the games are told.
+    host.console("stop radio");
+    assert!(told(serde_json::Value::Null));
+    drop((c, host, server));
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn anticheat_resource_api_exempts_and_notes_heal() {
+    let base = std::env::temp_dir().join(format!("sixm-ac-api-{}", std::process::id()));
+    let root = base.join("resources");
+    let res = root.join("guard");
+    std::fs::create_dir_all(&res).unwrap();
+    std::fs::write(res.join("resource.toml"), "version = '1'\nserver_scripts = ['server.luau']\n").unwrap();
+    std::fs::write(
+        res.join("server.luau"),
+        "assert(anticheat.exempt(9999, true) == false)\n\
+         assert(anticheat.note_heal(9999) == false)\n\
+         on('player_joined', function(p)\n\
+             assert(anticheat.exempt(p.id, true) == true)\n\
+             assert(anticheat.note_heal(p.id) == true)\n\
+             net.emit(p.id, 'guard:ok', true)\n\
+         end)\n",
+    )
+    .unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), anticheat: larp_net::server::AnticheatMode::Kick, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let host = Resources::start(&server, root, Admins::default(), |_| {});
+    let addr = server.addr.to_string();
+    let c = Client::connect(&addr, "protected", Identity::generate().unwrap()).unwrap();
+    until("guard:ok", || {
+        c.events().into_iter().any(|e| matches!(e, Event::Script { name, .. } if name == "guard:ok"))
+    });
+    // Stopping the resource releases its exemptions cleanly.
+    assert!(host.console("stop guard").contains("stopped"));
+    c.close();
+    drop((host, server));
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// The player data in `events`: (owner, key, value) of each `set`, and the
+/// owners of each `gone`.
+fn player_data_in(events: &[Event]) -> (Vec<(u64, String, Json)>, Vec<u64>) {
+    let (mut sets, mut gone) = (Vec::new(), Vec::new());
+    for e in events {
+        if let Event::Script { name, args } = e
+            && name == player_data::EVENT
+        {
+            match args.first().and_then(Json::as_str) {
+                Some("set") => sets.push((args[1].as_u64().unwrap(), args[2].as_str().unwrap().to_owned(), args[3].clone())),
+                Some("gone") => gone.push(args[1].as_u64().unwrap()),
+                other => panic!("unknown player data message {other:?}"),
+            }
+        }
+    }
+    (sets, gone)
+}
+
+#[test]
+fn a_private_player_data_key_reaches_only_its_owner() {
+    let root = std::env::temp_dir().join(format!("sixm-pdata-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("jobs");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("resource.toml"), "server_scripts = [\"server.luau\"]\n").unwrap();
+    std::fs::write(dir.join("server.luau"), r#"
+        register_command("pd", function(_, a)
+            local id = tonumber(a[2])
+            if a[1] == "set" then print("set", player_data.set(id, a[3], tonumber(a[4]) or a[4]))
+            elseif a[1] == "secret" then
+                -- Written first, marked after, in one call: still nobody else's.
+                player_data.set(id, a[3], tonumber(a[4]))
+                print("private", player_data.private(id, a[3]))
+            elseif a[1] == "public" then print("public", player_data.private(id, a[3], false))
+            elseif a[1] == "private" then print("private", player_data.private(id, a[3], true))
+            elseif a[1] == "get" then print("get", player_data.get(id, a[3]), player_data.is_private(id, a[3]))
+            end
+        end, {restricted = true})
+        print("forged", pcall(net.emit, -1, "sixm:pdata", "set", 1, "salary", 1))
+        print("bad key", pcall(player_data.set, 1, "", 1))
+    "#).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = lines.clone();
+    let r = Resources::start(&server, root.clone(), Admins::default(), move |line| l.lock().unwrap().push(line));
+    let addr = server.addr.to_string();
+    let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
+    let b = Client::connect(&addr, "bob", Identity::generate().unwrap()).unwrap();
+    wait(&a, 400);
+    wait(&b, 10);
+    let ia = a.view().id.unwrap() as u64;
+    {
+        let said = lines.lock().unwrap().join("\n");
+        assert!(said.contains("forged false") && said.contains("player_data.set: a key"), "{said}");
+    }
+
+    r.console(&format!("pd secret {ia} salary 4200"));
+    r.console(&format!("pd set {ia} job taxi"));
+    let (on_a, on_b) = (player_data_in(&wait(&a, 400)).0, player_data_in(&wait(&b, 10)).0);
+    assert!(on_a.contains(&(ia, "salary".into(), json!(4200))) && on_a.contains(&(ia, "job".into(), json!("taxi"))), "{on_a:?}");
+    assert_eq!(on_b, [(ia, "job".into(), json!("taxi"))], "bob gets the public key only");
+
+    // A late joiner's first snapshot has the public key only.
+    let c = Client::connect(&addr, "carol", Identity::generate().unwrap()).unwrap();
+    let on_c = player_data_in(&wait(&c, 500)).0;
+    assert_eq!(on_c, [(ia, "job".into(), json!("taxi"))]);
+
+    // Public again: the value as it is goes to the others; private again: they are told to drop it.
+    r.console(&format!("pd public {ia} salary"));
+    for cl in [&b, &c] {
+        assert_eq!(player_data_in(&wait(cl, 300)).0, [(ia, "salary".into(), json!(4200))]);
+    }
+    r.console(&format!("pd private {ia} salary"));
+    for cl in [&b, &c] {
+        assert_eq!(player_data_in(&wait(cl, 300)).0, [(ia, "salary".into(), Json::Null)]);
+    }
+    // Later writes stay private; the server reads them as before.
+    a.events();
+    r.console(&format!("pd set {ia} salary 5000"));
+    r.console(&format!("pd get {ia} salary"));
+    assert_eq!(player_data_in(&wait(&a, 300)).0, [(ia, "salary".into(), json!(5000))]);
+    assert!(lines.lock().unwrap().iter().any(|l| l.contains("get 5000 true")));
+    let d = Client::connect(&addr, "dave", Identity::generate().unwrap()).unwrap();
+    let mut others = wait(&d, 500);
+    others.extend(wait(&b, 10));
+    others.extend(wait(&c, 10));
+    let (sets, _) = player_data_in(&others);
+    assert!(!sets.iter().any(|s| s.2 == json!(5000)), "{sets:?}");
+    assert!(sets.contains(&(ia, "job".into(), json!("taxi"))), "dave's snapshot: {sets:?}");
+
+    // Alice leaves: everyone forgets her data, and the server keeps none.
+    a.close();
+    let (_, gone) = player_data_in(&wait(&b, 800));
+    assert_eq!(gone, [ia]);
+    r.console(&format!("pd get {ia} salary"));
+    assert!(lines.lock().unwrap().iter().any(|l| l.contains("get nil false")));
+    r.console(&format!("pd set {ia} salary 1"));
+    assert!(lines.lock().unwrap().iter().any(|l| l.contains("set false no such player")));
+
+    b.close();
+    c.close();
+    d.close();
+    drop(r);
+    let _ = std::fs::remove_dir_all(root);
+}
+

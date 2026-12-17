@@ -19,9 +19,11 @@ mod compact_pose;
 mod compact_state;
 mod feed;
 mod idle;
+mod pose_change;
 pub mod fluxer;
 pub mod game_api;
 pub mod group_slots;
+pub mod grapple;
 pub mod host_release;
 pub mod identity;
 mod keyfile;
@@ -30,6 +32,7 @@ pub mod list;
 pub mod names;
 pub mod meet;
 pub mod nearby;
+pub mod ping;
 mod outbox;
 pub mod portmap;
 pub mod probe;
@@ -38,12 +41,14 @@ pub mod proto;
 pub mod same_build;
 pub mod world;
 pub mod server;
+pub mod station;
+pub mod streams;
 pub mod update;
 pub mod tls;
 
 /// The SixM build shipped with this server and its bot, not the wire version.
 /// Keep in step with the mod's update::BUILD (checked by the mod's tests).
-pub const BUILD: u32 = 193;
+pub const BUILD: u32 = 194;
 
 pub use client::{Client, Event, Farewell, HISTORY, View};
 pub use identity::Identity;
@@ -69,6 +74,7 @@ pub enum Error {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -242,6 +248,40 @@ mod tests {
         b.close();
         assert!(wait_for(&a, |v| v.players.is_empty()).players.is_empty(), "a saw b leave");
         drop(a);
+        drop(server);
+    }
+
+    /// The phone in a player's hand reaches the others while it is out; a
+    /// game from before the bit sends none, and its states still pass.
+    #[test]
+    fn the_phone_in_hand_reaches_others_and_an_old_game_sends_none() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = server::ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+        let server = rt.block_on(server::start(options, |l| eprintln!("server: {l}"))).unwrap();
+        let addr = server.addr.to_string();
+        let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
+        assert_ne!(wait_for(&a, |v| v.id.is_some()).mod_bits & world::PHONE_HELD, 0);
+        let b = Client::connect(&addr, "bob", Identity::generate().unwrap()).unwrap();
+        let bob = wait_for(&b, |v| v.id.is_some()).id.unwrap();
+        let old = Client::connect_without_phone(&addr, "old", Identity::generate().unwrap()).unwrap();
+        let vo = wait_for(&old, |v| v.id.is_some());
+        assert_eq!(vo.mod_bits & world::PHONE_HELD, 0);
+        let old_id = vo.id.unwrap();
+
+        b.send_state(PlayerState { seq: 1, pos: [1.0, 0.0, 0.0], phone: Some(9), ..PlayerState::default() });
+        let va = wait_for(&a, |v| v.states.get(&bob).is_some_and(|s| s.0.phone == Some(9)));
+        assert_eq!(va.states[&bob].0.phone, Some(9));
+        // The old game hears the state; it reads no phone in it (it cannot).
+        assert!(wait_for(&old, |v| v.states.contains_key(&bob)).states.contains_key(&bob));
+        b.send_state(PlayerState { seq: 2, pos: [1.0, 0.0, 0.0], phone: None, ..PlayerState::default() });
+        let va = wait_for(&a, |v| v.states.get(&bob).is_some_and(|s| s.0.seq == 2));
+        assert_eq!(va.states[&bob].0.phone, None, "put away");
+
+        old.send_state(PlayerState { seq: 1, pos: [2.0, 0.0, 0.0], phone: Some(13), ..PlayerState::default() });
+        let va = wait_for(&a, |v| v.states.contains_key(&old_id));
+        assert_eq!(va.states[&old_id].0.pos, [2.0, 0.0, 0.0]);
+        assert_eq!(va.states[&old_id].0.phone, None, "not agreed, not sent");
+        drop((a, b, old));
         drop(server);
     }
 
@@ -908,6 +948,23 @@ mod tests {
         c.close();
         until(|| handle.player(id).is_none());
         assert_eq!(handle.weapon(id), None, "gone with the player");
+    }
+
+    /// A player's ping is the connection's own round trip in whole
+    /// milliseconds: there once they are in, not for a stranger, gone with
+    /// the player.
+    #[test]
+    fn the_ping_is_the_connections_round_trip() {
+        let (_rt, server, addr) = serve();
+        let handle = server.handle();
+        let c = Client::connect(&addr, "slow", Identity::generate().unwrap()).unwrap();
+        let id = id_of(&c);
+        let ping = handle.ping(id).expect("a connected player has one");
+        assert!(ping < 5000, "loopback: {ping}");
+        assert_eq!(handle.ping(id + 1000), None, "no such player");
+        c.close();
+        until(|| handle.player(id).is_none());
+        assert_eq!(handle.ping(id), None, "gone with the player");
     }
 
     /// Voice channels carry a talker to their members in the zone whatever
@@ -1623,6 +1680,35 @@ mod tests {
         (rt, server, addr)
     }
 
+    #[test]
+    fn grapple_reaches_only_the_held_player_and_ends_on_release() {
+        let (_rt, _server, addr) = serve();
+        let join = |name| Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+        let (a,b) = (join("actor"),join("held"));
+        let old = Client::connect_without_grapple(&addr, "old", Identity::generate().unwrap()).unwrap();
+        let (actor,target,legacy) = (id_of(&a), id_of(&b), id_of(&old));
+        assert_eq!(old.view().mod_bits & world::GRAPPLE, 0);
+        for c in [&a,&b,&old] {
+            c.send_state(PlayerState { seq:1, health:100, ..Default::default() });
+        }
+        for c in [&a,&b,&old] { assert_eq!(wait_for(c,|v| v.states.len()==2).states.len(),2); }
+        let frame = grapple::Frame {actor,target,seq:1,offset:[0.,0.6],turn:0.,pose:vec![7;128].into()};
+        a.melee(Some(target));
+        until(|| b.events().iter().any(|e| matches!(e,Event::Melee { from, target: Some(to) } if *from == actor && *to == target)));
+        a.send_grapple(frame.clone());
+        let got = wait_for(&b,|v| v.held.active(Instant::now()).is_some());
+        assert_eq!(got.held.active(Instant::now()).map(|p|p.0),Some(&frame));
+        a.send_grapple(grapple::Frame {seq:2, pose:Arc::from([]), ..frame.clone()});
+        until(|| b.view().held.active(Instant::now()).is_none());
+        a.melee(Some(legacy));
+        a.send_grapple(grapple::Frame {target:legacy,seq:3,..frame.clone()});
+        old.melee(Some(actor));
+        old.send_grapple(grapple::Frame {actor:legacy,target:actor,seq:4,..frame});
+        until(|| a.events().iter().any(|e| matches!(e, Event::Melee { from,.. } if *from == legacy)));
+        assert!(old.view().held.active(Instant::now()).is_none());
+        assert!(a.view().held.active(Instant::now()).is_none());
+    }
+
     /// A still player's states reach another 4-5 times a second, or with
     /// the host's `idle_heartbeat = false` each of them (crate::idle).
     #[test]
@@ -1830,6 +1916,40 @@ mod tests {
         assert!(!c.events().iter().chain(a.events().iter()).any(|e| matches!(e, Event::Impact { .. })), "nor anyone else");
     }
 
+    #[test]
+    fn a_hit_after_a_teleport_uses_the_new_position_even_without_a_body_pose() {
+        let (_rt, _server, addr) = serve();
+        let a = Client::connect(&addr, "arriving", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "waiting", Identity::generate().unwrap()).unwrap();
+        let ia = wait_for(&a, |v| v.players.len() == 1).id.unwrap();
+        let ib = wait_for(&b, |v| v.players.len() == 1).id.unwrap();
+        let state = PlayerState { seq: 1, health: 200, ..Default::default() };
+        b.send_state(state);
+        wait_for(&a, |v| v.states.contains_key(&ib));
+        for (seq, x) in [(1, 45.), (2, 2.)] {
+            a.send_state(PlayerState { seq, pos: [x, 0., 0.], ..state });
+            wait_for(&b, |v| v.states.get(&ia).is_some_and(|(s, _)| s.pos[0] == x));
+            let hit = Impact::hit(ib, ImpactKind::Melee, 20, 0, [0.; 3]);
+            a.impact(hit);
+            // Same ordered stream. Count every impact up to the following swing.
+            a.melee(Some(ib));
+            let mut hits = Vec::new();
+            let end = Instant::now() + Duration::from_secs(10);
+            loop {
+                let mut swing = false;
+                for e in b.events() {
+                    if matches!(e, Event::Melee { from, .. } if from == ia) { swing = true; }
+                    if matches!(e, Event::Impact { .. }) { hits.push(e); }
+                }
+                if swing { break; }
+                assert!(Instant::now() < end, "swing did not arrive");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if seq == 1 { assert!(hits.is_empty()); }
+            else { assert_eq!(hits, [Event::Impact { from: ia, impact: hit }]); }
+        }
+    }
+
     /// The server's resources see each impact and may cancel it.
     #[test]
     fn resources_may_cancel_impacts() {
@@ -1931,6 +2051,56 @@ mod tests {
         let v = wait_for(&a, |v| v.world.is_some_and(|(w, _)| !w.ambient));
         assert!(!v.world.unwrap().0.ambient);
         drop((a, server));
+    }
+
+    /// `[console] cars = "admin"`: a player who isn't an admin can't share a
+    /// car or drop one made by `share`, and nobody drops a script's car; an
+    /// admin can share. The welcome says which families each may use.
+    #[test]
+    fn a_server_keeps_the_consoles_car_tools_for_its_admins() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let admin_key = Identity::generate().unwrap();
+        let roles = std::sync::Arc::new(std::sync::RwLock::new([admin_key.public_hex()].into_iter().collect()));
+        let console = proto::ConsoleAccess { cars: proto::Access::Admin, ..Default::default() };
+        let options = server::ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, console, ..Default::default() };
+        let server = rt.block_on(server::start_with_admins(options, None, roles, |l| eprintln!("server: {l}"))).unwrap();
+        let (addr, handle) = (server.addr.to_string(), server.handle());
+        let admin = Client::connect(&addr, "ada", admin_key).unwrap();
+        let player = Client::connect(&addr, "pat", Identity::generate().unwrap()).unwrap();
+        let ia = wait_for(&admin, |v| v.id.is_some()).id.unwrap();
+        let ip = wait_for(&player, |v| v.id.is_some() && v.players.len() == 1).id.unwrap();
+        assert_eq!(admin.view().console, Some(proto::console::ALL));
+        assert_eq!(player.view().console, Some(proto::console::ALL & !proto::console::CARS));
+
+        // Refused, with a plain line, and nothing made.
+        player.spawn_object(ObjectKind::Vehicle, 7, [0.0; 3], 0.0);
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut told = false;
+        while !told && Instant::now() < until {
+            told = player.events().iter().any(|e| matches!(e, Event::Notice(t) if t.contains("admins can use the console's car tools")));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(told, "the player is told why");
+        // The admin's car is made, and seen by both.
+        admin.spawn_object(ObjectKind::Vehicle, 8, [0.0; 3], 0.0);
+        let car = *wait_for(&player, |v| v.objects.len() == 1).objects.keys().next().unwrap();
+        assert!(player.view().objects.values().all(|o| o.owner == ia && o.model == 8), "only the admin's");
+
+        // A script's car, given to the player: they drive it, but can't drop it.
+        player.send_state(PlayerState { seq: 1, pos: [10.0, 0.0, 0.0], ..PlayerState::default() });
+        let until = Instant::now() + Duration::from_secs(5);
+        let script_car = loop {
+            if let Some(id) = handle.spawn_car(ip, 9, 6.0) { break id; }
+            assert!(Instant::now() < until, "no place for the script's car");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        wait_for(&player, |v| v.objects.contains_key(&script_car));
+        player.remove_object(script_car);
+        admin.remove_object(car);
+        wait_for(&player, |v| !v.objects.contains_key(&car));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(player.view().objects.contains_key(&script_car), "a script's car stays");
+        drop((rt, server));
     }
 
     /// An object is its maker's; only the owner's states pass; when the
@@ -2309,6 +2479,7 @@ mod tests {
             parts_complete: true,
             extras_mask: None,
             dirt_level: None,
+            spawn_preset: None,
         };
         a.vehicle_looks(car.id, v1.clone());
         let seen_v1 = wait_for(&b, |v| v.objects.get(&car.id).is_some_and(|o| o.looks.is_some()));
@@ -2339,6 +2510,7 @@ mod tests {
             parts_complete: true,
             extras_mask: None,
             dirt_level: None,
+            spawn_preset: None,
         };
         a.vehicle_looks(parked_id, parked_looks.clone());
         wait_for(&b, |v| v.objects.get(&parked_id).and_then(|o| o.looks.as_ref()) == Some(&parked_looks.canonicalized()));
@@ -2355,6 +2527,7 @@ mod tests {
             parts_complete: true,
             extras_mask: None,
             dirt_level: None,
+            spawn_preset: None,
         };
         a.vehicle_looks(npc_id, traffic_looks.clone());
         wait_for(&b, |v| v.objects.get(&npc_id).and_then(|o| o.looks.as_ref()) == Some(&traffic_looks.canonicalized()));
@@ -2373,6 +2546,7 @@ mod tests {
             parts_complete: true,
             extras_mask: None,
             dirt_level: None,
+            spawn_preset: None,
         };
         a.vehicle_looks(street_id, street_looks.clone());
         wait_for(&a, |v| v.objects.get(&street_id).and_then(|o| o.looks.as_ref()) == Some(&street_looks.canonicalized()));
@@ -2517,11 +2691,101 @@ mod tests {
         let c = Client::connect(&server.addr.to_string(), "off", Identity::generate().unwrap()).unwrap();
         let v = wait_for(&c, |v| v.id.is_some());
         assert_eq!(v.mod_bits & world::SHARED_WANTED, 0, "the game keeps the police away");
-        assert_eq!(v.mod_bits, world::SHOVE | world::COMPACT_POSE | world::COMPACT_STATE | world::CAR_LOOKS | world::LARGE_LOOKS | world::COMPACT_VOICE | world::RADIO_VOICE, "the other features stay");
+        assert_eq!(v.mod_bits, world::SHOVE | world::COMPACT_POSE | world::COMPACT_STATE | world::CAR_LOOKS | world::LARGE_LOOKS | world::COMPACT_VOICE | world::RADIO_VOICE | world::EMPTY_WORLD | world::STATION_AUDIO | world::PHONE_HELD | world::LOCAL_POPULATION | world::GRAPPLE, "the other features stay");
         // The default server takes it up.
         let (_rt, _on, addr) = serve();
         let c = Client::connect(&addr, "on", Identity::generate().unwrap()).unwrap();
         assert_ne!(wait_for(&c, |v| v.id.is_some()).mod_bits & world::SHARED_WANTED, 0);
+    }
+
+    /// A texture dictionary header that adds up: `blips.ztd`, 32 bytes.
+    fn little_ztd() -> Vec<u8> {
+        let mut bytes = b"RSC8".to_vec();
+        for word in [0x1F03u32, 0x10, 0x3] {
+            bytes.extend(word.to_le_bytes());
+        }
+        bytes.resize(32, 7);
+        bytes
+    }
+
+    #[test]
+    fn a_game_that_offered_takes_the_servers_files_and_one_that_did_not_gets_none() {
+        let dir = std::env::temp_dir().join(format!("sixm-stream-e2e-{}", std::process::id()));
+        let (res, cache) = (dir.join("res"), dir.join("cache"));
+        std::fs::create_dir_all(res.join("stream")).unwrap();
+        std::fs::write(res.join("stream").join("blips.ztd"), little_ztd()).unwrap();
+        let (_rt, server, addr) = serve();
+        let store = server.handle().streams();
+        let files = store.scan("paint", &res, true, true).unwrap();
+        let publication = store.preflight("paint", files).unwrap();
+        store.publish(publication).unwrap();
+        // A game from before the bit: joins, with nothing offered and no bit agreed.
+        let old = Client::connect(&addr, "old", Identity::generate().unwrap()).unwrap();
+        let v = wait_for(&old, |v| v.id.is_some());
+        assert!(v.id.is_some(), "an old game still joins");
+        assert_eq!(v.mod_bits & world::STREAM_FILES, 0);
+        assert_eq!(store.status(), "0 downloads: ");
+        // A game that offers it is asked, and the files come before it is in.
+        let new = Client::connect_streaming(&addr, "new", Identity::generate().unwrap(), None, None, false, cache.clone()).unwrap();
+        let downloads = new.downloads.clone().unwrap();
+        until(|| downloads.status(false).is_some_and(|s| s.contains("CODE")));
+        let asked = downloads.status(false).unwrap();
+        assert!(asked.contains("game files, not scripts"), "{asked}");
+        let code = asked.rsplit("CODE ").next().unwrap().to_owned();
+        assert!(downloads.answer("download", "not the code").is_err());
+        downloads.answer("download", &code).unwrap();
+        let v = wait_for(&new, |v| v.id.is_some());
+        assert!(v.id.is_some(), "it joins once it has them");
+        assert_ne!(v.mod_bits & world::STREAM_FILES, 0);
+        let staged = downloads.take_staged();
+        assert_eq!(staged.len(), 1);
+        assert_eq!((staged[0].resource.as_str(), staged[0].path.as_str()), ("paint", "blips.ztd"));
+        assert_eq!(std::fs::read(&staged[0].file).unwrap(), little_ztd());
+        assert!(staged[0].file.starts_with(&cache));
+        assert!(downloads.take_staged().is_empty(), "handed over once");
+        drop((old, new));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_game_that_offered_joins_a_server_with_no_files_as_before() {
+        let (_rt, server, addr) = serve();
+        assert_eq!(server.handle().streams().status(), "0 downloads: ");
+        let c = Client::connect_streaming(&addr, "new", Identity::generate().unwrap(), None, None, false, std::env::temp_dir().join("sixm-stream-none")).unwrap();
+        let v = wait_for(&c, |v| v.id.is_some());
+        assert!(v.id.is_some(), "no files, no prompt, no wait");
+        let downloads = c.downloads.clone().unwrap();
+        assert!(downloads.take_staged().is_empty());
+        assert!(downloads.status(false).is_none(), "nothing was offered");
+    }
+
+    #[test]
+    fn only_a_texture_file_that_is_a_resource_file_is_offered() {
+        let dir = std::env::temp_dir().join(format!("sixm-stream-refused-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("stream")).unwrap();
+        let (_rt, server, _addr) = serve();
+        let store = server.handle().streams();
+        // What is offered after a resource with this one file in its stream folder starts: the files
+        // listed, or the reason the resource does not start.
+        let offered = |name: &str, bytes: &[u8]| -> Result<usize, String> {
+            std::fs::write(dir.join("stream").join(name), bytes).unwrap();
+            let result = store.scan("paint", &dir, true, false).and_then(|files| store.preflight("paint", files)).and_then(|p| store.publish(p));
+            std::fs::remove_file(dir.join("stream").join(name)).unwrap();
+            result.map(|()| {
+                let offer = store.offer(true);
+                store.remove("paint");
+                offer.map_or(0, |o| serde_json::from_str::<Vec<serde_json::Value>>(&o.json).unwrap().len())
+            })
+        };
+        assert_eq!(offered("a.ztd", &little_ztd()), Ok(1));
+        let mut cut = little_ztd();
+        cut.pop();
+        assert!(offered("a.ztd", &cut).is_err(), "sizes that do not add up");
+        assert!(offered("a.ztd", b"not a texture dictionary at all, just text").is_err());
+        assert_eq!(offered("a.zdr", &little_ztd()), Ok(0), "a model stays on the server");
+        assert_eq!(offered("a.yft", &[0, 255, 254]), Ok(0), "so do the cars of a resource made for another server");
+        assert_eq!(offered("a.rpf", &little_ztd()), Ok(0), "an archive is never sent");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2575,7 +2839,9 @@ mod tests {
         let rid=wait_for(&rider,|v|v.players.len()==2).id.unwrap();
         driver.spawn_object(ObjectKind::Vehicle,99,[0.;3],0.);
         let car=wait_for(&observer,|v|!v.objects.is_empty()).objects.into_values().next().unwrap();
-        let ride=|seq,parent,x|rider.send_state(PlayerState{seq,seat:0,vehicle:99,seat_parent:parent,
+        // A second apart by the rider's clock: a sitting rider's states saying
+        // nothing new go only once the gap would grow too long (crate::idle).
+        let ride=|seq:u32,parent,x|rider.send_state(PlayerState{seq,time:seq*1000,seat:0,vehicle:99,seat_parent:parent,
             pos:[x,0.,0.],flags:flags::IN_VEHICLE,..Default::default()});
         let seen=|seq|wait_for(&observer,|v|v.states.get(&rid).is_some_and(|(s,_)|s.seq==seq)).states[&rid].0;
         ride(1,car.id,0.); assert_eq!(seen(1).seat_parent,car.id);
@@ -2736,6 +3002,161 @@ mod tests {
         assert_eq!(wait_for(&b, |v| v.population_leader == Some(aid)).population_leader, Some(aid));
         a.share(ObjectKind::Ped, 99, [0.0, 1.0, 0.0], 0.0, 5);
         assert_eq!(wait_for(&b, |v| v.objects.len() == 2).objects.len(), 2);
+    }
+
+    #[test]
+    fn local_population_is_shared_even_when_the_group_leader_is_far_away() {
+        let (_rt, _server, addr) = serve();
+        let join = |name| Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+        let far = join("far");
+        let first = id_of(&far);
+        let source = join("near");
+        let second = id_of(&source);
+        let viewer = join("viewer");
+        let third = id_of(&viewer);
+        let send = |seq| {
+            for (client, x) in [(&far, 0.), (&source, 300.), (&viewer, 310.)] {
+                client.send_state(PlayerState { health: 200, seq, pos: [x, 0., 0.], ..Default::default() });
+            }
+        };
+        send(1);
+        until(|| viewer.view().population_source == Some(second) && source.view().population_source == Some(second));
+        assert_eq!(viewer.view().population_leader, Some(first));
+        send(2);
+        until(|| source.view().states.get(&third).is_some_and(|(s, _)| s.seq == 2)
+            && viewer.view().states.get(&second).is_some_and(|(s, _)| s.seq == 2));
+
+        for (c, model) in [(&source, 10), (&viewer, 20)] {
+            c.share(ObjectKind::Ped, model, [306., 0., 0.], 0., 1);
+            c.share(ObjectKind::Vehicle, model + 1, [309., 0., 0.], 0., PARKED_TAG | 1);
+            // An ordinary object is a barrier on this connection's reliable stream.
+            c.spawn_object(ObjectKind::Vehicle, model + 2, [301., 0., 0.], 0.);
+        }
+        let ready = |v: &View| [12, 22].iter().all(|model| v.objects.values().any(|o| o.model == *model));
+        for client in [&source, &viewer] {
+            let view = wait_for(client, ready);
+            let mut models: Vec<_> = view.objects.values().map(|o| o.model).collect();
+            models.sort_unstable();
+            assert_eq!(models, [10, 11, 12, 22]);
+        }
+        let late = join("late");
+        let view = wait_for(&late, ready);
+        assert!(ready(&view));
+        assert_eq!(view.objects, viewer.view().objects);
+        // Keep the existing IDs when the game that supplied them leaves.
+        let ids: Vec<_> = view.objects.values().filter(|o| o.model == 10 || o.model == 11).map(|o| o.id).collect();
+        assert_eq!(ids.len(), 2);
+        source.close();
+        until(|| ids.iter().all(|id| viewer.view().objects.get(id).is_some_and(|o| o.owner == third && o.owner_epoch == 1)));
+    }
+
+    #[test]
+    fn local_population_removes_a_culled_ped_from_both_games_on_the_same_street() {
+        let (_rt, _server, addr) = serve();
+        let source = Client::connect(&addr, "source", Identity::generate().unwrap()).unwrap();
+        let owner = id_of(&source);
+        let viewer = Client::connect(&addr, "viewer", Identity::generate().unwrap()).unwrap();
+        let state = PlayerState { health: 200, seq: 1, ..Default::default() };
+        source.send_state(state);
+        viewer.send_state(PlayerState { pos: [10., 0., 0.], ..state });
+        until(|| source.view().population_source == Some(owner) && viewer.view().population_source == Some(owner));
+
+        source.share(ObjectKind::Ped, 10, [5., 0., 0.], 0., 1);
+        let shared = wait_for(&viewer, |v| !v.objects.is_empty());
+        let id = shared.objects.values().next().unwrap().id;
+        source.send_object_state(id, PlayerState { model: 10, pos: [5., 0., 0.], ..state });
+        until(|| viewer.view().object_states.contains_key(&id));
+        source.culled_object(id);
+        // A reliable message after the cull distinguishes removal from transfer.
+        source.spawn_object(ObjectKind::Vehicle, 12, [12., 0., 0.], 0.);
+        for game in [&source, &viewer] {
+            let view = wait_for(game, |v| v.objects.values().any(|o| o.model == 12));
+            assert!(view.objects.values().any(|o| o.model == 12));
+            assert!(!view.objects.contains_key(&id) && !view.object_states.contains_key(&id));
+        }
+    }
+
+    #[test]
+    fn local_population_hands_a_culled_ped_to_the_source_of_its_new_street() {
+        let (_rt, _server, addr) = serve();
+        let join = |name| Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+        let west = join("west");
+        let owner = id_of(&west);
+        let viewer = join("viewer");
+        let follower = id_of(&viewer);
+        let east = join("east");
+        let next = id_of(&east);
+        assert!(follower < next);
+        let state = PlayerState { health: 200, seq: 1, ..Default::default() };
+        for (c, x) in [(&west, 0.), (&viewer, 20.), (&east, 150.)] {
+            c.send_state(PlayerState { pos: [x, 0., 0.], ..state });
+        }
+        until(|| west.view().population_source == Some(owner) && viewer.view().population_source == Some(owner)
+            && east.view().population_source == Some(next));
+        // The follower is closer and joined earlier, but the ped crossed into the east street.
+        west.share(ObjectKind::Ped, 10, [70., 0., 0.], 0., 1);
+        let shared = wait_for(&east, |v| !v.objects.is_empty());
+        let id = shared.objects.values().next().unwrap().id;
+        west.send_object_state(id, PlayerState { model: 10, pos: [80., 0., 0.], ..state });
+        until(|| east.view().object_states.contains_key(&id));
+        west.culled_object(id);
+        let view = wait_for(&viewer, |v| v.objects.get(&id).is_some_and(|o| o.owner != owner));
+        assert_eq!(view.objects.get(&id).map(|o| (o.owner, o.owner_epoch)), Some((next, 1)));
+    }
+
+    #[test]
+    fn local_population_sources_receive_the_same_junction_assignment() {
+        let (_rt, _server, addr) = serve();
+        let a = Client::connect(&addr, "west", Identity::generate().unwrap()).unwrap();
+        let west = id_of(&a);
+        let b = Client::connect(&addr, "east", Identity::generate().unwrap()).unwrap();
+        let east = id_of(&b);
+        let state = PlayerState { health: 200, seq: 1, ..Default::default() };
+        a.send_state(state);
+        b.send_state(PlayerState { pos: [150., 0., 0.], ..state });
+        until(|| a.view().population_adjacent == [east] && b.view().population_adjacent == [west]);
+        assert_eq!(a.view().population_source, Some(west));
+        assert_eq!(b.view().population_source, Some(east));
+        for (c, model) in [(&a, 10), (&b, 20)] {
+            c.share(ObjectKind::Ped, model, [75., 0., 0.], 0., 1);
+            c.share(ObjectKind::Vehicle, model + 1, [80., 0., 0.], 0., PARKED_TAG | 1);
+            c.spawn_object(ObjectKind::Vehicle, model + 2, [55., 0., 0.], 0.);
+        }
+        let ready = |v: &View| [12, 22].iter().all(|model| v.objects.values().any(|o| o.model == *model));
+        let v = wait_for(&a, ready);
+        assert!(ready(&v));
+        let mut models: Vec<_> = v.objects.values().map(|o| o.model).collect();
+        models.sort_unstable();
+        assert_eq!(models, [10, 12, 21, 22]);
+        assert_eq!(wait_for(&b, ready).objects, v.objects);
+    }
+
+    #[test]
+    fn local_population_returns_to_group_rules_with_an_older_player() {
+        let (_rt, _server, addr) = serve();
+        let a = Client::connect(&addr, "first", Identity::generate().unwrap()).unwrap();
+        let first = id_of(&a);
+        let b = Client::connect(&addr, "second", Identity::generate().unwrap()).unwrap();
+        let state = PlayerState { health: 200, seq: 1, ..Default::default() };
+        a.send_state(state);
+        b.send_state(state);
+        until(|| b.view().population_source == Some(first));
+        let old = Client::connect_without_local_population(&addr, "older", Identity::generate().unwrap()).unwrap();
+        let old_id = id_of(&old);
+        assert_eq!(old.view().mod_bits & world::LOCAL_POPULATION, 0);
+        old.send_state(state);
+        a.send_state(PlayerState { seq: 2, ..state });
+        b.send_state(PlayerState { seq: 2, ..state });
+        until(|| old.view().population_leader == Some(first)
+            && a.view().population_followers == 2 && b.view().population_source.is_none());
+        assert_eq!(old.view().population_source, None);
+        assert_eq!(a.view().population_source, None);
+        assert_eq!(b.view().population_leader, Some(first));
+        old.close();
+        until(|| !a.view().players.contains_key(&old_id));
+        a.send_state(PlayerState { seq: 3, ..state });
+        b.send_state(PlayerState { seq: 3, ..state });
+        until(|| b.view().population_source == Some(first));
     }
 
     #[test]
@@ -3161,6 +3582,94 @@ mod tests {
         drop((a, near, far, server));
     }
 
+    /// The server's own station: its name reaches the games that take it, and
+    /// its audio goes only to those in or near a car whose radio names it.
+    #[test]
+    fn station_audio_goes_to_those_near_a_tuned_car() {
+        use crate::proto::SERVER_STATION_HASH;
+        let (_rt, server, addr) = serve();
+        let h = server.handle();
+        let join = |n| Client::connect(&addr, n, Identity::generate().unwrap()).unwrap();
+        let (a, near, far) = (join("driver"), join("near"), join("far"));
+        // A bot takes no station; nor does a player who turned server radio off.
+        let bot = Client::connect_bot(&addr, "bot", Identity::generate().unwrap()).unwrap();
+        let ia = wait_for(&a, |v| v.players.len() == 3).id.unwrap();
+        for c in [&near, &far, &bot] {
+            wait_for(c, |v| v.players.len() == 3);
+        }
+        assert_ne!(a.view().mod_bits & world::STATION_AUDIO, 0);
+        assert_eq!(bot.view().mod_bits & world::STATION_AUDIO, 0);
+        let told = |c: &Client, want: serde_json::Value| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if c.events().iter().any(|e| matches!(e, Event::Script { name, args } if name == crate::station::STATION_EVENT && args == &vec![want.clone()])) {
+                    return true;
+                }
+                if Instant::now() > deadline { return false; }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+
+        a.send_state(PlayerState { seq: 1, pos: [0.0; 3], vehicle: 0xABC, seat: -1, flags: flags::IN_VEHICLE | flags::DRIVER, ..PlayerState::default() });
+        near.send_state(PlayerState { seq: 1, pos: [12.0, 0.0, 0.0], ..PlayerState::default() });
+        far.send_state(PlayerState { seq: 1, pos: [crate::station::STATION_RANGE + 40.0, 0.0, 0.0], ..PlayerState::default() });
+        bot.send_state(PlayerState { seq: 1, pos: [3.0, 0.0, 0.0], ..PlayerState::default() });
+        wait_for(&near, |v| v.states.contains_key(&ia));
+        wait_for(&far, |v| v.states.len() == 3);
+
+        // No station on the air: nothing is heard, whatever a car says.
+        let tuned = VehicleRadio { flags: RADIO_ENABLED, station_hash: SERVER_STATION_HASH, ..Default::default() };
+        a.send_radio(EntityRef::Player(0), 1, tuned);
+        wait_for(&near, |v| v.player_radios.contains_key(&ia));
+        assert!(!h.station_heard());
+        assert_eq!(h.send_station_audio(1, &[0x78, 1, 2]), 0);
+
+        h.set_station(Some("Test FM".into()));
+        assert!(told(&near, serde_json::json!("Test FM")));
+        assert!(told(&far, serde_json::json!("Test FM")), "everyone who takes it is told, near a car or not");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!bot.events().iter().any(|e| matches!(e, Event::Script { name, .. } if name == crate::station::STATION_EVENT)));
+
+        // The driver and the one near hear it; the far one and the bot don't.
+        // (A player's own car plays only while their state says they drive it.)
+        a.send_state(PlayerState { seq: 2, pos: [0.0; 3], vehicle: 0xABC, seat: -1, flags: flags::IN_VEHICLE | flags::DRIVER, ..PlayerState::default() });
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(h.station_heard());
+        let mut sent = 0;
+        for seq in 0..5 {
+            sent = h.send_station_audio(seq, &[0x78, seq as u8, 9]);
+        }
+        assert_eq!(sent, 2);
+        let heard = |c: &Client| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut got = Vec::new();
+            while got.len() < 5 && Instant::now() < deadline {
+                got.extend(c.take_station_audio().into_iter().map(|(seq, opus, _)| (seq, opus.to_vec())));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            got
+        };
+        let got = heard(&near);
+        assert_eq!(got.len(), 5, "datagrams on loopback");
+        assert!(got.contains(&(4, vec![0x78, 4, 9])));
+        assert_eq!(heard(&a).len(), 5);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(far.take_station_audio().is_empty());
+        assert!(bot.take_station_audio().is_empty());
+
+        // Another station on the car: no one hears the server's any more
+        // (once the audience is worked out again).
+        a.send_radio(EntityRef::Player(0), 2, VehicleRadio { station_hash: 0x1111_2222, ..tuned });
+        wait_for(&near, |v| v.player_radios.get(&ia).is_some_and(|r| r.0 == 2));
+        std::thread::sleep(crate::station::AUDIENCE_EVERY + Duration::from_millis(50));
+        assert!(!h.station_heard());
+
+        // Off the air: games are told so.
+        h.set_station(None);
+        assert!(told(&near, serde_json::Value::Null));
+        drop((a, near, far, bot, server));
+    }
+
     #[test]
     fn only_a_held_peer_keeps_the_zone() {
         let (_rt, server, addr) = serve();
@@ -3192,4 +3701,344 @@ mod tests {
         }
         drop(a);
     }
+
+    /// A server that has chosen a start zone keeps new players out of zone 0:
+    /// nobody there is told they joined, and their own Welcome holds nobody
+    /// from there. Zone 0 is back with `set_join_zone(0)`, and a script's
+    /// `set_zone` moves them in as before.
+    #[test]
+    fn a_chosen_start_zone_keeps_new_players_out_of_zone_0() {
+        let (_rt, server, addr) = serve();
+        let h = server.handle();
+        let holder = Arc::new(());
+        let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
+        let ia = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        a.spawn_object(ObjectKind::Vehicle, 7, [0.0; 3], 0.0);
+        wait_for(&a, |v| v.objects.len() == 1);
+
+        assert!(h.set_join_zone(&holder, 50, false));
+        let b = Client::connect(&addr, "bob", Identity::generate().unwrap()).unwrap();
+        let vb = wait_for(&b, |v| v.id.is_some());
+        let ib = vb.id.unwrap();
+        assert_eq!(h.zone(ib), Some(50));
+        assert!(
+            vb.players.is_empty() && vb.objects.is_empty(),
+            "b's Welcome holds nobody from zone 0: {vb:?}"
+        );
+
+        // Zone 0 again: the next player is told about alice only, and alice,
+        // who hears of them, never heard of bob (the same stream, in order).
+        h.stop_join_zone(&holder);
+        let c = Client::connect(&addr, "cara", Identity::generate().unwrap()).unwrap();
+        let vc = wait_for(&c, |v| v.id.is_some());
+        let ic = vc.id.unwrap();
+        assert_eq!(h.zone(ic), Some(0));
+        assert_eq!(
+            vc.players.keys().copied().collect::<Vec<_>>(),
+            vec![ia],
+            "{vc:?}"
+        );
+        let va = wait_for(&a, |v| v.players.contains_key(&ic));
+        assert!(!va.players.contains_key(&ib), "a never heard of b: {va:?}");
+        assert!(
+            b.view().players.is_empty(),
+            "b, in zone 50, sees nobody from zone 0"
+        );
+
+        // The script that placed them moves them on, as it does today.
+        assert!(h.set_zone(ib, 0));
+        assert!(
+            wait_for(&a, |v| v.players.contains_key(&ib))
+                .players
+                .contains_key(&ib)
+        );
+        let vb = wait_for(&b, |v| v.players.len() == 2 && v.objects.len() == 1);
+        assert_eq!((vb.players.len(), vb.objects.len()), (2, 1), "{vb:?}");
+    }
+
+    /// `own`: each new player gets a zone of their own, `n` + their number,
+    /// and one that would not fit is refused.
+    #[test]
+    fn a_start_zone_of_their_own_is_the_number_plus_the_id() {
+        let (_rt, server, addr) = serve();
+        let h = server.handle();
+        let holder = Arc::new(());
+        assert!(
+            !h.set_join_zone(&holder, u32::MAX, true),
+            "n + id overflows"
+        );
+        assert!(h.set_join_zone(&holder, 1000, true));
+        let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
+        let ia = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        let b = Client::connect(&addr, "bob", Identity::generate().unwrap()).unwrap();
+        let vb = wait_for(&b, |v| v.id.is_some());
+        let ib = vb.id.unwrap();
+        assert_eq!((h.zone(ia), h.zone(ib)), (Some(1000 + ia), Some(1000 + ib)));
+        assert!(
+            vb.players.is_empty(),
+            "alone in a zone of their own: {vb:?}"
+        );
+        // 0 is today's behaviour, also without own.
+        assert!(h.set_join_zone(&holder, 0, false));
+        let c = Client::connect(&addr, "cara", Identity::generate().unwrap()).unwrap();
+        let ic = wait_for(&c, |v| v.id.is_some()).id.unwrap();
+        assert_eq!(h.zone(ic), Some(0));
+    }
+
+    /// A player who comes back while their place is held keeps the zone
+    /// they were in, not the start zone; one who left for good is new.
+    #[test]
+    fn a_reconnect_keeps_its_zone_whatever_the_start_zone_is() {
+        let (_rt, server, addr) = serve();
+        let h = server.handle();
+        let holder = Arc::new(());
+        assert!(h.set_join_zone(&holder, 2000, true));
+        let key = Identity::generate().unwrap();
+        let join = || {
+            Client::connect(
+                &addr,
+                "returning",
+                Identity::from_pkcs8(key.pkcs8()).unwrap(),
+            )
+            .unwrap()
+        };
+        let a = join();
+        let id = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        assert_eq!(h.zone(id), Some(2000 + id));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !h.set_zone(id, 5) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(h.set_join_zone(&holder, 3000, false));
+        a.close_for_now();
+        let b = join();
+        assert_eq!(wait_for(&b, |v| v.id.is_some()).id, Some(id));
+        assert_eq!(h.zone(id), Some(5), "held: the zone it was in");
+        b.close();
+        let end = Instant::now() + Duration::from_secs(5);
+        while h.zone(id).is_some() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let c = join();
+        assert_eq!(wait_for(&c, |v| v.id.is_some()).id, Some(id));
+        assert_eq!(h.zone(id), Some(3000), "gone for good: new");
+    }
+
+    /// The last resource to set the start zone holds it; one that did not
+    /// set it last cannot take it back, and it is 0 again when the holder does.
+    #[test]
+    fn only_the_last_to_set_the_start_zone_gives_it_up() {
+        let (_rt, server, addr) = serve();
+        let h = server.handle();
+        let (first, second) = (Arc::new(()), Arc::new(()));
+        let zone_of_next = |name: &str| {
+            let c = Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+            let id = wait_for(&c, |v| v.id.is_some()).id.unwrap();
+            (h.zone(id), c)
+        };
+        assert!(h.set_join_zone(&first, 10, false));
+        assert!(h.set_join_zone(&second, 20, false));
+        h.stop_join_zone(&first);
+        let (zone, _a) = zone_of_next("alice");
+        assert_eq!(zone, Some(20), "the first stopping leaves the second's");
+        h.stop_join_zone(&second);
+        let (zone, _b) = zone_of_next("bob");
+        assert_eq!(zone, Some(0));
+        // Setting 0 gives up what another held.
+        assert!(h.set_join_zone(&first, 10, false));
+        assert!(h.set_join_zone(&second, 0, false));
+        let (zone, _c) = zone_of_next("cara");
+        assert_eq!(zone, Some(0));
+    }
+
+    #[test]
+    fn anticheat_kicks_god_mode_and_can_be_disabled() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (log_tx, log_rx) = std::sync::mpsc::channel();
+        let admin_id = Identity::generate().unwrap();
+        let admins = std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashSet::from([admin_id.public_hex()])));
+        let options = server::ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, anticheat: server::AnticheatMode::Kick, ..Default::default() };
+        assert_eq!(server::ServerOptions::default().anticheat, server::AnticheatMode::Off, "anticheat must be opt-in by default");
+        let server = rt.block_on(server::start_with_admins(options, None, admins, move |line| { let _ = log_tx.send(line); })).unwrap();
+        server.handle().start_resource(Bundle::new("chat", vec![], Default::default()));
+        let addr = server.addr.to_string();
+
+        // When enabled: a non-admin absorbing PvP damage without losing HP/armour is kicked;
+        // a legit player, an armoured player, a resource-exempt non-admin, and an admin all stay connected.
+        let attacker = Client::connect(&addr, "attacker", Identity::generate().unwrap()).unwrap();
+        let cheater = Client::connect(&addr, "cheater", Identity::generate().unwrap()).unwrap();
+        let legit = Client::connect(&addr, "legit", Identity::generate().unwrap()).unwrap();
+        let armoured = Client::connect(&addr, "armoured", Identity::generate().unwrap()).unwrap();
+        let protected = Client::connect(&addr, "protected", Identity::generate().unwrap()).unwrap();
+        let admin = Client::connect(&addr, "admin", admin_id).unwrap();
+        let ic = wait_for(&cheater, |v| v.players.len() == 5).id.unwrap();
+        let il = wait_for(&legit, |v| v.players.len() == 5).id.unwrap();
+        let iarm = wait_for(&armoured, |v| v.players.len() == 5).id.unwrap();
+        let iprot = wait_for(&protected, |v| v.players.len() == 5).id.unwrap();
+        let iadmin = wait_for(&admin, |v| v.players.len() == 5).id.unwrap();
+        wait_for(&attacker, |v| v.players.len() == 5);
+        let res_token = std::sync::Arc::new(());
+        assert!(server.handle().set_anticheat_exempt(&res_token, iprot, true));
+
+        // Wait past JOIN_GRACE (2s) while sending initial living states.
+        let mut seq = 1u32;
+        for _ in 0..5 {
+            attacker.send_state(PlayerState { seq, pos: [0.0, 0.0, 0.0], health: 200, ..PlayerState::default() });
+            cheater.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: 200, ..PlayerState::default() });
+            legit.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: 200, ..PlayerState::default() });
+            armoured.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: 200, armour: Some(200.0), ..PlayerState::default() });
+            protected.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: 200, ..PlayerState::default() });
+            admin.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: 5000, ..PlayerState::default() });
+            seq += 1;
+            std::thread::sleep(Duration::from_millis(500));
+        }
+
+        // Hit all five targets: cheater (stays at 200 HP), legit (loses HP),
+        // armoured (loses armour while HP stays 200), protected (resource-exempt non-admin),
+        // and admin (god mode + 5000 HP).
+        let mut legit_hp = 200i16;
+        let mut arm_val = 200.0f32;
+        for _ in 0..3 {
+            attacker.impact(Impact::hit(ic, ImpactKind::Bullet, 65, 0x1234, [2.0, 0.0, 0.0]));
+            attacker.impact(Impact::hit(il, ImpactKind::Bullet, 65, 0x1234, [2.0, 0.0, 0.0]));
+            attacker.impact(Impact::hit(iarm, ImpactKind::Bullet, 65, 0x1234, [2.0, 0.0, 0.0]));
+            attacker.impact(Impact::hit(iprot, ImpactKind::Bullet, 65, 0x1234, [2.0, 0.0, 0.0]));
+            attacker.impact(Impact::hit(iadmin, ImpactKind::Bullet, 65, 0x1234, [2.0, 0.0, 0.0]));
+            legit_hp = (legit_hp - 65).max(1);
+            arm_val = (arm_val - 65.0).max(0.0);
+            for _ in 0..9 {
+                cheater.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: 200, ..PlayerState::default() });
+                legit.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: legit_hp, ..PlayerState::default() });
+                armoured.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: 200, armour: Some(arm_val), ..PlayerState::default() });
+                protected.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: 200, ..PlayerState::default() });
+                admin.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: 5000, ..PlayerState::default() });
+                seq += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+
+        // Keep streaming states until the 3rd hit settles and triggers the kick.
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        let mut kicked_reason = None;
+        while std::time::Instant::now() < deadline {
+            cheater.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: 200, ..PlayerState::default() });
+            legit.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: legit_hp, ..PlayerState::default() });
+            armoured.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: 200, armour: Some(arm_val), ..PlayerState::default() });
+            protected.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: 200, ..PlayerState::default() });
+            admin.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: 5000, ..PlayerState::default() });
+            seq += 1;
+            if let Some(why) = cheater.events().into_iter().find_map(|e| match e {
+                Event::Disconnected(why) => Some(why),
+                _ => None,
+            }) {
+                kicked_reason = Some(why);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(
+            kicked_reason.as_deref().is_some_and(|w| w.contains("god mode detected")),
+            "expected god mode kick, got {kicked_reason:?}"
+        );
+        assert!(legit.view().status.starts_with("connected"), "legit player must stay connected: {}", legit.view().status);
+        assert!(armoured.view().status.starts_with("connected"), "armoured player must stay connected: {}", armoured.view().status);
+        assert!(protected.view().status.starts_with("connected"), "resource-exempt non-admin must stay connected: {}", protected.view().status);
+        assert!(admin.view().status.starts_with("connected"), "admin must bypass anticheat: {}", admin.view().status);
+        server.handle().stop_anticheat_exempt(&res_token);
+        let announced = event(&legit, |e| matches!(e, Event::Script { name, .. } if name == "chat:add"));
+        assert_eq!(
+            announced,
+            Some(Event::Script {
+                name: "chat:add".into(),
+                args: vec![serde_json::json!({ "kind": "server", "text": "cheater was kicked by anticheat for god mode" })],
+            }),
+            "other players must see the chat announcement"
+        );
+        let logs: Vec<String> = log_rx.try_iter().collect();
+        let kick_line = logs.iter().find(|l| l.starts_with("ev=anticheat action=kick "));
+        assert!(
+            kick_line.is_some_and(|l| l.contains(&format!("player={ic} "))
+                && l.contains("kind=invincible ")
+                && l.contains("hp_lost=0 ")
+                && l.contains("armour_lost=0 ")
+                && l.contains("ping_ms=")
+                && l.contains("state_gap_ms=")
+                && !l.contains("cheater")
+                && !l.contains("127.0.0.1")),
+            "server log must record structured ev=anticheat kick line without name or IP: {logs:?}"
+        );
+        assert!(
+            logs.iter().any(|l| l.starts_with("ev=anticheat action=near_miss ") && l.contains(&format!("player={ic} "))),
+            "server log must record near-miss telemetry before full kick: {logs:?}"
+        );
+
+        // Log-only mode: records `action=would_kick` once per trigger, never kicks, never announces.
+        server.set_anticheat(server::AnticheatMode::Log);
+        assert_eq!(server.anticheat(), server::AnticheatMode::Log);
+        let god_log = Client::connect(&addr, "godlog", Identity::generate().unwrap()).unwrap();
+        let ig_log = wait_for(&god_log, |v| v.players.len() >= 2).id.unwrap();
+        for _ in 0..5 {
+            god_log.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: 200, ..PlayerState::default() });
+            seq += 1;
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        for _ in 0..3 {
+            attacker.impact(Impact::hit(ig_log, ImpactKind::Bullet, 70, 0x1234, [2.0, 0.0, 0.0]));
+            for _ in 0..9 {
+                god_log.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: 200, ..PlayerState::default() });
+                seq += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        for _ in 0..16 {
+            god_log.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: 200, ..PlayerState::default() });
+            seq += 1;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(god_log.view().status.starts_with("connected"), "log-only mode must not kick: {}", god_log.view().status);
+        let log_mode_lines: Vec<String> = log_rx.try_iter().collect();
+        let would_kicks: Vec<_> = log_mode_lines
+            .iter()
+            .filter(|l| l.starts_with("ev=anticheat action=would_kick ") && l.contains(&format!("player={ig_log} ")))
+            .collect();
+        assert_eq!(would_kicks.len(), 1, "log-only mode must emit exactly one would_kick line per trigger: {log_mode_lines:?}");
+        assert!(!would_kicks[0].contains("godlog") && !would_kicks[0].contains("127.0.0.1"));
+        assert_eq!(
+            event(&legit, |e| matches!(e, Event::Script { name, .. } if name == "chat:add")),
+            None,
+            "log-only mode must not broadcast chat announcements"
+        );
+
+        // Turning anticheat off lets a player stay connected with no anticheat events logged.
+        server.set_anticheat(server::AnticheatMode::Off);
+        assert_eq!(server.anticheat(), server::AnticheatMode::Off);
+        let god2 = Client::connect(&addr, "god2", Identity::generate().unwrap()).unwrap();
+        let ig2 = wait_for(&god2, |v| v.players.len() >= 2).id.unwrap();
+        for _ in 0..5 {
+            god2.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: 200, ..PlayerState::default() });
+            seq += 1;
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        for _ in 0..3 {
+            attacker.impact(Impact::hit(ig2, ImpactKind::Bullet, 70, 0x1234, [2.0, 0.0, 0.0]));
+            for _ in 0..9 {
+                god2.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: 200, ..PlayerState::default() });
+                seq += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        for _ in 0..16 {
+            god2.send_state(PlayerState { seq, pos: [2.0, 0.0, 0.0], health: 200, ..PlayerState::default() });
+            seq += 1;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(god2.view().status.starts_with("connected"), "disabled anticheat must not kick: {}", god2.view().status);
+        let off_lines: Vec<String> = log_rx.try_iter().filter(|l| l.starts_with("ev=anticheat")).collect();
+        assert!(off_lines.is_empty(), "off mode must emit no anticheat events: {off_lines:?}");
+
+        drop((attacker, cheater, legit, armoured, protected, admin, god_log, god2, server));
+    }
+
 }

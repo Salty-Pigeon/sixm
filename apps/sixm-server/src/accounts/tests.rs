@@ -252,7 +252,7 @@ print("BAD", pcall(accounts.save, "1", { 1, 2 }))
     let l = log.clone();
     let _res = crate::resources::Resources::configured(
         crate::database::Engine::new(dir.join("../data"), Default::default()),
-        &server, dir.clone(), Default::default(), Default::default(), Some(accounts.clone()), move |line| l.lock().unwrap().push(line));
+        &server, dir.clone(), Default::default(), Default::default(), false, Some(accounts.clone()), move |line| l.lock().unwrap().push(line));
     let addr = server.addr.to_string();
     let said = |what: &str| log.lock().unwrap().iter().any(|l| l.contains(what));
 

@@ -50,6 +50,6 @@ SixM is the multiplayer mod that makes all of this possible: the netcode, the cl
 
 ## Licence
 
-GameRoo is [GPL-3.0-or-later](LICENSE), as SixM is. The source of every build given to players is published here. Some of SixM is ported from [GotTwoApples](https://github.com/TideOPL/GotTwoApples) by TideOPL. All [third-party notices](docs/dev/attribution.md) and [credits](docs/CREDITS.md).
+GameRoo is [GPL-3.0-or-later](LICENSE), as SixM is. The source of every build given to players is published here. Some of SixM is ported from [GotTwoApples](https://github.com/TideOPL/GotTwoApples) by TideOPL. Empty-world HUD layouts also draw on [KeepMyHUD](https://github.com/neocromicon/KeepMyHUD) by neocromicon (MIT). All [third-party notices](docs/dev/attribution.md) and [credits](docs/CREDITS.md).
 
 GameRoo is independent and is not affiliated with Rockstar Games, Take-Two Interactive or FiveM.
