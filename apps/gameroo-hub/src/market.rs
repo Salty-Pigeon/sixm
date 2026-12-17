@@ -341,6 +341,13 @@ impl Db {
         self.mk_run("UPDATE mk_creators SET ready = ?2, updated = ?3 WHERE user_id = ?1", params![user, ready as i64, at as i64]).map(drop)
     }
 
+    /// What the hub keeps of a payment to `seller`. A staff member's addons
+    /// and jobs are the hub's own: all of it stays in the hub's Stripe
+    /// account, with no fee to take and nothing to pay out.
+    fn mk_fee(&self, seller: i64, rules: &Rules) -> Result<i64, Fail> {
+        Ok(if self.user(seller)?.is_some_and(|u| staff(&u)) { 100 } else { rules.fee_percent })
+    }
+
     fn mk_ready(&self, user: i64) -> Result<bool, Fail> {
         Ok(self.mk_int("SELECT COALESCE(MAX(ready), 0) FROM mk_creators WHERE user_id = ?1", [user])? > 0)
     }
@@ -562,7 +569,7 @@ impl Db {
             "addon.save" => {
                 let (title, summary, description) = (text(v, "title", 3, 80)?, text(v, "summary", 10, 160)?, text(v, "description", 0, 8000)?);
                 let (cat, cost) = (category(v)?, price(v, "price", MAX_ADDON_PRICE, rules)?);
-                if cost > 0 && !self.mk_ready(me.id)? {
+                if cost > 0 && !staff(me) && !self.mk_ready(me.id)? {
                     return Err(Fail::new(400, Some("price"), "Set up payouts first (Account, Payouts), then you can charge for addons."));
                 }
                 if id == 0 {
@@ -703,7 +710,7 @@ impl Db {
                     return Err(no(403, "This is your own request."));
                 }
                 let cost = price(v, "price", MAX_JOB_PRICE, rules)?;
-                if cost > 0 && !self.mk_ready(me.id)? {
+                if cost > 0 && !staff(me) && !self.mk_ready(me.id)? {
                     return Err(Fail::new(400, Some("price"), "Set up payouts first (Account, Payouts), then you can apply for paid work."));
                 }
                 let days = n(v, "days");
@@ -748,7 +755,7 @@ impl Db {
                 let state = if cost > 0 { "unpaid" } else { "working" };
                 self.mk_run(
                     "INSERT INTO mk_jobs (request_id, application_id, client_id, creator_id, amount, fee_percent, state, created, paid_at, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?8)",
-                    params![n(&p, "request_id"), id, me.id, n(&p, "user_id"), cost, rules.fee_percent, state, now, (cost == 0).then_some(now)],
+                    params![n(&p, "request_id"), id, me.id, n(&p, "user_id"), cost, self.mk_fee(n(&p, "user_id"), rules)?, state, now, (cost == 0).then_some(now)],
                 )?;
                 let job = self.mk_id();
                 let mut done = Done { reply: json!({ "ok": true, "job": job }), ..Done::default() };
@@ -1240,9 +1247,10 @@ impl Db {
             ]);
         }
         let a = self.mk_addon(id)?;
+        let fee = self.mk_fee(n(&a, "user_id"), rules)?;
         let fresh = self.mk_run(
             "INSERT OR IGNORE INTO mk_purchases (addon_id, user_id, seller_id, amount, fee_percent, checkout, payment, state, created, release_at, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'paid', ?8, ?9, ?8)",
-            params![id, user, n(&a, "user_id"), amount, rules.fee_percent, checkout, payment, now, (at + REFUND_DAYS * DAY) as i64],
+            params![id, user, n(&a, "user_id"), amount, fee, checkout, payment, now, (at + REFUND_DAYS * DAY) as i64],
         )?;
         if fresh == 0 {
             return Ok(Vec::new());
@@ -1250,7 +1258,7 @@ impl Db {
         self.mk_run("UPDATE mk_addons SET got = got + 1 WHERE id = ?1", [id])?;
         Ok(vec![
             Note { to: user, subject: format!("Your receipt: \"{}\"", s(&a, "title")), text: format!("You bought \"{}\" for {}. Download it from its page or from Account, Purchases.\n\nYou can ask for a refund within {REFUND_DAYS} days.\n\nReference: {payment}", s(&a, "title"), usd(amount)) },
-            Note { to: n(&a, "user_id"), subject: format!("Sold: \"{}\"", s(&a, "title")), text: format!("Someone bought \"{}\" for {}. Your part is paid out after the {REFUND_DAYS}-day refund window.", s(&a, "title"), usd(amount)) },
+            Note { to: n(&a, "user_id"), subject: format!("Sold: \"{}\"", s(&a, "title")), text: format!("Someone bought \"{}\" for {}. {}", s(&a, "title"), usd(amount), if fee >= 100 { "It is a staff listing, so the payment stays in the hub's Stripe account.".to_owned() } else { format!("Your part is paid out after the {REFUND_DAYS}-day refund window.") }) },
         ])
     }
 
@@ -1632,5 +1640,43 @@ mod upload_tests {
         assert!(db.mk_scan_todo(5).unwrap().is_empty());
         db.mk_scan_forget(ver).unwrap();
         assert_eq!(db.mk_scan_todo(5).unwrap().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod staff_tests {
+    use super::*;
+
+    #[test]
+    fn a_staff_listing_needs_no_payouts_and_its_payment_stays_with_the_hub() {
+        let dir = std::env::temp_dir().join(format!("gameroo-market-test-house-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = Db::open(&dir.join("accounts.db")).unwrap();
+        let (maker, buyer, boss) = (db.create_user("Maker", "maker@example.com", "x", 1).unwrap(), db.create_user("Buyer", "buyer@example.com", "x", 1).unwrap(), db.create_user("Warden", "warden@example.com", "x", 1).unwrap());
+        db.set_role(boss.id, Role::Admin, 1).unwrap();
+        let boss = db.user(boss.id).unwrap().unwrap();
+        let rules = Rules { fee_percent: 20, paid: true, max_bytes: 1 << 40, free: None, reserve_bytes: 0 };
+        let draft = json!({ "title": "House pack", "summary": "Ten tuned drift cars.", "description": "", "category": "vehicle", "price": 1000 });
+        // A creator must set up payouts to charge; staff need not.
+        assert_eq!(db.mk_tx(|| db.mk_act(&maker, &rules, "addon.save", &draft, 1)).unwrap_err().field, Some("price"));
+        let id = n(&db.mk_tx(|| db.mk_act(&boss, &rules, "addon.save", &draft, 1)).unwrap().reply, "id");
+        let ver = db.mk_new_version(&boss, id, "1.0", "", &"a".repeat(64), 100, "house.zip", 2).unwrap();
+        db.mk_tx(|| db.mk_act(&boss, &rules, "staff.version", &json!({ "id": ver, "approve": true }), 3)).unwrap();
+        let notes = db.mk_paid("addon", id, buyer.id, 1000, "cs_1", "pi_1", &rules, 10).unwrap();
+        assert!(notes[1].text.contains("stays in the hub's Stripe account"), "{}", notes[1].text);
+        let row = db.mk_one("SELECT id, fee_percent FROM mk_purchases WHERE addon_id = ?1", [id]).unwrap().unwrap();
+        assert_eq!(n(&row, "fee_percent"), 100);
+        // Released: nothing is sent anywhere, and nothing waits on a payout account.
+        let plan = db.mk_settle_begin("purchase", n(&row, "id"), 0, 20).unwrap().unwrap();
+        assert_eq!((plan.refund, plan.pay), (0, 0));
+        // A refund still gives the buyer everything back.
+        assert_eq!(split(1000, 100, 100), (1000, 0, 0));
+        // A creator's sale pays the configured fee.
+        db.mk_set_account(maker.id, "acct_maker", 1).unwrap();
+        db.mk_set_ready(maker.id, true, 1).unwrap();
+        let theirs = n(&db.mk_tx(|| db.mk_act(&maker, &rules, "addon.save", &draft, 1)).unwrap().reply, "id");
+        db.mk_paid("addon", theirs, buyer.id, 1000, "cs_2", "pi_2", &rules, 10).unwrap();
+        assert_eq!(n(&db.mk_one("SELECT fee_percent FROM mk_purchases WHERE addon_id = ?1", [theirs]).unwrap().unwrap(), "fee_percent"), 20);
+        assert_eq!(split(1000, 0, 20), (0, 200, 800));
     }
 }

@@ -95,7 +95,7 @@ pub struct Addons {
 }
 
 fn default_fee() -> u32 {
-    10
+    20
 }
 
 fn default_reserve_gib() -> u64 {
