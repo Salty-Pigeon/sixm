@@ -73,7 +73,7 @@ pub struct Supporter {
     /// The tiers one gives.
     #[serde(default = "one")]
     pub tiers: u32,
-    /// The credits one gives.
+    /// The credits one gives on top (none unless set).
     #[serde(default = "default_credits")]
     pub credits: u64,
     /// Stripe's API (the tests put a stand-in here).
@@ -104,7 +104,7 @@ fn one() -> u32 {
     1
 }
 fn default_credits() -> u64 {
-    5000
+    0
 }
 fn default_stripe() -> String {
     "https://api.stripe.com".into()
@@ -310,7 +310,7 @@ mod tests {
         let mut paid: Config = toml::from_str(&format!("{good}{pay}")).unwrap();
         paid.check().unwrap();
         let s = paid.supporter.clone().unwrap();
-        assert_eq!((s.price_cents, s.currency.as_str(), s.tiers, s.credits, s.public_url.as_str()), (500, "usd", 1, 5000, "https://hub.example"));
+        assert_eq!((s.price_cents, s.currency.as_str(), s.tiers, s.credits, s.public_url.as_str()), (500, "usd", 1, 0, "https://hub.example"));
         assert!(!format!("{paid:?}").contains("sk_test_x") && !format!("{paid:?}").contains("whsec_x"), "the keys are never printed");
         let mut wrong: Config = toml::from_str(&format!("{good}{}", pay.replace("whsec_x", "sk_test_x"))).unwrap();
         assert!(wrong.check().is_err());

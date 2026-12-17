@@ -1,5 +1,4 @@
-//! The super admins' page (`/admin`): the game servers that are online, with
-//! a restart for each (`crate::orders`), and every account, its game progress,
+//! The super admins' page (`/admin`): every account, its game progress,
 //! disabling or enabling one, its role, and giving or taking credits. The page signs in with the account routes
 //! (`/v1/auth/login`) and asks `/v1/staff/...` with that session; only an
 //! account made a super admin (`gameroo-hub user promote <who>`) is answered.
@@ -22,7 +21,7 @@ use crate::auth::{accounts, blocking, signed_in};
 use crate::serve::{Class, Hub, error, reply};
 
 /// The signed-in super admin; 401 or 403 otherwise.
-pub(crate) async fn super_admin(hub: &Arc<Hub>, headers: &HeaderMap) -> Result<User, Response> {
+async fn super_admin(hub: &Arc<Hub>, headers: &HeaderMap) -> Result<User, Response> {
     let (u, _) = signed_in(hub, headers).await?;
     if !u.super_admin {
         return Err(error(StatusCode::FORBIDDEN, "This account isn't a super admin."));
@@ -287,9 +286,6 @@ select:focus{outline:none;border-color:#f5c518}
 button.small{padding:3px 8px;font-size:12px;margin-left:6px}
 .legend{font-size:13px;margin:0 0 14px}
 h2{margin:36px 0 10px;font-size:24px;letter-spacing:1px;text-transform:uppercase;color:#f5c518}
-h2.first{margin-top:8px}
-td.acts{white-space:nowrap;text-align:right}
-td.acts button{margin-left:6px}
 .modes label{display:inline-flex;gap:4px;align-items:center;margin-right:10px;text-transform:none;letter-spacing:0;font-size:14px;color:#e8e8e8;white-space:nowrap}
 .modes input{width:auto}
 .score{font-weight:700}
@@ -306,12 +302,6 @@ td.acts button{margin-left:6px}
 <section id="list" hidden>
 <div class="bar"><input id="filter" placeholder="Filter by name or email"><span id="count" class="muted"></span><button id="refresh" class="ghost" type="button">Refresh</button><button id="out" class="ghost" type="button">Sign out</button></div>
 <div id="lerr" class="bad"></div>
-<h2 class="first">Servers</h2>
-<p class="legend muted">The game servers online now. <b>Restart</b> tells the players, counts 30 seconds down and starts the server again; their games reconnect by themselves. <b>Now</b> skips the countdown, <b>Cancel</b> calls a countdown off. <b>GameRoo</b> starts only the gamemode again: the game under way ends, nobody is disconnected. A server has an order within a few seconds.</p>
-<div id="serr" class="bad"></div><div id="sok" class="muted"></div>
-<table><thead><tr><th>Server</th><th>Address</th><th class="num">Players</th><th class="num">Queue</th><th>Who is on</th><th></th></tr></thead><tbody id="srows"></tbody></table>
-<p id="snone" class="muted" hidden>No server is online.</p>
-<h2>Accounts</h2>
 <p class="legend muted">Roles: <b>Player</b>. <b>Map maker</b> publishes maps from Forge. <b>Admin</b> also an admin on every official server. <b>Super admin</b> also this page. Credits given here reach a player in a game when their server next saves.</p>
 <table><thead><tr><th>#</th><th>Name</th><th>Email</th><th>Role</th><th class="num">Level</th><th class="num">Tier</th><th class="num">Credits</th><th class="num">Games</th><th class="num">Wins</th><th class="num">PCs</th><th>Joined</th><th>Last seen</th><th></th></tr></thead><tbody id="rows"></tbody></table>
 <h2>Community maps</h2>
@@ -533,54 +523,6 @@ function drawCommunity() {
   }
 }
 
-const ORDERS = [
-  ["restart", "Restart", "", (n) => "Restart " + n + "? Its players are told, it counts 30 seconds down, and their games reconnect by themselves."],
-  ["restart_now", "Now", "ghost small", (n) => "Restart " + n + " at once, with no countdown? Everyone on it is disconnected for a moment."],
-  ["restart_cancel", "Cancel", "ghost small", null],
-  ["restart_gameroo", "GameRoo", "ghost small", (n) => "Start the GameRoo gamemode on " + n + " again? The game under way ends for everyone on it."],
-];
-
-function drawServers(list) {
-  const rows = $("srows");
-  rows.replaceChildren();
-  $("snone").hidden = list.length > 0;
-  for (const s of list) {
-    const tr = document.createElement("tr");
-    cell(tr, s.name);
-    cell(tr, s.join || s.address);
-    const players = Array.isArray(s.players) ? s.players : [];
-    cell(tr, players.length + (s.max_players ? " / " + s.max_players : ""), "num");
-    cell(tr, s.queued || 0, "num");
-    cell(tr, players.join(", ") || "nobody");
-    const act = cell(tr, "", "acts");
-    for (const [word, label, cls, ask] of ORDERS) {
-      const b = document.createElement("button");
-      b.type = "button";
-      if (cls) b.className = cls;
-      b.textContent = label;
-      b.addEventListener("click", async () => {
-        if (ask && !confirm(ask(s.name))) return;
-        b.disabled = true;
-        $("serr").textContent = ""; $("sok").textContent = "";
-        try {
-          await api("POST", "/v1/staff/servers/" + encodeURIComponent(s.key) + "/order", { order: word });
-          $("sok").textContent = s.name + ": " + label.toLowerCase() + " ordered. The server has it within a few seconds.";
-        } catch (e) { $("serr").textContent = s.name + ": " + e.message; }
-        finally { b.disabled = false; }
-      });
-      act.appendChild(b);
-    }
-    rows.appendChild(tr);
-  }
-}
-
-async function loadServers() {
-  if (!token() || $("list").hidden) return;
-  try { drawServers((await api("GET", "/v1/servers")).servers || []); }
-  catch (e) { $("serr").textContent = e.message; }
-}
-setInterval(loadServers, 10000);
-
 async function loadCommunity() {
   $("cerr").textContent = "";
   try {
@@ -602,7 +544,6 @@ async function load() {
     users = data.users || [];
     show(true);
     draw();
-    loadServers();
     loadCommunity();
   } catch (e) {
     if (e.status === 401 || e.status === 403) { await signOut(); $("err").textContent = e.status === 403 ? e.message : ""; }
@@ -615,7 +556,6 @@ async function signOut() {
   sessionStorage.removeItem(KEY);
   users = [];
   $("rows").replaceChildren();
-  $("srows").replaceChildren();
   $("crows").replaceChildren();
   $("who").textContent = "";
   show(false);

@@ -177,9 +177,6 @@ struct Args {
     /// List it twice: free roam and story mode, each with its own players.
     #[arg(long)]
     list_story: bool,
-    /// Listed on a GameRoo hub: don't do what its super admins order of this server on its admin page (a restart).
-    #[arg(long)]
-    no_hub_orders: bool,
     /// The name it is listed under.
     #[arg(long, default_value = "a sixm server")]
     name: String,
@@ -592,7 +589,7 @@ fn main() {
                 args.max_players,
                 builds,
                 world,
-                (site, to, hub, !args.no_hub_orders),
+                (site, to, hub),
                 who,
                 cert,
                 (dir, admins, admin_tag),
@@ -1033,7 +1030,7 @@ fn serve(
     max_players: usize,
     builds: BuildPolicy,
     world: World,
-    (site, mut to, hub, hub_orders): (String, ToList, Option<String>, bool),
+    (site, mut to, hub): (String, ToList, Option<String>),
     (who, public, open_port, introduce, config_path, config_explicit): (
         Option<reach::Who>,
         Option<String>,
@@ -1117,17 +1114,8 @@ fn serve(
             },
             None => None,
         };
-        // Typed lines, read on a thread of their own (stdin blocks). What a
-        // hub's super admins order of this server comes the same way.
-        let (tx, mut lines) = tokio::sync::mpsc::unbounded_channel::<String>();
         // The hub's queue for this server, for as long as it runs.
-        let _queue = hub.as_ref().and_then(|h| {
-            let order: Option<Box<dyn Fn(&'static str) + Send>> = hub_orders.then(|| {
-                let tx = tx.clone();
-                Box::new(move |line: &'static str| drop(tx.send(line.to_owned()))) as Box<dyn Fn(&'static str) + Send>
-            });
-            Identity::from_pkcs8(to.identity.pkcs8()).ok().map(|id| queue::start(h, id, server.handle(), order, |line| println!("{} {line}", stamp())))
-        });
+        let _queue = hub.as_ref().and_then(|h| Identity::from_pkcs8(to.identity.pkcs8()).ok().map(|id| queue::start(h, id, server.handle(), |line| println!("{} {line}", stamp()))));
         let check_dir = resource_dir.clone();
         let mut checking: Option<tokio::task::JoinHandle<()>> = None;
         let settings = config::read(&config_path, config_explicit)
@@ -1187,6 +1175,8 @@ fn serve(
         let mut beats = tokio::time::interval(larp_net::list::HEARTBEAT_EVERY);
         let mut weather_beat = tokio::time::interval(Duration::from_secs(15));
         let mut console = true;
+        // Typed lines, read on a thread of their own (stdin blocks).
+        let (tx, mut lines) = tokio::sync::mpsc::unbounded_channel::<String>();
         std::thread::spawn(move || {
             for line in std::io::stdin().lines().map_while(Result::ok) {
                 if tx.send(line).is_err() {
