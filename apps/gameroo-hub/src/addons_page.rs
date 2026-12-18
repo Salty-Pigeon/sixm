@@ -4,7 +4,7 @@
 //! `/v1/market/...`, and puts what people wrote on the page as text, never
 //! as HTML.
 
-use crate::page::escape;
+use crate::page::{COMMON, escape, navigation};
 
 const STYLE: &str = include_str!("../assets/addons/site.css");
 pub const JS: &str = include_str!("../assets/addons/site.js");
@@ -32,14 +32,15 @@ const SVG: &str = "viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" fill=\"none\
 
 /// The page: a frame the script fills. `hub_url`: the hub's own site, if known.
 pub fn html(name: &str, hub_url: &str) -> String {
+    let nav = navigation(name, hub_url, Some("#/"), true, "");
     let name = escape(name);
     let home = if hub_url.is_empty() { String::new() } else { format!(" <a href=\"{}\">{name} home</a>", escape(hub_url)) };
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
 <meta name=\"description\" content=\"Gamemodes, maps, vehicles and scripts for {name} servers, made by the community. Free and paid.\">\
-<meta name=\"theme-color\" content=\"#0e1014\"><title>{name} Addons</title><style>{STYLE}</style></head><body>\
+<meta name=\"theme-color\" content=\"#0e1014\"><title>{name} Addons</title><style>{COMMON}{STYLE}</style></head><body>\
 <a class=\"btn sm skip\" id=\"skip\" href=\"#/\">Skip to the page</a>\
-<header><div class=\"bar\"><a class=\"brand\" href=\"#/\"><span class=\"mark\"><svg {SVG}><path d=\"M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9\"/></svg></span><span>{name} <b>Addons</b></span></a>\
+{nav}<header><div class=\"bar\"><a class=\"brand\" href=\"#/\"><span class=\"mark\"><svg {SVG}><path d=\"M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9\"/></svg></span><span>Marketplace</span></a>\
 <form class=\"find\" id=\"find\" role=\"search\"><svg {SVG}><path d=\"M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4\"/></svg>\
 <input id=\"q\" type=\"search\" placeholder=\"Search addons\" aria-label=\"Search addons\" autocomplete=\"off\"></form>\
 <nav id=\"nav\" aria-label=\"Main\"></nav><div id=\"side\"></div></div></header>\
@@ -58,15 +59,16 @@ mod tests {
     #[test]
     fn the_page_escapes_its_name_and_loads_only_its_script() {
         let page = html("Roo <b>", "https://hub.example/?a=\"b\"");
-        assert!(page.contains("Roo &lt;b&gt; <b>Addons</b>") && !page.contains("Roo <b>"));
+        assert!(page.contains("Roo &lt;b&gt; Addons</title>") && !page.contains("Roo <b>"));
         assert!(page.contains("href=\"https://hub.example/?a=&quot;b&quot;\""));
         assert_eq!(page.matches("<script").count(), 1);
         assert!(page.contains("<script src=\"/addons.js\"></script>"));
         // Nothing people wrote is ever put on the page as HTML.
         assert!(!JS.contains("innerHTML") && !JS.contains("document.write") && !JS.contains("eval(") && !JS.contains("insertAdjacentHTML"));
         // The style can't fetch anything but the site's own fonts.
-        assert_eq!(STYLE.matches("url(").count(), 2);
-        assert!(!STYLE.contains("</style") && !STYLE.contains("@import"));
+        let style = format!("{COMMON}{STYLE}");
+        assert_eq!(style.matches("url(").count(), 2);
+        assert!(!style.contains("</style") && !style.contains("@import"));
     }
 
     /// Every help page is JSON of the shape the script draws, and its links

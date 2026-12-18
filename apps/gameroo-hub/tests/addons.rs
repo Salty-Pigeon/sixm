@@ -550,7 +550,19 @@ fn an_addon_is_sold_and_paid_out_and_a_job_is_paid_out() {
     // The site: on its own address at `/`, and at `/addons` anywhere.
     let (s, page) = hub.send("GET", "/", None, &[("Host", "addons.example".to_owned())], b"");
     assert!(s == 200 && String::from_utf8_lossy(&page).contains("/addons.js"), "the marketplace's address shows the marketplace");
-    assert!(!String::from_utf8_lossy(&hub.send("GET", "/", None, &[], b"").1).contains("/addons.js"), "the hub's own page is untouched");
+    let home = String::from_utf8(hub.send("GET", "/", None, &[], b"").1).unwrap();
+    assert!(home.contains("href=\"https://addons.example/\"") && home.contains("Browse addons"));
+    assert!(!home.contains("/addons.js"));
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .build()
+        .into();
+    let visit = agent
+        .get(format!("{}/addons?from=launcher", hub.url))
+        .call()
+        .unwrap();
+    assert_eq!(visit.status(), 303);
+    assert_eq!(visit.headers()["location"], "https://addons.example/");
     assert_eq!(hub.send("GET", "/addons.js", None, &[], b"").0, 200);
     // The site's own typefaces and help pages.
     let (s, font) = hub.send("GET", "/addons-font/sora.woff2", None, &[], b"");

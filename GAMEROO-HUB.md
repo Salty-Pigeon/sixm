@@ -9,6 +9,15 @@ One small web service that the GameRoo launcher talks to. It does these things:
 
 It lives in `apps/gameroo-hub`, a single binary. `crates/gameroo-channel` holds the format both sides share.
 
+## Design principles for the Hub, Addons and launcher
+
+- Lead with the next action. On the homepage that is downloading the launcher. Keep browsing addons visible alongside it. On a phone, put the download first. In the launcher, keep Play primary and open Addons in the browser.
+- Keep the same wordmark and order for Hub and Addons. Mark the active destination with an underline and `aria-current`. Keep search, requests and selling inside the marketplace.
+- Use gold for the primary action, selection and focus. Use text alongside status colors. Use an 8 px spacing scale and align section edges. The web uses Sora headings and Manrope body text. The launcher keeps its native type and control sizes.
+- Keep the unsigned download warning visible. Put the checksum, scan and source links under **Verify this download**. Keep the download and marketplace links usable without scripts.
+- The web palette and navigation live in `apps/gameroo-hub/assets/common.css`. Match the launcher's color constants in `apps/sixm-launcher/src/gui.rs` when changing them. Check keyboard focus, long account names and widths from 320 px to desktop.
+- The homepage uses `addons.public_url` when enabled. The launcher opens `/addons?from=launcher` on its own hub, which redirects to the same marketplace or back home when disabled. The marketplace uses the email or supporter public URL for its Hub link when available.
+
 ## Trust: the release key signs everything that matters
 
 The hub is online, so it can be broken into. The release key is not: it is

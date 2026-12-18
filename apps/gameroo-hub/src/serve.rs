@@ -596,7 +596,19 @@ async fn front(State(hub): Shared, ConnectInfo(peer): Peer, headers: HeaderMap) 
     let accounts = hub.config.accounts.then_some(hub.config.registration_open);
     let manifest = stable.as_ref().map(|(m, _)| m);
     let queued = |key: &str| hub.queue.counts(key).queued;
-    let html = page::front(&hub.config.name, manifest, &hub.listings(), &queued, accounts, hub.config.email.is_some(), hub.config.source.as_deref());
+    let html = page::front(
+        &hub.config.name,
+        manifest,
+        &hub.listings(),
+        &queued,
+        accounts,
+        hub.config.email.is_some(),
+        hub.config.source.as_deref(),
+        hub.config
+            .addons
+            .as_ref()
+            .map(|site| site.public_url.as_str()),
+    );
     page::secured(axum::response::Html(html).into_response(), &manifest.map(page::ping_origins).unwrap_or_default())
 }
 

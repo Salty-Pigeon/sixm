@@ -33,19 +33,19 @@ use crate::hub::live::{self, Card, Ping, Status};
 use crate::hub::worker::Hub;
 use crate::hub::{self as hubs, LauncherUpdate, selfupdate};
 
-// GameRoo's tokens (resources/gameroo/ui/hub.css).
+// Keep the main colors in sync with apps/gameroo-hub/assets/common.css.
 const ACCENT: Color32 = Color32::from_rgb(0xff, 0xcb, 0x1f);
-const ON_ACCENT: Color32 = Color32::from_rgb(0x0b, 0x0b, 0x0c);
-const BG: Color32 = Color32::from_rgb(0x0b, 0x0b, 0x0c);
-const PANEL: Color32 = Color32::from_rgb(0x11, 0x12, 0x14);
-const CARD: Color32 = Color32::from_rgb(0x16, 0x17, 0x1a);
-const CARD_HOVER: Color32 = Color32::from_rgb(0x1d, 0x1e, 0x22);
-const RAISED: Color32 = Color32::from_rgb(0x24, 0x25, 0x2a);
-const LINE: Color32 = Color32::from_rgb(0x22, 0x23, 0x26);
-const LINE_STRONG: Color32 = Color32::from_rgb(0x34, 0x35, 0x39);
-const TEXT: Color32 = Color32::from_rgb(0xe9, 0xe8, 0xe4);
-const MUTED: Color32 = Color32::from_rgb(0x8b, 0x8b, 0x91);
-const FAINT: Color32 = Color32::from_rgb(0x5c, 0x5c, 0x63);
+const ON_ACCENT: Color32 = Color32::from_rgb(0x14, 0x15, 0x1a);
+const BG: Color32 = Color32::from_rgb(0x0e, 0x10, 0x14);
+const PANEL: Color32 = Color32::from_rgb(0x12, 0x15, 0x1b);
+const CARD: Color32 = Color32::from_rgb(0x17, 0x1a, 0x21);
+const CARD_HOVER: Color32 = Color32::from_rgb(0x20, 0x24, 0x2d);
+const RAISED: Color32 = Color32::from_rgb(0x26, 0x2b, 0x35);
+const LINE: Color32 = Color32::from_rgb(0x2b, 0x30, 0x3b);
+const LINE_STRONG: Color32 = Color32::from_rgb(0x3d, 0x43, 0x52);
+const TEXT: Color32 = Color32::from_rgb(0xf1, 0xf2, 0xf4);
+const MUTED: Color32 = Color32::from_rgb(0xa9, 0xaf, 0xbc);
+const FAINT: Color32 = Color32::from_rgb(0x8d, 0x94, 0xa3);
 const GOOD: Color32 = Color32::from_rgb(0x3d, 0xdc, 0x84);
 const WARN: Color32 = Color32::from_rgb(0xff, 0x9f, 0x1a);
 const BAD: Color32 = Color32::from_rgb(0xff, 0x4d, 0x4d);
@@ -2077,6 +2077,9 @@ impl App {
                     .on_hover_text("Checks the server list and updates");
                 if b.clicked() {
                     acts.push(Act::CheckUpdates);
+                }
+                if ui.add(ghost("Browse addons")).on_hover_text("Open the GameRoo marketplace in your browser").clicked() {
+                    acts.push(Act::OpenUrl(format!("{}/addons?from=launcher", h.url)));
                 }
             });
         });
