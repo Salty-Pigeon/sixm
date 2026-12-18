@@ -923,21 +923,59 @@ pub fn aim(m: &Mod, owner: &str, max: f32) -> Option<Aim> {
     Some(Aim { entity: g, at, normal, model, id, object })
 }
 
-// Only accept a single map part at the hit. Its origin can be several
-// metres away from the surface, so use the surface for the hide sphere.
-fn world_part(m: &Mod, owner: &str, max: f32) -> Option<(crate::map_parts::Part, Aim, Option<Vector3>)> {
-    let hit = aim(m, owner, max)?;
+const HIDE_RADIUS: f32 = 0.15;
+
+// A model hide affects every instance of that model inside its sphere.
+// Count all of them, even if only one has the usual map-part kind.
+fn pick_part(parts: &[crate::map_parts::Part], model: Option<u64>, object: bool) -> Result<Option<crate::map_parts::Part>, &'static str> {
+    let mut matches = parts.iter().filter(|p| match model {
+        Some(key) => p.model == key,
+        None => p.kind == 12,
+    });
+    let Some(part) = matches.next() else { return Ok(None) };
+    if matches.next().is_some() || (model.is_none() && parts.iter().filter(|p| p.model == part.model).count() > 1) {
+        return Err("ambiguous");
+    }
+    Ok((part.kind == 12 || (object && model.is_some())).then_some(*part))
+}
+
+struct WorldPart {
+    model: u64,
+    hit: [f32; 3],
+    hide: [f32; 3],
+    pos: [f32; 3],
+    rot: Option<Vector3>,
+}
+
+fn world_part(m: &Mod, owner: &str, max: f32) -> Result<WorldPart, &'static str> {
+    let hit = aim(m, owner, max).ok_or("miss")?;
     if hit.object == Some(false) || (hit.entity.is_some() && prop_of(hit.entity).is_some()) {
-        return None;
+        return Err("protected");
     }
-    let parts = crate::map_parts::near(hit.at, 0.15)?;
-    let mut matches = parts.into_iter().filter(|p| p.kind == 12 && hit.model.is_none_or(|model| model == p.model));
-    let part = matches.next()?;
-    if matches.next().is_some() {
-        return None;
+    let object = hit.object == Some(true) && hit.model.is_some();
+    if object && m.call(n::IS_ENTITY_A_MISSION_ENTITY, &Args::new().guid(hit.entity)).is_none_or(|r| r.bool()) {
+        return Err("protected");
     }
+    let origin = object.then(|| game::coords(m, hit.entity)).flatten().map(|v| [v.x, v.y, v.z])
+        .filter(|p| crate::map_parts::dist(*p, hit.at) <= 300.0);
+    // The collision surface and the map geometry can disagree. Retry at
+    // the sampled object's pivot, keeping the actual ray hit for picking.
+    let (part, hide) = resolve_part(hit.at, hit.model, origin, object, crate::map_parts::near)?;
     let rot = hit.model.and_then(|_| world::rotation(m, hit.entity));
-    Some((part, hit, rot))
+    Ok(WorldPart { model: part.model, hit: hit.at, hide, pos: origin.or(part.pos).unwrap_or(hit.at), rot })
+}
+
+fn resolve_part(
+    at: [f32; 3], model: Option<u64>, origin: Option<[f32; 3]>, object: bool,
+    mut near: impl FnMut([f32; 3], f32) -> Option<Vec<crate::map_parts::Part>>,
+) -> Result<(crate::map_parts::Part, [f32; 3]), &'static str> {
+    for center in std::iter::once(at).chain(origin.filter(|p| object && model.is_some() && *p != at)) {
+        let parts = near(center, HIDE_RADIUS).ok_or("unsupported")?;
+        if let Some(part) = pick_part(&parts, model, object)? {
+            return Ok((part, center));
+        }
+    }
+    Err("no_part")
 }
 
 /// Longest `props.ray` (m).
@@ -1478,15 +1516,19 @@ pub fn register(vm: &sixm_script::Vm, m: &Mod, owner: &str) -> Result<(), String
     })?;
     let (mm, o) = (m.clone(), owner.to_owned());
     vm.function("props", "world_part", move |lua, max: Option<f64>| {
-        let Some((part, hit, rot)) = world_part(&mm, &o, max.unwrap_or(100.0) as f32) else { return Ok(Value::Nil) };
+        let part = match world_part(&mm, &o, max.unwrap_or(100.0) as f32) {
+            Ok(p) => p,
+            Err(reason) => return (Value::Nil, reason).into_lua_multi(lua),
+        };
         let t = lua.create_table()?;
         t.set("model", format!("{:016x}", part.model))?;
-        t.set("hit", lua.create_sequence_from(hit.at)?)?;
-        t.set("pos", lua.create_sequence_from(part.pos.unwrap_or(hit.at))?)?;
-        if let Some(r) = rot {
+        t.set("hit", lua.create_sequence_from(part.hit)?)?;
+        t.set("hide", lua.create_sequence_from(part.hide)?)?;
+        t.set("pos", lua.create_sequence_from(part.pos)?)?;
+        if let Some(r) = part.rot {
             t.set("rot", lua.create_sequence_from([r.x, r.y, r.z])?)?;
         }
-        Ok(Value::Table(t))
+        t.into_lua_multi(lua)
     })?;
     let o = owner.to_owned();
     vm.function("props", "world_hide", move |_, (id, hex, pos): (f64, Option<String>, Option<[f32; 3]>)| {
@@ -1494,7 +1536,7 @@ pub fn register(vm: &sixm_script::Vm, m: &Mod, owner: &str) -> Result<(), String
         let spec = match (hex, pos) {
             (None, None) => None,
             (Some(hex), Some(pos)) if pos.iter().all(|v| v.is_finite() && v.abs() <= LIMIT as f32) => {
-                Some(crate::map_objects::HideSpec { model: model_arg(&hex)?, pos, radius: 0.15 })
+                Some(crate::map_objects::HideSpec { model: model_arg(&hex)?, pos, radius: HIDE_RADIUS })
             }
             _ => return Ok(false),
         };
@@ -1559,6 +1601,30 @@ pub fn register(vm: &sixm_script::Vm, m: &Mod, owner: &str) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sampled_objects_use_the_exact_model_and_a_verified_hide_sphere() {
+        use crate::map_parts::Part;
+        let at = [1., 2., 3.];
+        let origin = [1., 2., 1.];
+        let sample = Part { model: 42, kind: 7, pos: Some(origin) };
+        let other = Part { model: 43, kind: 12, pos: None };
+        let found = resolve_part(at, Some(42), Some(origin), true, |p, radius| {
+            assert_eq!(radius, HIDE_RADIUS);
+            Some(if p == at { vec![other] } else { vec![sample, other] })
+        });
+        assert_eq!(found, Ok((sample, origin)));
+        assert_eq!(pick_part(&[sample], Some(42), false), Ok(None));
+        assert_eq!(pick_part(&[sample], None, true), Ok(None));
+        assert_eq!(pick_part(&[sample, other], None, false), Ok(Some(other)));
+        assert_eq!(resolve_part(at, Some(42), Some(origin), true, |_, _| None), Err("unsupported"));
+        assert_eq!(resolve_part(at, Some(42), Some(origin), true, |_, _| Some(vec![other])), Err("no_part"));
+        let duplicate = Part { kind: 12, ..sample };
+        assert_eq!(resolve_part(at, Some(42), Some(origin), true, |p, _| {
+            assert_eq!(p, at);
+            Some(vec![sample, duplicate])
+        }), Err("ambiguous"));
+    }
 
     fn spec_fields() -> Fields {
         Fields { model: Some("a71a14de62abc578".into()), x: Some(1.0), y: Some(2.0), z: Some(3.0), ..Fields::default() }
