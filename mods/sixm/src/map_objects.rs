@@ -96,6 +96,8 @@ pub(crate) struct HideSpec {
 }
 
 struct Hide {
+    // Map files have no key. Zero queues a script hide for withdrawal.
+    key: Option<u32>,
     owner: String,
     generation: u64,
     spec: HideSpec,
@@ -290,7 +292,7 @@ pub fn load<'a>(m: &Mod, owner: &str, files: impl IntoIterator<Item = (&'a Strin
         if !hides.is_empty() {
             m.log(&format!("map objects: [{owner}] {} hides", hides.len()));
         }
-        p.hides.extend(hides.into_iter().map(|spec| Hide { owner: owner.to_owned(), generation, spec, made: None }));
+        p.hides.extend(hides.into_iter().map(|spec| Hide { key: None, owner: owner.to_owned(), generation, spec, made: None }));
         let room = ALL.saturating_sub(p.entries.iter().filter(|e| !leaves(&p.leaving, &e.owner, e.generation)).count());
         if specs.len() > room {
             m.log(&format!("map objects: [{owner}] {} entries over this game's limit are left out", specs.len() - room));
@@ -322,6 +324,46 @@ fn retire(p: &mut Placer, owner: &str) {
             p.leaving.push((owner.to_owned(), g));
         }
     }
+}
+
+fn change_hide(p: &mut Placer, owner: &str, key: u32, spec: Option<HideSpec>) -> bool {
+    let old = p.hides.iter().position(|h| h.owner == owner && h.key == Some(key) && !leaves(&p.leaving, owner, h.generation));
+    if let Some(i) = old {
+        if Some(p.hides[i].spec) == spec {
+            return true;
+        }
+    }
+    if spec.is_some() && old.is_none() && p.hides.iter().filter(|h| h.key != Some(0) && !leaves(&p.leaving, &h.owner, h.generation)).count() >= HIDES_MAX {
+        return false;
+    }
+    if let Some(i) = old {
+        if p.hides[i].made.is_some() {
+            p.hides[i].key = Some(0);
+        } else {
+            p.hides.swap_remove(i);
+        }
+    }
+    if let Some(spec) = spec {
+        p.generations += 1;
+        p.hides.push(Hide { key: Some(key), owner: owner.to_owned(), generation: p.generations, spec, made: None });
+    }
+    true
+}
+
+pub(crate) fn script_hide(owner: &str, key: u32, spec: Option<HideSpec>) -> bool {
+    with(|p| change_hide(p, owner, key, spec))
+}
+
+pub(crate) fn clear_script_hides(owner: &str) {
+    with(|p| {
+        p.hides.retain_mut(|h| {
+            if h.owner == owner && h.key.is_some() {
+                h.key = Some(0);
+                return h.made.is_some();
+            }
+            true
+        });
+    });
 }
 
 /// A resource stops or fails to start: its objects go at the next look.
@@ -505,7 +547,7 @@ fn look(m: &Mod, p: &mut Placer, now: Instant) {
     let mut budget = HIDE_A_LOOK;
     let leaving = p.leaving.clone();
     p.hides.retain(|h| {
-        if !leaves(&leaving, &h.owner, h.generation) {
+        if h.key != Some(0) && !leaves(&leaving, &h.owner, h.generation) {
             return true;
         }
         if h.made.is_some() {
@@ -747,6 +789,22 @@ pub fn status() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_hides_are_keyed_per_resource() {
+        let mut p = Placer::default();
+        let s = HideSpec { pos: [1.0; 3], model: 1, radius: 0.15 };
+        for owner in ["a", "a", "b"] {
+            assert!(change_hide(&mut p, owner, 1, Some(s)));
+        }
+        assert_eq!(p.hides.len(), 2);
+        p.hides[0].made = Some(Instant::now());
+        assert!(change_hide(&mut p, "a", 1, None));
+        assert_eq!(p.hides[0].key, Some(0));
+        assert_eq!(p.hides[1].key, Some(1));
+        assert!(change_hide(&mut p, "b", 1, None));
+        assert_eq!(p.hides.len(), 1);
+    }
 
     const ONE: &str = r#"{"version":1,"objects":[{"model":"0x29d36e3922988b3d","pos":[10,20,30],"rotation":[0,0,90],"solid":true,"frozen":true,"distance":150}],"hide":[{"model":"0x2222222222222222","pos":[1,2,3],"radius":1}]}"#;
 

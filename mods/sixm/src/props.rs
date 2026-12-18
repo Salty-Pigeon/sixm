@@ -816,6 +816,7 @@ pub fn remove(m: &Mod, owner: &str, id: u32) -> bool {
 
 /// `props.clear()`: all of `owner`'s; its radius stays.
 pub fn clear(m: &Mod, owner: &str) {
+    crate::map_objects::clear_script_hides(owner);
     with(|p| {
         let Some(o) = p.owners.get_mut(owner) else { return };
         for prop in std::mem::take(&mut o.props).into_values() {
@@ -866,6 +867,7 @@ pub fn stream(owner: &str, metres: f64) -> Result<(), String> {
 /// What `props.aim` found.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Aim {
+    entity: Guid,
     pub at: [f32; 3],
     pub normal: [f32; 3],
     pub model: Option<u64>,
@@ -918,7 +920,24 @@ pub fn aim(m: &Mod, owner: &str, max: f32) -> Option<Aim> {
     } else {
         (None, None, None)
     };
-    Some(Aim { at, normal, model, id, object })
+    Some(Aim { entity: g, at, normal, model, id, object })
+}
+
+// Only accept a single map part at the hit. Its origin can be several
+// metres away from the surface, so use the surface for the hide sphere.
+fn world_part(m: &Mod, owner: &str, max: f32) -> Option<(crate::map_parts::Part, Aim, Option<Vector3>)> {
+    let hit = aim(m, owner, max)?;
+    if hit.object == Some(false) || (hit.entity.is_some() && prop_of(hit.entity).is_some()) {
+        return None;
+    }
+    let parts = crate::map_parts::near(hit.at, 0.15)?;
+    let mut matches = parts.into_iter().filter(|p| p.kind == 12 && hit.model.is_none_or(|model| model == p.model));
+    let part = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let rot = hit.model.and_then(|_| world::rotation(m, hit.entity));
+    Some((part, hit, rot))
 }
 
 /// Longest `props.ray` (m).
@@ -1456,6 +1475,30 @@ pub fn register(vm: &sixm_script::Vm, m: &Mod, owner: &str) -> Result<(), String
         t.set("id", a.id)?;
         t.set("object", a.object)?;
         Ok(Value::Table(t))
+    })?;
+    let (mm, o) = (m.clone(), owner.to_owned());
+    vm.function("props", "world_part", move |lua, max: Option<f64>| {
+        let Some((part, hit, rot)) = world_part(&mm, &o, max.unwrap_or(100.0) as f32) else { return Ok(Value::Nil) };
+        let t = lua.create_table()?;
+        t.set("model", format!("{:016x}", part.model))?;
+        t.set("hit", lua.create_sequence_from(hit.at)?)?;
+        t.set("pos", lua.create_sequence_from(part.pos.unwrap_or(hit.at))?)?;
+        if let Some(r) = rot {
+            t.set("rot", lua.create_sequence_from([r.x, r.y, r.z])?)?;
+        }
+        Ok(Value::Table(t))
+    })?;
+    let o = owner.to_owned();
+    vm.function("props", "world_hide", move |_, (id, hex, pos): (f64, Option<String>, Option<[f32; 3]>)| {
+        let Some(key) = prop_id(id) else { return Ok(false) };
+        let spec = match (hex, pos) {
+            (None, None) => None,
+            (Some(hex), Some(pos)) if pos.iter().all(|v| v.is_finite() && v.abs() <= LIMIT as f32) => {
+                Some(crate::map_objects::HideSpec { model: model_arg(&hex)?, pos, radius: 0.15 })
+            }
+            _ => return Ok(false),
+        };
+        Ok(crate::map_objects::script_hide(&o, key, spec))
     })?;
     let (mm, o) = (m.clone(), owner.to_owned());
     vm.function("props", "carry", move |_, (id, x, y, z): (Option<f64>, Option<f64>, Option<f64>, Option<f64>)| {

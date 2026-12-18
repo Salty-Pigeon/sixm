@@ -77,8 +77,9 @@ def api_functions():
     names = set()
     for path in ("apps/sixm-server/src/resources.rs", "apps/sixm-server/src/resources/doors.rs",
                  "mods/sixm/src/resources.rs", "mods/sixm/src/ipl_test.rs", "crates/sixm-script/src/lib.rs",
-                 "apps/sixm-server/src/resources/maps.rs"):
-        src = read(path).split("#[cfg(test)]", 1)[0]
+                 "apps/sixm-server/src/resources/maps.rs", "mods/sixm/src/props.rs"):
+        # props.rs has a test module before its script bindings.
+        src = block(read(path), r"^pub fn register\(") if path.endswith("/props.rs") else read(path).split("#[cfg(test)]", 1)[0]
         for table, fn in re.findall(r'\b(?:vm|self)\.function\(\s*"([\w]*)"\s*,\s*"(\w+)"', src):
             if not table.startswith("__"):
                 names.add(f"{table}.{fn}" if table else fn)
