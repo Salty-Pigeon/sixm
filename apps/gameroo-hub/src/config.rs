@@ -98,6 +98,21 @@ pub struct Addons {
     /// Without it, every payment goes to the hub's account first.
     #[serde(default)]
     pub stripe_connect_secret: Option<String>,
+    /// The key of an OxaPay merchant service: with it (and `paid`), addons
+    /// can be paid for in crypto. It also checks OxaPay's payment callbacks.
+    #[serde(default)]
+    pub oxapay_merchant_key: Option<String>,
+    /// The key of an OxaPay payout service: with it, the hub sends each
+    /// creator's crypto part to their address. Without it, it is only kept
+    /// on the books. Limit it in OxaPay to the hub's address.
+    #[serde(default)]
+    pub oxapay_payout_key: Option<String>,
+    /// OxaPay's API (the tests put a stand-in here).
+    #[serde(default = "default_oxapay")]
+    pub oxapay_api: String,
+    /// US dollars owed to a creator in crypto before they are sent.
+    #[serde(default = "default_crypto_payout")]
+    pub crypto_payout_usd: u64,
     /// Where people write for help: shown on the site's contact page.
     #[serde(default)]
     pub support_email: Option<String>,
@@ -113,6 +128,14 @@ fn default_fee() -> u32 {
 
 fn default_reserve_gib() -> u64 {
     50
+}
+
+fn default_oxapay() -> String {
+    "https://api.oxapay.com".into()
+}
+
+fn default_crypto_payout() -> u64 {
+    20
 }
 
 fn default_virustotal() -> String {

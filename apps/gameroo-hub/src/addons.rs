@@ -6,6 +6,7 @@
 //!   GET  /v1/market/{what}?id=…       addons, addon, creator, requests, request,
 //!                                     me, job, dispute, staff
 //!   POST /v1/stripe/connect           Stripe's events from creators' accounts
+//!   POST /v1/crypto/oxapay            OxaPay's callbacks (`crate::crypto`)
 //!   POST /v1/market/{action}          a change (`Db::mk_act`), or payouts.connect,
 //!                                     payouts.refresh, staff.tick
 //!                                     upload.begin, upload.state, file.ticket,
@@ -122,12 +123,14 @@ fn market(hub: &Hub) -> Result<(&Market, &Addons), Response> {
     }
 }
 
-fn rules(hub: &Hub) -> Rules {
+pub(crate) fn rules(hub: &Hub) -> Rules {
     let a = hub.config.addons.as_ref();
     Rules {
         fee_percent: a.map_or(0, |a| a.fee_percent as i64),
         paid: a.is_some_and(|a| a.paid) && hub.config.supporter.is_some(),
         direct: a.is_some_and(|a| a.stripe_connect_secret.is_some()),
+        crypto: a.is_some_and(|a| a.oxapay_merchant_key.is_some()),
+        crypto_payout: a.map_or(2000, |a| a.crypto_payout_usd as i64 * 100),
         max_bytes: a.map_or(0, |a| a.max_file_mib << 20),
         free: hub.market.as_ref().and_then(|m| free_bytes(&m.dir)),
         reserve_bytes: a.map_or(0, |a| a.reserve_gib << 30),
@@ -444,6 +447,7 @@ pub fn tick(hub: &Hub) {
             eprintln!("market: {kind} {id} isn't settled yet: {e}");
         }
     }
+    crate::crypto::payouts(hub, a);
     tidy(hub, a);
     scan(hub, a);
 }
@@ -716,7 +720,7 @@ fn scan(hub: &Hub, a: &Accounts) {
 }
 
 /// Emails what happened to who it concerns, when the hub sends email.
-fn send(hub: &Hub, a: &Accounts, notes: Vec<Note>) {
+pub(crate) fn send(hub: &Hub, a: &Accounts, notes: Vec<Note>) {
     let (Some(mail), Some(site)) = (&hub.config.email, &hub.config.addons) else { return };
     for note in notes {
         let Ok(Some(u)) = a.db(|db| db.user(note.to)) else { continue };
@@ -855,6 +859,8 @@ pub async fn read(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<So
             json!({ "name": hub.config.name, "fee_percent": r.fee_percent, "paid": r.paid, "rates": site.rates, "categories": CATEGORIES, "max_file_mib": site.max_file_mib, "email": hub.config.email.is_some(),
                 "scans": site.virustotal_key.is_some(), "registration_open": hub.config.registration_open, "release_days": crate::market::RELEASE_DAYS, "answer_days": crate::market::ANSWER_DAYS, "offer_days": crate::market::OFFER_DAYS,
                 "support_email": site.support_email, "legal": site.legal, "direct": site.stripe_connect_secret.is_some(),
+                "crypto": site.oxapay_merchant_key.is_some() && rules(&hub).paid, "crypto_payout": site.crypto_payout_usd * 100,
+                "networks": crate::market::NETWORKS.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),
                 "min_price": crate::market::MIN_PRICE, "max_addon_price": crate::market::MAX_ADDON_PRICE, "max_job_price": crate::market::MAX_JOB_PRICE }),
         );
     }
@@ -904,7 +910,7 @@ fn run(hub: &Hub, a: &Accounts, me: &User, action: &str, v: &Value) -> Result<Va
     send(hub, a, done.notes);
     let mut out = if done.reply.is_object() { done.reply } else { json!({ "ok": true }) };
     if let Some(c) = &done.checkout {
-        out["url"] = checkout(hub, me, c)?.into();
+        out["url"] = if c.order.is_some() { crate::crypto::invoice(hub, a, c)? } else { checkout(hub, me, c)? }.into();
     }
     if let Some((kind, id, percent)) = done.settle
         && let Err(e) = settle(hub, a, kind, id, percent)

@@ -131,9 +131,81 @@ fn start(name: &str, stripe: &str, paid: bool) -> Hub {
     start_with(name, stripe, paid, None, None)
 }
 
+fn start_with(name: &str, stripe: &str, paid: bool, virustotal: Option<&str>, connect: Option<&str>) -> Hub {
+    start_full(name, stripe, paid, virustotal, connect, None)
+}
+
+/// What the stand-in for OxaPay says of each invoice (track id: its order
+/// and status), and whether its next payout fails without an answer.
+#[derive(Default)]
+struct Oxa {
+    invoices: Vec<(String, String, String)>,
+    payout_breaks: bool,
+}
+
+/// A stand-in for OxaPay's API, and what it was sent.
+fn fake_oxapay() -> (String, Arc<Mutex<Oxa>>, Arc<Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", listener.local_addr().unwrap());
+    let (state, seen) = (Arc::new(Mutex::new(Oxa::default())), Arc::new(Mutex::new(Vec::new())));
+    let (st, keep) = (state.clone(), seen.clone());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                got.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&got).to_string();
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    if n == 0 {
+                        break;
+                    }
+                    continue;
+                };
+                let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                if body.len() >= length || n == 0 {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&got).to_string();
+            let line = text.lines().next().unwrap_or_default().to_owned();
+            let sent: Value = text.split_once("\r\n\r\n").and_then(|(_, b)| serde_json::from_str(b).ok()).unwrap_or(Value::Null);
+            let mut s = st.lock().unwrap();
+            let (status, body) = if line.starts_with("POST /v1/payment/invoice") {
+                let track = format!("T{}", s.invoices.len() + 1);
+                s.invoices.push((track.clone(), sent["order_id"].as_str().unwrap_or_default().to_owned(), "waiting".to_owned()));
+                (200, json!({ "data": { "track_id": track, "payment_url": format!("https://pay.oxapay.example/{track}") }, "status": 200 }))
+            } else if let Some(track) = line.strip_prefix("GET /v1/payment/").and_then(|r| r.split(' ').next()) {
+                match s.invoices.iter().find(|i| i.0 == track) {
+                    Some((t, order, status)) => (200, json!({ "data": { "track_id": t, "status": status, "order_id": order, "amount": 10, "currency": "USD" }, "status": 200 })),
+                    None => (404, json!({ "error": { "message": "no such payment" }, "status": 404 })),
+                }
+            } else if line.starts_with("GET /v1/common/currencies") {
+                (200, json!({ "data": { "USDT": { "networks": { "Tron": { "withdraw_fee": 1, "withdraw_min": 0.01 } } } }, "status": 200 }))
+            } else if line.starts_with("POST /v1/payout") {
+                if std::mem::take(&mut s.payout_breaks) {
+                    (502, json!({ "message": "bad gateway" }))
+                } else {
+                    (200, json!({ "data": { "track_id": "P1", "status": "processing" }, "status": 200 }))
+                }
+            } else {
+                (404, json!({ "error": { "message": "the stand-in knows no such call" } }))
+            };
+            drop(s);
+            keep.lock().unwrap().push(text);
+            let body = body.to_string();
+            let _ = stream.write_all(format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+        }
+    });
+    (at, state, seen)
+}
+
 /// `virustotal`: a stand-in for it, when versions are to be scanned.
 /// `connect`: the secret of the webhook for creators' own Stripe accounts.
-fn start_with(name: &str, stripe: &str, paid: bool, virustotal: Option<&str>, connect: Option<&str>) -> Hub {
+/// `oxapay`: a stand-in for OxaPay, for crypto payments.
+fn start_full(name: &str, stripe: &str, paid: bool, virustotal: Option<&str>, connect: Option<&str>, oxapay: Option<&str>) -> Hub {
     let dir = std::env::temp_dir().join(format!("gameroo-addons-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let data = dir.join("data");
@@ -173,6 +245,10 @@ fn start_with(name: &str, stripe: &str, paid: bool, virustotal: Option<&str>, co
             support_email: Some("help@addons.example".to_owned()),
             legal: false,
             stripe_connect_secret: connect.map(str::to_owned),
+            oxapay_merchant_key: oxapay.map(|_| "merchant-key".to_owned()),
+            oxapay_payout_key: oxapay.map(|_| "payout-key".to_owned()),
+            oxapay_api: oxapay.unwrap_or("http://127.0.0.1:9").to_owned(),
+            crypto_payout_usd: 5,
         }),
     };
     Hub { url: format!("http://{}", serve::spawn(config).unwrap()), data }
@@ -256,6 +332,14 @@ impl Hub {
         self.send("POST", "/v1/stripe/webhook", None, &[("Stripe-Signature", format!("t={t},v1={sig}")), ("Content-Type", "application/json".to_owned())], body.as_bytes()).0
     }
 
+    /// A callback from OxaPay, signed with `key`: status and body.
+    fn oxapay(&self, key: &str, event: Value) -> (u16, String) {
+        let body = event.to_string();
+        let sig: String = ring::hmac::sign(&ring::hmac::Key::new(ring::hmac::HMAC_SHA512, key.as_bytes()), body.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        let (s, b) = self.send("POST", "/v1/crypto/oxapay", None, &[("HMAC", sig), ("Content-Type", "application/json".to_owned())], body.as_bytes());
+        (s, String::from_utf8_lossy(&b).into_owned())
+    }
+
     /// An event from a creator's own Stripe account, signed with `secret`.
     fn connect(&self, secret: &str, account: &str, kind: &str, object: Value) -> u16 {
         let body = json!({ "type": kind, "account": account, "data": { "object": object } }).to_string();
@@ -288,6 +372,88 @@ fn calls(seen: &Arc<Mutex<Vec<String>>>, line: &str) -> Vec<String> {
 fn session(checkout: &str, payment: &str, user: i64, addon: i64, amount: i64) -> Value {
     json!({ "id": checkout, "payment_intent": payment, "payment_status": "paid", "amount_total": amount, "currency": "usd",
         "metadata": { "kind": "gameroo-addon", "user": user.to_string(), "ref": addon.to_string(), "amount": amount.to_string() } })
+}
+
+#[test]
+fn an_addon_is_paid_in_crypto_and_its_creator_is_paid_out() {
+    let (stripe, _) = fake_stripe();
+    let (oxa, state, seen) = fake_oxapay();
+    let hub = start_full("crypto", &stripe, true, None, None, Some(&oxa));
+    let (maker, maker_id) = hub.register("Maker");
+    let (buyer, buyer_id) = hub.register("Buyer");
+    let (warden, warden_id) = hub.register("Warden");
+    hub.make_admin(warden_id);
+    let config = hub.get("/v1/market/config", None).1;
+    assert_eq!((config["crypto"].as_bool(), config["networks"][0][0].as_str()), (Some(true), Some("Tron")));
+
+    // A crypto address is enough to charge, and only a real-looking one is taken.
+    let draft = json!({ "title": "Drift pack", "summary": "Ten tuned drift cars.", "description": "", "category": "vehicle", "price": 1000 });
+    assert_eq!(hub.act("addon.save", &maker, draft.clone()).1["field"], "price");
+    assert_eq!(hub.act("wallet.save", &maker, json!({ "network": "Tron", "address": "0x52908400098527886E0F7030069857D2E4169EE7" })).0, 400);
+    assert_eq!(hub.act("wallet.save", &maker, json!({ "network": "Tron", "address": "TJRabPrwbZy45sbavfcjinPJC18kjpRTv8" })).0, 200);
+    let (s, made) = hub.act("addon.save", &maker, draft);
+    assert_eq!(s, 200, "{made}");
+    let addon = made["id"].as_i64().unwrap();
+    let (s, v) = hub.zip(&maker, json!({ "kind": "version", "id": addon, "version": "1.0.0", "name": "pack.zip", "notes": "First" }), &zip(1));
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(hub.act("staff.version", &warden, json!({ "id": v["version"], "approve": true })).0, 200);
+
+    // Paying: OxaPay's page, then OxaPay's word, checked with OxaPay.
+    let (s, pay) = hub.act("addon.crypto", &buyer, json!({ "id": addon }));
+    assert_eq!((s, pay["url"].as_str()), (200, Some("https://pay.oxapay.example/T1")), "{pay}");
+    let asked = calls(&seen, "POST /v1/payment/invoice").pop().unwrap();
+    for part in ["merchant_api_key: merchant-key", "\"amount\":10.0", "\"currency\":\"USD\"", "\"order_id\":\"mk-c-1\"", "\"to_currency\":\"USDT\"", "/v1/crypto/oxapay"] {
+        assert!(asked.to_ascii_lowercase().contains(&part.to_ascii_lowercase()), "{part} in {asked}");
+    }
+    let file = format!("/v1/market/file/addon/{addon}");
+    let told = json!({ "track_id": "T1", "status": "Paid", "type": "invoice", "order_id": "mk-c-1" });
+    assert_eq!(hub.oxapay("payout-key", told.clone()).0, 400, "signed with the wrong key");
+    assert_eq!(hub.oxapay("merchant-key", told.clone()), (200, "ok".to_owned()));
+    assert_eq!(hub.send("GET", &file, Some(&buyer), &[], b"").0, 403, "OxaPay itself says it isn't paid yet");
+    state.lock().unwrap().invoices[0].2 = "paid".into();
+    assert_eq!(hub.oxapay("merchant-key", told.clone()).0, 200);
+    assert_eq!(hub.oxapay("merchant-key", told).0, 200, "told twice");
+    assert_eq!(hub.send("GET", &file, Some(&buyer), &[], b"").0, 200);
+    let me = hub.get("/v1/market/me", Some(&buyer)).1;
+    assert_eq!(me["purchases"].as_array().unwrap().len(), 1);
+    assert_eq!(hub.get("/v1/market/me", Some(&maker)).1["creator"]["crypto_owed"], 900);
+
+    // The payout: the network fee comes off it, and it is sent once.
+    assert_eq!(hub.act("staff.tick", &warden, json!({})).0, 200);
+    let paid = calls(&seen, "POST /v1/payout");
+    assert_eq!(paid.len(), 1);
+    for part in ["payout_api_key: payout-key", "\"amount\":8.0", "\"network\":\"Tron\"", "\"currency\":\"USDT\"", "TJRabPrwbZy45sbavfcjinPJC18kjpRTv8"] {
+        assert!(paid[0].to_ascii_lowercase().contains(&part.to_ascii_lowercase()), "{part} in {}", paid[0]);
+    }
+    let c = hub.get("/v1/market/me", Some(&maker)).1;
+    assert_eq!((c["creator"]["crypto_owed"].as_i64(), c["creator"]["crypto_sent"].as_i64(), c["crypto_payouts"][0]["state"].as_str()), (Some(0), Some(900), Some("sent")));
+    assert_eq!(hub.oxapay("merchant-key", json!({ "track_id": "P1", "status": "Confirmed", "type": "payout" })).0, 400, "a payout's word is signed with the payout key");
+    assert_eq!(hub.oxapay("payout-key", json!({ "track_id": "P1", "status": "Confirmed", "type": "payout" })).0, 200);
+    assert_eq!(hub.get("/v1/market/me", Some(&maker)).1["crypto_payouts"][0]["state"], "confirmed");
+    hub.act("staff.tick", &warden, json!({}));
+    assert_eq!(calls(&seen, "POST /v1/payout").len(), 1, "nothing more is owed");
+
+    // A payout OxaPay never answered is not sent again until staff checked.
+    let (other, _) = hub.register("Other");
+    state.lock().unwrap().payout_breaks = true;
+    assert_eq!(hub.act("addon.crypto", &other, json!({ "id": addon })).1["url"], "https://pay.oxapay.example/T2");
+    state.lock().unwrap().invoices[1].2 = "paid".into();
+    assert_eq!(hub.oxapay("merchant-key", json!({ "track_id": "T2", "status": "Paid", "type": "invoice" })).0, 200);
+    hub.act("staff.tick", &warden, json!({}));
+    hub.act("staff.tick", &warden, json!({}));
+    assert_eq!(calls(&seen, "POST /v1/payout").len(), 2, "asked once, never again by itself");
+    let waiting = hub.get("/v1/market/staff", Some(&warden)).1["payouts"].clone();
+    assert_eq!((waiting.as_array().unwrap().len(), waiting[0]["state"].as_str()), (1, Some("unknown")));
+    assert_eq!(hub.get("/v1/market/me", Some(&maker)).1["creator"]["crypto_owed"], 0, "it may have gone");
+    assert_eq!(hub.act("staff.payout", &maker, json!({ "id": waiting[0]["id"], "outcome": "failed" })).0, 404, "staff only");
+    assert_eq!(hub.act("staff.payout", &warden, json!({ "id": waiting[0]["id"], "outcome": "failed" })).0, 200);
+    hub.act("staff.tick", &warden, json!({}));
+    assert_eq!(calls(&seen, "POST /v1/payout").len(), 3, "owed again once staff said it never went");
+
+    // A refund in OxaPay takes the addon back.
+    assert_eq!(hub.oxapay("merchant-key", json!({ "track_id": "T1", "status": "Refunded", "type": "invoice" })).0, 200);
+    assert_eq!(hub.send("GET", &file, Some(&buyer), &[], b"").0, 403);
+    let _ = (maker_id, buyer_id);
 }
 
 #[test]

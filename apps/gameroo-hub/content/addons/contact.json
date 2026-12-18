@@ -5,13 +5,13 @@
     {
       "h": "A problem with something you bought",
       "blocks": [
-        { "p": "There is no refund button on the site. A refund on a creator's addon comes from the creator. If a paid addon does not work or is not what was described:" },
+        { "p": "There is no refund button on the site. A refund on a creator's addon paid by card comes from the creator. If a paid addon does not work or is not what was described:" },
         { "ol": [
           "Go to [Account, Purchases](#/account/purchases) and open the addon.",
           "Press Report this addon and say what is wrong.",
           "Email us at the address under Everything else, below, with the addon's name and what happened."
         ] },
-        { "p": "Staff pass it to the creator, who can refund you from their own Stripe account. Staff can remove an addon that breaks the rules. For an addon listed by {name} staff, support handles the refund. More is in [Refunds and disputes](#/help/refunds)." }
+        { "p": "Staff pass it to the creator, who can refund you from their own Stripe account. Staff can remove an addon that breaks the rules. For an addon listed by {name} staff, or one paid in crypto, support handles the refund. More is in [Refunds and disputes](#/help/refunds)." }
       ]
     },
     {
@@ -42,7 +42,8 @@
     {
       "h": "A problem with payouts",
       "blocks": [
-        { "p": "Check [Account, Payouts](#/account/payouts) first. It shows whether Stripe still needs details from you or is still checking them. Stripe, not {name}, asks for and checks those details. [Account, Sales](#/account/sales) shows each addon sale. Money from addon sales is in your own Stripe account, and Stripe pays your bank on its own schedule. Press Open Stripe to see it." }
+        { "p": "Check [Account, Payouts](#/account/payouts) first. It shows whether Stripe still needs details from you or is still checking them. Stripe, not {name}, asks for and checks those details. [Account, Sales](#/account/sales) shows each addon sale. Money from addon sales is in your own Stripe account, and Stripe pays your bank on its own schedule. Press Open Stripe to see it." },
+        { "p": "For crypto payouts, the same page shows what you are owed and what was sent. A payout is sent once $20 is owed." }
       ]
     },
     {

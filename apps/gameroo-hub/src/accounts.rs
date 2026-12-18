@@ -137,6 +137,8 @@ const MIGRATIONS: &[&str] = &[
     crate::market::SCHEMA_INSTANT,
     // 12: addons are paid for on the creator's own Stripe account.
     crate::market::SCHEMA_DIRECT,
+    // 13: addons paid for in crypto, and creators' crypto payouts.
+    crate::market::SCHEMA_CRYPTO,
 ];
 
 /// A tier is earned every this many levels.

@@ -493,6 +493,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/v1/me/supporter/checkout", post(crate::supporter::checkout).layer(DefaultBodyLimit::max(auth::MAX_BODY)))
         .route("/v1/stripe/webhook", post(crate::supporter::webhook).layer(DefaultBodyLimit::max(crate::supporter::MAX_EVENT)))
         .route("/v1/stripe/connect", post(crate::addons::connect_webhook).layer(DefaultBodyLimit::max(crate::supporter::MAX_EVENT)))
+        .route("/v1/crypto/oxapay", post(crate::crypto::webhook).layer(DefaultBodyLimit::max(crate::supporter::MAX_EVENT)))
         .route("/supporter/thanks", get(crate::supporter::thanks))
         .route("/supporter/cancelled", get(crate::supporter::cancelled))
         .route("/addons", get(crate::addons::page))

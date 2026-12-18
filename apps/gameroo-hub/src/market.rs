@@ -73,6 +73,60 @@ ALTER TABLE mk_purchases ADD COLUMN account TEXT;
 UPDATE mk_creators SET stripe_account = NULL, ready = 0;
 ";
 
+/// Crypto: addons paid for through OxaPay, and what the hub owes and sent
+/// each creator in USDT.
+pub const SCHEMA_CRYPTO: &str = "
+ALTER TABLE mk_creators ADD COLUMN wallet TEXT;
+ALTER TABLE mk_creators ADD COLUMN wallet_network TEXT;
+ALTER TABLE mk_purchases ADD COLUMN method TEXT NOT NULL DEFAULT 'card';
+CREATE TABLE mk_crypto_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, addon_id INTEGER NOT NULL, user_id INTEGER NOT NULL, amount INTEGER NOT NULL, track_id TEXT UNIQUE, state TEXT NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL);
+CREATE TABLE mk_crypto_payouts (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, amount INTEGER NOT NULL, fee INTEGER NOT NULL DEFAULT 0, address TEXT NOT NULL, network TEXT NOT NULL,
+    track_id TEXT, state TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL);
+CREATE INDEX mk_crypto_payouts_user ON mk_crypto_payouts(user_id);
+";
+
+/// The networks a creator may be paid USDT on: OxaPay's name, and ours.
+pub const NETWORKS: &[(&str, &str)] = &[
+    ("Tron", "USDT on Tron (TRC-20)"),
+    ("BSC", "USDT on BNB Smart Chain (BEP-20)"),
+    ("Polygon", "USDT on Polygon"),
+    ("Solana", "USDT on Solana"),
+    ("The Open Network", "USDT on TON"),
+    ("Ethereum", "USDT on Ethereum (ERC-20)"),
+];
+
+/// Whether `address` looks like an address on `network`. A typing slip
+/// sends money nobody can get back, so this is strict.
+pub fn wallet_ok(network: &str, address: &str) -> bool {
+    let base58 = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() && !matches!(c, '0' | 'O' | 'I' | 'l'));
+    let len = address.len();
+    match network {
+        "Tron" => len == 34 && address.starts_with('T') && base58(address),
+        "BSC" | "Polygon" | "Ethereum" => len == 42 && address.starts_with("0x") && address[2..].chars().all(|c| c.is_ascii_hexdigit()),
+        "Solana" => (32..=44).contains(&len) && base58(address),
+        "The Open Network" => {
+            (len == 48 && address.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '/')))
+                || address.strip_prefix("0:").or_else(|| address.strip_prefix("-1:")).is_some_and(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
+        }
+        _ => false,
+    }
+}
+
+/// What a crypto payout came to.
+/// Our name of a payout network.
+pub fn network_name(network: &str) -> &str {
+    NETWORKS.iter().find(|n| n.0 == network).map_or(network, |n| n.1)
+}
+
+pub enum Sent {
+    /// OxaPay took it: its track id.
+    Taken(String),
+    /// OxaPay refused it: nothing was sent, and it is owed again.
+    Refused(String),
+    /// No answer: whether it was sent must be checked by staff.
+    Unknown(String),
+}
+
 pub const SCHEMA_UPLOADS: &str = "
 CREATE TABLE mk_scans (sha256 TEXT PRIMARY KEY, state TEXT NOT NULL, malicious INTEGER NOT NULL DEFAULT 0, suspicious INTEGER NOT NULL DEFAULT 0, harmless INTEGER NOT NULL DEFAULT 0, undetected INTEGER NOT NULL DEFAULT 0,
     sent INTEGER, checked INTEGER NOT NULL);
@@ -114,6 +168,10 @@ pub struct Rules {
     pub paid: bool,
     /// Whether a creator's addons are paid for on their own Stripe account.
     pub direct: bool,
+    /// Whether addons may be paid for in crypto.
+    pub crypto: bool,
+    /// Cents owed to a creator in crypto before it is sent.
+    pub crypto_payout: i64,
     /// The biggest file a creator may upload, in bytes (staff: any size).
     pub max_bytes: u64,
     /// Bytes free on the disk the files are kept on, when that can be told.
@@ -125,7 +183,7 @@ pub struct Rules {
 impl Rules {
     /// Rules with room for anything: for tests.
     pub fn open(fee_percent: i64, paid: bool) -> Rules {
-        Rules { fee_percent, paid, direct: false, max_bytes: 1 << 40, free: None, reserve_bytes: 0 }
+        Rules { fee_percent, paid, direct: false, crypto: false, crypto_payout: 2000, max_bytes: 1 << 40, free: None, reserve_bytes: 0 }
     }
 }
 
@@ -169,6 +227,8 @@ pub struct Checkout {
     pub account: Option<String>,
     /// Cents of it the hub takes as its fee, then.
     pub fee: i64,
+    /// Paid in crypto: the order's id (`mk_crypto_orders`).
+    pub order: Option<i64>,
 }
 
 /// What a change did, and what is still to do outside the store.
@@ -341,7 +401,8 @@ impl Db {
 
     /// The creator's row: `{stripe_account, ready, bio}`.
     pub fn mk_creator(&self, user: i64) -> Result<Value, Fail> {
-        Ok(self.mk_one("SELECT stripe_account, ready, sells, bio FROM mk_creators WHERE user_id = ?1", [user])?.unwrap_or_else(|| json!({ "stripe_account": null, "ready": 0, "sells": 0, "bio": "" })))
+        Ok(self.mk_one("SELECT stripe_account, ready, sells, bio, wallet, wallet_network FROM mk_creators WHERE user_id = ?1", [user])?
+            .unwrap_or_else(|| json!({ "stripe_account": null, "ready": 0, "sells": 0, "bio": "", "wallet": null, "wallet_network": null })))
     }
 
     fn mk_creator_row(&self, user: i64, at: u64) -> Result<(), Fail> {
@@ -370,7 +431,122 @@ impl Db {
     /// Whether `user` may charge for addons.
     fn mk_can_sell(&self, user: i64, rules: &Rules) -> Result<bool, Fail> {
         let c = self.mk_creator(user)?;
-        Ok(n(&c, if rules.direct { "sells" } else { "ready" }) > 0)
+        Ok(n(&c, if rules.direct { "sells" } else { "ready" }) > 0 || (rules.crypto && !s(&c, "wallet").is_empty()))
+    }
+
+    /// Cents the hub owes `user` for addons paid in crypto, less what was
+    /// sent (or may have been).
+    pub fn mk_crypto_owed(&self, user: i64) -> Result<i64, Fail> {
+        Ok(self.mk_int("SELECT SUM(amount * (100 - fee_percent) / 100) FROM mk_purchases WHERE seller_id = ?1 AND method = 'crypto' AND state = 'released'", [user])?
+            - self.mk_int("SELECT SUM(amount) FROM mk_crypto_payouts WHERE user_id = ?1 AND state NOT IN ('failed', 'refused')", [user])?)
+    }
+
+    /// Creators owed at least `least` cents, with an address to send it to
+    /// and nothing in flight: (user, cents, address, network). One whose
+    /// payout to this address was refused in the last day waits.
+    pub fn mk_crypto_due(&self, least: i64, at: u64) -> Result<Vec<(i64, i64, String, String)>, Fail> {
+        let mut due = Vec::new();
+        let rows = self.mk_all(
+            "SELECT c.user_id, c.wallet, c.wallet_network FROM mk_creators c WHERE c.wallet IS NOT NULL AND c.wallet != ''
+             AND NOT EXISTS (SELECT 1 FROM mk_crypto_payouts p WHERE p.user_id = c.user_id AND (p.state IN ('sending', 'unknown') OR (p.state = 'refused' AND p.address = c.wallet AND p.updated > ?1)))",
+            [at as i64 - 86_400],
+        )?;
+        for c in rows {
+            let owed = self.mk_crypto_owed(n(&c, "user_id"))?;
+            if owed >= least {
+                due.push((n(&c, "user_id"), owed, s(&c, "wallet").to_owned(), s(&c, "wallet_network").to_owned()));
+            }
+        }
+        Ok(due)
+    }
+
+    /// A payout is about to be asked for: its row, `sending` until OxaPay
+    /// answers. None when one is already in flight for `user`, or `amount`
+    /// is more than they are owed.
+    pub fn mk_payout_begin(&self, user: i64, amount: i64, fee: i64, address: &str, network: &str, at: u64) -> Result<Option<i64>, Fail> {
+        self.mk_tx(|| {
+            if self.mk_int("SELECT COUNT(*) FROM mk_crypto_payouts WHERE user_id = ?1 AND state IN ('sending', 'unknown')", [user])? > 0 || self.mk_crypto_owed(user)? < amount {
+                return Ok(None);
+            }
+            self.mk_run(
+                "INSERT INTO mk_crypto_payouts (user_id, amount, fee, address, network, state, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, 'sending', ?6, ?6)",
+                params![user, amount, fee, address, network, at as i64],
+            )?;
+            Ok(Some(self.conn.last_insert_rowid()))
+        })
+    }
+
+    /// What OxaPay said of payout `id`.
+    pub fn mk_payout_end(&self, id: i64, sent: &Sent, at: u64) -> Result<Vec<Note>, Fail> {
+        let Some(p) = self.mk_one("SELECT user_id, amount, fee, network FROM mk_crypto_payouts WHERE id = ?1 AND state = 'sending'", [id])? else { return Ok(Vec::new()) };
+        let (state, track, note) = match sent {
+            Sent::Taken(t) => ("sent", Some(t.as_str()), ""),
+            Sent::Refused(why) => ("refused", None, why.as_str()),
+            Sent::Unknown(why) => ("unknown", None, why.as_str()),
+        };
+        self.mk_run("UPDATE mk_crypto_payouts SET state = ?2, track_id = ?3, note = ?4, updated = ?5 WHERE id = ?1", params![id, state, track, note, at as i64])?;
+        Ok(match sent {
+            Sent::Taken(_) => vec![Note {
+                to: n(&p, "user_id"),
+                subject: "Crypto payout sent".into(),
+                text: format!("{} in USDT is on its way to your address ({}), with the {} network fee taken off.", usd(n(&p, "amount") - n(&p, "fee")), network_name(s(&p, "network")), usd(n(&p, "fee"))),
+            }],
+            _ => Vec::new(),
+        })
+    }
+
+    /// OxaPay's later word on a payout it took. Whether it changed anything.
+    pub fn mk_payout_status(&self, track: &str, status: &str, at: u64) -> Result<bool, Fail> {
+        let state = match status {
+            "confirmed" => "confirmed",
+            "failed" | "canceled" | "cancelled" | "rejected" => "failed",
+            _ => return Ok(false),
+        };
+        Ok(self.mk_run("UPDATE mk_crypto_payouts SET state = ?2, updated = ?3 WHERE track_id = ?1 AND state = 'sent'", params![track, state, at as i64])? > 0)
+    }
+
+    /// An addon is about to be paid for in crypto: its order.
+    pub fn mk_crypto_tracked(&self, order: i64, track: &str, at: u64) -> Result<(), Fail> {
+        self.mk_run("UPDATE mk_crypto_orders SET track_id = ?2, updated = ?3 WHERE id = ?1 AND track_id IS NULL", params![order, track, at as i64]).map(drop)
+    }
+
+    /// OxaPay says crypto order `order` (`track`) was paid, `cents` of US
+    /// dollars when it says so: the addon is the buyer's. Once per order.
+    pub fn mk_crypto_paid(&self, order: i64, track: &str, cents: Option<i64>, rules: &Rules, at: u64) -> Result<Vec<Note>, Fail> {
+        let now = at as i64;
+        let Some(o) = self.mk_one("SELECT addon_id, user_id, amount FROM mk_crypto_orders WHERE id = ?1 AND track_id = ?2 AND state = 'new'", params![order, track])? else { return Ok(Vec::new()) };
+        let amount = n(&o, "amount");
+        if cents.is_some_and(|c| c < amount) {
+            eprintln!("market: crypto order {order} ({track}) was paid {cents:?} cents, not {amount}: refund it in OxaPay");
+            return Ok(Vec::new());
+        }
+        self.mk_run("UPDATE mk_crypto_orders SET state = 'paid', updated = ?2 WHERE id = ?1", params![order, now])?;
+        let (id, user) = (n(&o, "addon_id"), n(&o, "user_id"));
+        let a = self.mk_addon(id)?;
+        let seller = n(&a, "user_id");
+        let fee = self.mk_fee(seller, rules)?;
+        let payment = format!("oxapay-{track}");
+        self.mk_run(
+            "INSERT OR IGNORE INTO mk_purchases (addon_id, user_id, seller_id, amount, fee_percent, checkout, payment, state, created, release_at, updated, method) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 'released', ?7, ?7, ?7, 'crypto')",
+            params![id, user, seller, amount, fee, payment, now],
+        )?;
+        self.mk_run("UPDATE mk_addons SET got = got + 1 WHERE id = ?1", [id])?;
+        let title = s(&a, "title").to_owned();
+        let part = if fee >= 100 {
+            "It is a staff listing, so the payment stays with the hub.".to_owned()
+        } else {
+            let wallet = !s(&self.mk_creator(seller)?, "wallet").is_empty();
+            format!("Your part, {}, is sent in USDT to your crypto address once {} is owed to you.{}", usd(split(amount, 0, fee).2), usd(rules.crypto_payout), if wallet { "" } else { " Add an address under Account, Payouts." })
+        };
+        Ok(vec![
+            Note { to: user, subject: format!("Your receipt: \"{title}\""), text: format!("You bought \"{title}\" for {} in crypto. Download it from its page or from Account, Purchases.\n\nReference: {track}", usd(amount)) },
+            Note { to: seller, subject: format!("Sold: \"{title}\""), text: format!("Someone bought \"{title}\" for {}, paid in crypto. {part}", usd(amount)) },
+        ])
+    }
+
+    /// OxaPay refunded a crypto payment: the buyer no longer has the addon.
+    pub fn mk_crypto_refunded(&self, track: &str, at: u64) -> Result<bool, Fail> {
+        Ok(self.mk_run("UPDATE mk_purchases SET state = 'refunded', refunded = amount, updated = ?2 WHERE payment = ?1 AND method = 'crypto' AND state = 'released'", params![format!("oxapay-{track}"), at as i64])? > 0)
     }
 
     /// What the hub keeps of a payment to `seller`. A staff member's addons
@@ -466,6 +642,10 @@ impl Db {
                     "SELECT r.user_id AS user, COALESCE(u.display_name, '(deleted)') AS by, r.rating, r.body, r.reply, r.created, r.updated FROM mk_reviews r LEFT JOIN users u ON u.id = r.user_id WHERE r.addon_id = ?1 ORDER BY r.updated DESC LIMIT 200",
                     [id],
                 )?;
+                // How the creator can be paid: the site offers what fits.
+                let c = self.mk_creator(n(&a, "creator"))?;
+                let seller_staff = self.user(n(&a, "creator"))?.is_some_and(|u| staff(&u));
+                a["pay"] = json!({ "staff": seller_staff, "ready": n(&c, "ready") > 0, "sells": n(&c, "sells") > 0 });
                 let mut mine = json!({ "owner": owner, "staff": is_staff, "owned": false });
                 if uid != 0 {
                     mine["owned"] = self.mk_owns(uid, id)?.into();
@@ -520,22 +700,24 @@ impl Db {
                 let c = self.mk_creator(uid)?;
                 let pending = self.mk_int("SELECT SUM((amount - refunded) * (100 - fee_percent) / 100) FROM mk_purchases WHERE seller_id = ?1 AND state IN ('paid', 'settling')", [uid])?
                     + self.mk_int("SELECT SUM((amount - refunded) * (100 - fee_percent) / 100) FROM mk_jobs WHERE creator_id = ?1 AND state IN ('working', 'delivered', 'settling')", [uid])?;
-                let paid_out = self.mk_int("SELECT SUM((amount - refunded) * (100 - fee_percent) / 100) FROM mk_purchases WHERE seller_id = ?1 AND state IN ('released', 'split')", [uid])?
+                let paid_out = self.mk_int("SELECT SUM((amount - refunded) * (100 - fee_percent) / 100) FROM mk_purchases WHERE seller_id = ?1 AND state IN ('released', 'split') AND method = 'card'", [uid])?
                     + self.mk_int("SELECT SUM((amount - refunded) * (100 - fee_percent) / 100) FROM mk_jobs WHERE creator_id = ?1 AND state IN ('released', 'split')", [uid])?;
                 Ok(json!({
                     "id": uid,
                     "name": me.display_name,
                     "staff": is_staff,
-                    "creator": { "account": !c["stripe_account"].is_null(), "ready": n(&c, "ready") > 0, "sells": n(&c, "sells") > 0, "bio": s(&c, "bio"), "pending": pending, "paid_out": paid_out },
+                    "creator": { "account": !c["stripe_account"].is_null(), "ready": n(&c, "ready") > 0, "sells": n(&c, "sells") > 0, "bio": s(&c, "bio"), "wallet": c["wallet"], "wallet_network": c["wallet_network"],
+                        "crypto_owed": self.mk_crypto_owed(uid)?, "crypto_sent": self.mk_int("SELECT SUM(amount) FROM mk_crypto_payouts WHERE user_id = ?1 AND state IN ('sent', 'confirmed')", [uid])?, "pending": pending, "paid_out": paid_out },
                     "addons": self.mk_all(&format!("SELECT l.*, (SELECT COUNT(*) FROM mk_versions v WHERE v.addon_id = l.id AND v.state = 'pending') AS pending FROM ({ADDON_LIST}) l WHERE l.creator = ?1 ORDER BY l.id DESC"), [uid])?,
                     "purchases": self.mk_all(
                         "SELECT b.id, b.addon_id, b.amount, b.refunded, b.state, b.created, b.release_at, a.title FROM mk_purchases b LEFT JOIN mk_addons a ON a.id = b.addon_id WHERE b.user_id = ?1 ORDER BY b.id DESC LIMIT 500",
                         [uid],
                     )?,
                     "sales": self.mk_all(
-                        "SELECT b.id, b.addon_id, b.amount, b.refunded, b.fee_percent, b.state, b.created, b.release_at, a.title FROM mk_purchases b LEFT JOIN mk_addons a ON a.id = b.addon_id WHERE b.seller_id = ?1 AND b.amount > 0 ORDER BY b.id DESC LIMIT 500",
+                        "SELECT b.id, b.addon_id, b.amount, b.refunded, b.fee_percent, b.state, b.method, b.created, b.release_at, a.title FROM mk_purchases b LEFT JOIN mk_addons a ON a.id = b.addon_id WHERE b.seller_id = ?1 AND b.amount > 0 ORDER BY b.id DESC LIMIT 500",
                         [uid],
                     )?,
+                    "crypto_payouts": self.mk_all("SELECT id, amount, fee, network, state, created FROM mk_crypto_payouts WHERE user_id = ?1 ORDER BY id DESC LIMIT 100", [uid])?,
                     "requests": self.mk_all("SELECT id, title, budget, state, created FROM mk_requests WHERE user_id = ?1 ORDER BY id DESC LIMIT 200", [uid])?,
                     "applications": self.mk_all(
                         "SELECT p.id, p.request_id, p.price, p.days, p.state, p.created, q.title FROM mk_applications p LEFT JOIN mk_requests q ON q.id = p.request_id WHERE p.user_id = ?1 ORDER BY p.id DESC LIMIT 200",
@@ -582,6 +764,11 @@ impl Db {
                         [],
                     )?,
                     "disputes": self.mk_all(&format!("{DISPUTE} WHERE d.state != 'closed' ORDER BY (d.state = 'review') DESC, d.id"), [])?,
+                    "payouts": self.mk_all(
+                        "SELECT p.id, p.user_id, p.amount, p.address, p.network, p.state, p.note, p.updated, COALESCE(u.display_name, '(deleted)') AS by FROM mk_crypto_payouts p LEFT JOIN users u ON u.id = p.user_id
+                         WHERE p.state IN ('sending', 'unknown') OR (p.state IN ('failed', 'refused') AND p.updated > ?1) ORDER BY p.id",
+                        [crate::accounts::now() as i64 - 7 * 86_400],
+                    )?,
                     "stuck": self.mk_all(
                         "SELECT 'purchase' AS kind, id, amount, state, updated FROM mk_purchases WHERE state IN ('settling', 'chargeback') UNION ALL SELECT 'job', id, amount, state, updated FROM mk_jobs WHERE state IN ('settling', 'chargeback') ORDER BY updated",
                         [],
@@ -660,7 +847,7 @@ impl Db {
                         account = Some(s(&c, "stripe_account").to_owned());
                         fee = split(cost, 0, percent).1;
                     }
-                    return Ok(Done { checkout: Some(Checkout { kind: "addon", id, amount: cost, title: s(&a, "title").to_owned(), account, fee }), ..Done::default() });
+                    return Ok(Done { checkout: Some(Checkout { kind: "addon", id, amount: cost, title: s(&a, "title").to_owned(), account, fee, order: None }), ..Done::default() });
                 }
                 self.mk_run(
                     "INSERT INTO mk_purchases (addon_id, user_id, seller_id, amount, fee_percent, state, created, release_at, updated) VALUES (?1, ?2, ?3, 0, 0, 'released', ?4, ?4, ?4)",
@@ -724,6 +911,37 @@ impl Db {
                     text: format!("{} asked for a refund of {} for \"{}\".\n\nThey wrote:\n{reason}\n\nAnswer within {ANSWER_DAYS} days (Account, Disputes), or it is refunded in full.", me.display_name, usd(n(&p, "amount")), s(&p, "title")),
                 };
                 Ok(Done { reply: json!({ "ok": true, "dispute": did }), notes: vec![note], ..Done::default() })
+            }
+            "wallet.save" => {
+                // Empty: no crypto payouts. Payouts already owed wait for a new address.
+                let (network, address) = (v["network"].as_str().unwrap_or_default(), v["address"].as_str().unwrap_or_default().trim());
+                if !address.is_empty() && (!NETWORKS.iter().any(|n| n.0 == network) || !wallet_ok(network, address)) {
+                    return Err(Fail::new(400, Some("address"), "That isn't an address on the network you picked. Copy it again from your wallet."));
+                }
+                self.mk_creator_row(me.id, at)?;
+                let (address, network) = if address.is_empty() { (None, None) } else { (Some(address), Some(network)) };
+                self.mk_run("UPDATE mk_creators SET wallet = ?2, wallet_network = ?3, updated = ?4 WHERE user_id = ?1", params![me.id, address, network, now])?;
+                let text = match address {
+                    Some(a) => format!("Your crypto payouts now go to {a} ({}). If you didn't change this, change your password and contact support now.", network_name(network.unwrap_or_default())),
+                    None => "Your crypto payout address was removed. If you didn't do this, change your password and contact support now.".to_owned(),
+                };
+                Ok(Done { reply: json!({ "ok": true }), notes: vec![Note { to: me.id, subject: "Crypto payout address changed".into(), text }], ..Done::default() })
+            }
+            "addon.crypto" => {
+                let a = self.mk_addon(id)?;
+                if s(&a, "state") != "live" {
+                    return Err(no(404, "No such addon."));
+                }
+                if n(&a, "user_id") == me.id || self.mk_owns(me.id, id)? {
+                    return ok(json!({ "ok": true, "owned": true }));
+                }
+                let cost = n(&a, "price");
+                if cost <= 0 || !rules.paid || !rules.crypto {
+                    return Err(no(409, "Crypto payments aren't open."));
+                }
+                self.mk_run("INSERT INTO mk_crypto_orders (addon_id, user_id, amount, state, created, updated) VALUES (?1, ?2, ?3, 'new', ?4, ?4)", params![id, me.id, cost, now])?;
+                let order = self.conn.last_insert_rowid();
+                Ok(Done { checkout: Some(Checkout { kind: "addon", id, amount: cost, title: s(&a, "title").to_owned(), account: None, fee: 0, order: Some(order) }), ..Done::default() })
             }
             "bio.save" => {
                 let bio = text(v, "bio", 0, 600)?;
@@ -805,7 +1023,7 @@ impl Db {
                 let job = self.mk_id();
                 let mut done = Done { reply: json!({ "ok": true, "job": job }), ..Done::default() };
                 if cost > 0 {
-                    done.checkout = Some(Checkout { kind: "job", id: job, amount: cost, title: s(&p, "title").to_owned(), account: None, fee: 0 });
+                    done.checkout = Some(Checkout { kind: "job", id: job, amount: cost, title: s(&p, "title").to_owned(), account: None, fee: 0, order: None });
                 } else {
                     self.mk_run("UPDATE mk_applications SET state = 'declined' WHERE request_id = ?1 AND state = 'sent'", [n(&p, "request_id")])?;
                     done.notes.push(Note { to: n(&p, "user_id"), subject: format!("You got the job: \"{}\"", s(&p, "title")), text: format!("{} accepted your application for \"{}\". You can start: deliver it from the job's page (Account, Jobs).", me.display_name, s(&p, "title")) });
@@ -817,7 +1035,7 @@ impl Db {
                 if n(&j, "client_id") != me.id || s(&j, "state") != "unpaid" {
                     return Err(no(409, "This job isn't waiting for your payment."));
                 }
-                Ok(Done { checkout: Some(Checkout { kind: "job", id, amount: n(&j, "amount"), title: s(&j, "title").to_owned(), account: None, fee: 0 }), ..Done::default() })
+                Ok(Done { checkout: Some(Checkout { kind: "job", id, amount: n(&j, "amount"), title: s(&j, "title").to_owned(), account: None, fee: 0, order: None }), ..Done::default() })
             }
             "job.cancel" => {
                 let j = self.mk_job(id)?;
@@ -983,6 +1201,18 @@ impl Db {
                     done.notes.push(Note { to: n(&a, "user_id"), subject: format!("\"{}\" was removed", s(&a, "title")), text: format!("Staff removed your addon \"{}\".\n\nThey wrote:\n{note}", s(&a, "title")) });
                 }
                 Ok(done)
+            }
+            "staff.payout" => {
+                // Staff checked OxaPay for a payout whose answer never came.
+                let state = match v["outcome"].as_str() {
+                    Some("sent") => "sent",
+                    Some("failed") => "failed",
+                    _ => return Err(Fail::new(400, Some("outcome"), "sent or failed")),
+                };
+                if self.mk_run("UPDATE mk_crypto_payouts SET state = ?2, note = note || ' (staff: ' || ?2 || ')', updated = ?3 WHERE id = ?1 AND state IN ('sending', 'unknown')", params![id, state, now])? == 0 {
+                    return Err(no(409, "That payout isn't waiting on a check."));
+                }
+                ok(json!({ "ok": true }))
             }
             "staff.report" => {
                 self.mk_run("UPDATE mk_reports SET state = 'closed' WHERE id = ?1", [id])?;
@@ -1435,7 +1665,7 @@ impl Db {
 mod tests {
     use super::*;
 
-    const RULES: Rules = Rules { fee_percent: 10, paid: true, direct: false, max_bytes: 1 << 40, free: None, reserve_bytes: 0 };
+    const RULES: Rules = Rules { fee_percent: 10, paid: true, direct: false, crypto: false, crypto_payout: 2000, max_bytes: 1 << 40, free: None, reserve_bytes: 0 };
 
     fn db(name: &str) -> (Db, Vec<User>) {
         let dir = std::env::temp_dir().join(format!("gameroo-market-test-{name}-{}", std::process::id()));
@@ -1650,7 +1880,7 @@ mod upload_tests {
         let boss = db.create_user("Warden", "warden@example.com", "x", 1).unwrap();
         db.set_role(boss.id, Role::Admin, 1).unwrap();
         let boss = db.user(boss.id).unwrap().unwrap();
-        let rules = Rules { fee_percent: 10, paid: false, direct: false, max_bytes: 1000, free: Some(10_000), reserve_bytes: 5_000 };
+        let rules = Rules { fee_percent: 10, paid: false, direct: false, crypto: false, crypto_payout: 2000, max_bytes: 1000, free: Some(10_000), reserve_bytes: 5_000 };
         let save = |who: &User, title: &str| n(&db.mk_tx(|| db.mk_act(who, &rules, "addon.save", &json!({ "title": title, "summary": "Ten tuned drift cars.", "description": "", "category": "vehicle", "price": 0 }), 1)).unwrap().reply, "id");
         let (one, two, three) = (save(&maker, "One pack"), save(&maker, "Two pack"), save(&boss, "Staff pack"));
         // A creator's file has a size limit; staff's has none.
@@ -1724,7 +1954,7 @@ mod staff_tests {
         let (maker, buyer, boss) = (db.create_user("Maker", "maker@example.com", "x", 1).unwrap(), db.create_user("Buyer", "buyer@example.com", "x", 1).unwrap(), db.create_user("Warden", "warden@example.com", "x", 1).unwrap());
         db.set_role(boss.id, Role::Admin, 1).unwrap();
         let boss = db.user(boss.id).unwrap().unwrap();
-        let rules = Rules { fee_percent: 20, paid: true, direct: false, max_bytes: 1 << 40, free: None, reserve_bytes: 0 };
+        let rules = Rules { fee_percent: 20, paid: true, direct: false, crypto: false, crypto_payout: 2000, max_bytes: 1 << 40, free: None, reserve_bytes: 0 };
         let draft = json!({ "title": "House pack", "summary": "Ten tuned drift cars.", "description": "", "category": "vehicle", "price": 1000 });
         // A creator must set up payouts to charge; staff need not.
         assert_eq!(db.mk_tx(|| db.mk_act(&maker, &rules, "addon.save", &draft, 1)).unwrap_err().field, Some("price"));
