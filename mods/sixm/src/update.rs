@@ -27,7 +27,7 @@ pub mod server;
 /// The upstream FasterMP build this fork is based on. It is sent to servers on
 /// joining (for their oldest-build check), so it stays upstream's number:
 /// kept equal to `larp_net::BUILD`.
-pub const BUILD: u32 = 194;
+pub const BUILD: u32 = 195;
 /// This fork's releases on that base: raised for every fork release, and set
 /// back to 1 when `BUILD` moves to a newer upstream base.
 pub const FORK_RELEASE: u32 = 1;
