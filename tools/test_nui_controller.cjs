@@ -31,12 +31,12 @@ function check(entry,body,label){
 }
 try{
 check('apps/sixm-server/resources/peds/ui/index.html',`
-const page={action:'sixm-mod-menu:show',page:'SixM menu',cursor:'entry-1',
+const page={action:'sixm-mod-menu:show',page:'FasterMP menu',cursor:'entry-1',
   rows:[{id:'entry-1',label:'Vehicles',kind:'button'},{id:'entry-2',label:'Characters',kind:'button'}]};
 post({...page,revision:1});
 pad('down');
 assert(document.activeElement.dataset.id==='entry-2','Pad selects the second action');
-post({...page,revision:2,rows:[...page.rows,{id:'entry-3',label:'SixM settings',kind:'button'}]});
+post({...page,revision:2,rows:[...page.rows,{id:'entry-3',label:'FasterMP settings',kind:'button'}]});
 assert(document.activeElement.dataset.id==='entry-2','Delayed policy must not change focus');
 assert(document.activeElement.matches('button.row')&&!document.querySelector('.row button'),'The whole row is the button');
 pad('accept');
@@ -173,6 +173,7 @@ assert(!by('voiceTab').disabled,'Voice settings can be changed off a voice serve
 // This game sends no levels: its own limits (up to 400% and 200%) stand, and its 250% shows.
 {const top=id=>[...by(id).options].at(-1).textContent;assert(top('voiceMic')==='400%'&&top('voiceOutput')==='200%','its own limits stand: '+top('voiceMic')+' '+top('voiceOutput'));}
 assert(by('voiceMic').value==='250','a saved 250% is shown, not left blank: '+by('voiceMic').value);assert(by('voiceSave').disabled,'nothing to save until something changes');
+assert(by('voiceEffects').value==='on','A game from before the radio and phone sound plays it on');
 by('voiceTab').click();await new Promise(r=>setTimeout(r,10));
 assert(!by('voiceAway').hidden,'Off a voice server, Voice says its settings wait for one');
 post({type:'sixm-rebinds',rows:[],keys:[[0,'Unbound']],pads:[[0,'Unbound']],voice:{current:v,defaults:v,running:true}});

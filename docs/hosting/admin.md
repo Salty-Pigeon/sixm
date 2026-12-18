@@ -152,7 +152,7 @@ A ban is for the player's key. On a server that requires Fluxer
 (`fluxer.required`), it is also for the Fluxer account they signed in with, so
 making a new key doesn't get them back in: the same account is refused on any
 key. On a server that doesn't require Fluxer, the account isn't checked, so
-somebody who makes a new key can join again. SixM doesn't use addresses or
+somebody who makes a new key can join again. FasterMP doesn't use addresses or
 hardware to recognise people. `unban` lifts the key and the account together.
 Bans are kept in
 `bans.json` beside the settings file. Keep it private, don't share it between
@@ -214,13 +214,15 @@ Stop moderation to disable these commands and other moderation tools.
 | Server command | Arguments | Result |
 | --- | --- | --- |
 | `rules` | [reload] | Show greeting and name filter status, or reread both for future joins. |
-| `world` | none | Clock, rate, weather hash or local mode, ambient state, traffic, people and whether names are shown. |
+| `world` | none | Clock, rate, weather hash or local mode, ambient state, traffic, people, whether names are shown, and wanted AI status. |
 | `time` | `HH:MM` | Set the clock to 00:00–23:59, resetting seconds. |
 | `weather` | none; `cycle`; or optional `instant` followed by a name, `0x` hash or `none` | Report the weather cycle, resume it, or stop it and request a fixed type or local weather. A normal change may wait for the current blend. Use `weather instant rain` for an immediate change. |
 | `ambient` | `on` or `off` | Enable or disable game traffic and pedestrians. Off: in free roam the games also share none of their own. |
 | `nameplates` | `on` or `off` | Show or hide other players' names, health and armour over their heads in every game that knows the setting, until restart. `world` shows it. |
+| `cops` | `on` or `off` | Let the game make its own street police in free roam, or not, in every game that knows the setting, until restart. `world` shows it. |
 | `traffic` | `0` to `1` | Change the free roam traffic cap until restart, e.g. `traffic 0.5`. Existing cars stay until the game removes them. |
 | `people` | `0` to `1` | Change the free roam pedestrian cap until restart. `world` shows both settings. `ambient off` overrides both. |
+| `wanted` | none, `on`, `off`, or `max <0-6>` | Show or change wanted AI and maximum wanted level until restart (e.g. `wanted on`, `wanted max 3`, `wanted off`) in updated games that know the setting. Turning it off clears wanted levels in those games. Older games ignore runtime changes and `max`, keeping police on or off as negotiated at join (with up to 6 stars when on). |
 | `objects` | none | Show shared object IDs, kinds, models, owners and positions. |
 | `remove` | decimal object ID | Remove the matching shared object, not a player. Check `objects` first. |
 
@@ -231,6 +233,30 @@ Admins can do the same from inside the game with `/time 21:30`,
 `/weather cycle`. The [world](../../apps/sixm-server/resources/world/server.luau)
 resource adds them. It comes with every new server; on an older one, copy its
 folder from a fresh `init`. The change is for everyone on the server.
+
+### Busy streets
+
+On a busy server, traffic can pile up into jams that never clear: a car
+stuck behind a crash or an abandoned car, and the queue behind it. The
+[traffic-cleanup](../../apps/sixm-server/resources/traffic-cleanup/server.luau)
+resource clears them where no one is looking. It comes with every server but
+does nothing until an admin types `/trafficclean on` (or `trafficclean on` at
+the console). That choice is kept between restarts. When it is on:
+
+- **Stuck traffic** goes after 90 s standing, or 45 s in a jam of 4 or more,
+  when no player is within 120 m. The game that runs the car takes it away,
+  and only if the car is not on that player's screen, not within 60 m of them
+  and has no player in it. Games from before this resource ignore the request.
+- **Abandoned cars** that players or scripts made go after 10 minutes empty and
+  still, with no player within 120 m.
+- **Busy servers** get less traffic: with 24 or more players in, the traffic
+  amount is lowered to 0.6 of the server's own, and put back when it drops
+  below 21.
+
+`/trafficclean` shows what it does and how much it has cleared.
+`/trafficclean set <name> <number>` changes one number, for example
+`/trafficclean set keep_near 150` or `/trafficclean set abandoned 0` (never).
+`/trafficclean reset` puts every number back.
 
 ## Radio station
 
@@ -271,12 +297,13 @@ is, and without the five-second wait.
 
 An admin types `/god` in chat to switch god mode on or off for their own
 character, or `/god on` and `/god off`. While it is on, their character can't
-be hurt, by the world or by other players. Chat says whether it is on once
+be hurt, by the world or by other players. Switching it on also heals them to
+full health, once (not if they are dead: that needs a revive). Chat says whether it is on once
 their game confirms it. Only admins can use it: the server checks, not the
 game. Admins also bypass server-side god mode anticheat. It goes off when the admin leaves, when they are no longer an admin
 (within a second of `admin remove`) and when the `god` resource stops. Stop
 `god` to turn the command off for everyone. A game too old for it says to
-update SixM.
+update FasterMP.
 
 ## Resources
 
@@ -318,11 +345,12 @@ Each kind of teleport can be on for everyone, for admins only, or off:
 | `travel` | `access` at the top of `resources/waypoint/server.luau` | `"all"` (default), `"admin"`, `"off"` | `/tp` alone, to your marker; accepting a `/meet` invitation |
 | `share` | the same | `"all"` (default), `"admin"`, `"off"` | `/meet`, inviting others to your marker |
 | `player` | the same | `"all"` (default), `"admin"`, `"off"` | `/tp <name or #id>`, `/tp @p`, `/tp @r` |
+| `coords` | the same | `"admin"` (default), `"all"`, `"off"` | `/tp x y z` to a place, and `~` for where you are (`/tp ~ ~ ~100`) |
 | `moves` | top of `resources/moderation/server.luau` | `"admin"` (default), `"off"` | admins moving other players: `/tp <who> <to>` and `@a` |
 
-Set all four to `"off"`, then `restart waypoint` and `restart moderation`
+Set all five to `"off"`, then `restart waypoint` and `restart moderation`
 to disable these commands. The server checks travel, sharing and forced
-moves. `player` is a client command setting, not a server admission check;
+moves, and coordinates. `player` is a client command setting, not a server admission check;
 older clients may ignore it. None of these switches controls admin visits
 (`/goto`) or invitations via `/bring`.
 
@@ -333,7 +361,7 @@ to you without asking for consent. A name, even two words, is a visit,
 as is `/tp player #5`. Admins aren't moved by other
 admins unless the command ends in `--force` (`/tp @a @s --force`,
 `/tp #5 @s --force`), and both players must be alive in main free roam. A player on an older
-SixM isn't moved. A moved player in a car gets out and goes on foot; the car
+FasterMP isn't moved. A moved player in a car gets out and goes on foot; the car
 stays. A group goes on while the admin and the destination stay connected in
 main free roam: it lands around where the destination was when it began, even
 if they move (up to 500 m) in the meantime. A group takes up to 250 players,

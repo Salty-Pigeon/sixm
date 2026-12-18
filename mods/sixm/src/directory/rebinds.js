@@ -17,7 +17,7 @@ function showTalk(){
 }
 const named=(list,id)=>list.find(x=>x[0]===id)?.[1]||'Unbound';
 const keysFor=row=>model.holdKeys?.[row.id]||model.keys;
-const voiceFields=['voiceEnabled','voiceHot','voiceNoise','voiceMic','voiceOutput'];
+const voiceFields=['voiceEnabled','voiceHot','voiceNoise','voiceEffects','voiceMic','voiceOutput'];
 function fill(id,min,max,defaultValue){
   const picker=$(id);picker.replaceChildren();
   for(let n=min;n<=max;n+=25){
@@ -25,10 +25,10 @@ function fill(id,min,max,defaultValue){
     picker.append(option);
   }
 }
-const voiceSnapshot=()=>({hotMic:$('voiceHot').checked,enabled:$('voiceEnabled').value==='on',noiseSuppression:$('voiceNoise').value==='on',mic:Number($('voiceMic').value),output:Number($('voiceOutput').value)});
+const voiceSnapshot=()=>({hotMic:$('voiceHot').checked,enabled:$('voiceEnabled').value==='on',noiseSuppression:$('voiceNoise').value==='on',effects:$('voiceEffects').value==='on',mic:Number($('voiceMic').value),output:Number($('voiceOutput').value)});
 const voiceDirty=()=>!!voiceSaved&&Object.entries(voiceSnapshot()).some(([key,value])=>value!==voiceSaved[key]);
 function loadVoice(p){
-  $('voiceHot').checked=p.hotMic===true;$('voiceEnabled').value=p.enabled?'on':'off';$('voiceNoise').value=p.noiseSuppression===false?'off':'on';$('voiceMic').value=p.mic;$('voiceOutput').value=p.output;
+  $('voiceHot').checked=p.hotMic===true;$('voiceEnabled').value=p.enabled?'on':'off';$('voiceNoise').value=p.noiseSuppression===false?'off':'on';$('voiceEffects').value=p.effects===false?'off':'on';$('voiceMic').value=p.mic;$('voiceOutput').value=p.output;
 }
 // A slider moved with the pad is saved a moment after it stops (`sliding`).
 let sliding=null;
@@ -65,6 +65,8 @@ function general(){
     $('genFluxerNote').textContent=f?.failed?'Sign-in failed: '+f.failed:'Some servers need it. Only servers you join with Fluxer get your account.';
   }
   $('genTags').checked=!!g.nameplates;
+  $('genChatFilter').checked=!!g.chatFilter;
+  $('genGestureAsks').checked=g.gestureAsks!==false;
   const [min,max,step,def]=g.ranges||[10,500,10,120],range=$('genRange');
   Object.assign(range,{min,max,step});
   if(document.activeElement!==range)range.value=g.range;
@@ -72,6 +74,7 @@ function general(){
   $('genRangeHint').textContent='How far away names show. Default '+def+' m.';
   $('genAutojoin').checked=!!g.autojoin;$('genPings').checked=!!g.pings;
   $('genDiscordRow').hidden=g.discord==null;$('genDiscord').checked=!!g.discord;
+  $('genDiscordServersRow').hidden=g.discordServers==null;$('genDiscordServers').checked=!!g.discordServers;
   const story=askMode??!!g.story;
   $('genOnline').setAttribute('aria-pressed',String(!story));$('genStory').setAttribute('aria-pressed',String(story));
   $('genModeAsk').hidden=askMode==null||askMode===!!g.story;
@@ -93,7 +96,7 @@ function chooseMode(story){
   if(askMode!=null)$('genModeNo').focus();
 }
 function text(message){status.textContent=message;}
-const generalFields=['genRename','genTags','genRange','genAutojoin','genDiscord','genOnline','genStory','genUpdates','genCheck','genCommunity','genClassic'];
+const generalFields=['genRename','genTags','genRange','genChatFilter','genGestureAsks','genAutojoin','genDiscord','genDiscordServers','genOnline','genStory','genUpdates','genCheck','genCommunity','genClassic'];
 function buttons(){ for(const id of generalFields)$(id).disabled=pending||!model?.general;
   $('genRange').disabled ||= !$('genTags').checked;$('genCheck').disabled ||= !$('genUpdates').checked;
   $('genOnline').disabled ||= !!model?.general?.switching;$('genStory').disabled ||= !!model?.general?.switching;
@@ -162,7 +165,7 @@ async function assign(row,field,value){
   if(reply){showTalk();text(reply.note||'Saved.');}
 }
 function takeRows(reply){for(const now of reply.rows||[]){const r=draft.find(x=>x.id===now.id);if(r){r.key=now.key;r.pad=now.pad;r.wheel=now.wheel;}}}
-// Waits for a press on a wheel or joystick for `row`: SixM hears it, binds
+// Waits for a press on a wheel or joystick for `row`: FasterMP hears it, binds
 // and saves it, and is asked every so often whether it has.
 async function wheelListen(row){
   listen(null);
@@ -199,7 +202,7 @@ async function request(route,data={}){
     if(same!==epoch||!model)return false;
     if(!reply?.ok){text(reply?.error||'Could not apply changes.');return false;}
     return reply;
-  }catch(_){if(same===epoch)text('Could not reach SixM. Try again.');return false;}
+  }catch(_){if(same===epoch)text('Could not reach FasterMP. Try again.');return false;}
   finally{if(same===epoch){pending=false;buttons();}}
 }
 $('bindReset').onclick=async()=>{
@@ -215,7 +218,7 @@ $('bindCancel').onclick=close;$('settingsClose').onclick=close;
 for(const key of SECTIONS)$(key+'Tab').onclick=()=>selectSection(key);
 $('genRename').onclick=()=>void request('rename');
 $('genCommunity').onclick=()=>void say('fluxer-community');
-for(const [id,route] of [['genTags','nameplates'],['genAutojoin','autojoin'],['genPings','pings'],['genDiscord','discord'],['genUpdates','updates']])
+for(const [id,route] of [['genTags','nameplates'],['genChatFilter','chat-filter'],['genGestureAsks','gesture-asks'],['genAutojoin','autojoin'],['genPings','pings'],['genDiscord','discord'],['genDiscordServers','discord-servers'],['genUpdates','updates']])
   $(id).onchange=()=>void say(route,{on:$(id).checked});
 $('genRange').oninput=()=>{$('genRangeOut').textContent=$('genRange').value+' m';};
 $('genRange').onchange=()=>void say('nameplate-range',{metres:Number($('genRange').value)});
@@ -338,7 +341,8 @@ Object.defineProperty(window,'SixMRebinds',{value:Object.freeze({
     // The page has what it saved itself; an echo changes only what General shows.
     if(model&&!root.hidden){model.general=data.general;model.fluxer=data.fluxer;model.closeKey=data.closeKey;general();return;}
     model=data;draft=data.rows.map(r=>({...r}));pending=false;epoch++;
-    voiceSaved=data.voice?.current||null;
+    // A game from before the radio and phone sound plays it on.
+    voiceSaved=data.voice?.current?{effects:true,...data.voice.current}:null;
     // The levels the game allows. A game that doesn't say is one from before the
     // limits were lowered, which still takes (and may have saved) up to 400% and 200%.
     if(voiceSaved){const l=data.voice.levels;fill('voiceMic',l?.mic?.[0]??50,l?.mic?.[1]??400,data.voice.defaults.mic);fill('voiceOutput',l?.output?.[0]??0,l?.output?.[1]??200,data.voice.defaults.output);loadVoice(voiceSaved);}

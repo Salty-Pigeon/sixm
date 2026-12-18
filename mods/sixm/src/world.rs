@@ -260,6 +260,7 @@ fn closest_vehicle_listed(m: &Mod, at: Vector3, radius: f32, model: u64) -> Opti
 static MOVED: std::sync::Mutex<Vec<(Guid, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
 
 fn moved(entity: Guid) {
+    note_write(entity);
     let now = std::time::Instant::now();
     let mut moved = MOVED.lock().unwrap_or_else(|e| e.into_inner());
     moved.retain(|(g, at)| *g != entity && now.saturating_duration_since(*at) < std::time::Duration::from_secs(1));
@@ -450,9 +451,9 @@ const CRIMINAL: u32 = 0xB94F_C338;
 /// (relationship 0) they lock on and land (2026-12-07: 30, 30, 19 and a
 /// knockout relayed). The game's AI then fights the player (melee combat,
 /// 40 health off): the puppets clear that every tick ([`in_combat`]).
-pub fn make_fightable(m: &Mod, ped: Guid) {
-    m.call(n::SET_PED_CONFIG_FLAG, &Args::new().guid(ped).int(FLAG_COMPANION_FRIENDLY).bool(false));
-    m.call(n::SET_PED_RELATIONSHIP_GROUP_HASH, &Args::new().guid(ped).uint(CRIMINAL));
+pub fn make_fightable(m: &Mod, ped: Guid) -> bool {
+    let flag = m.call(n::SET_PED_CONFIG_FLAG, &Args::new().guid(ped).int(FLAG_COMPANION_FRIENDLY).bool(false)).is_some();
+    m.call(n::SET_PED_RELATIONSHIP_GROUP_HASH, &Args::new().guid(ped).uint(CRIMINAL)).is_some() && flag
 }
 
 /// `IS_PED_IN_COMBAT(ped, nobody)` or `IS_PED_IN_MELEE_COMBAT(ped)`.
@@ -478,6 +479,20 @@ pub(crate) fn combat_read(m: &Mod, ped: Guid) -> Option<bool> {
 /// the same flags: 5 of 5 tries against 0 of 5 here (measured 2026-12-13).
 pub(crate) const REL_GROUP_FRIEND: u32 = 0xA448_EF1C;
 
+/// The player's own relationship group, `PLAYER` (joaat), the one the game's
+/// people are strangers to.
+pub(crate) const REL_GROUP_PLAYER: u32 = 0x6F07_83F5;
+
+/// The relationship group `ped` is in, if it can be read.
+pub(crate) fn group_of(m: &Mod, ped: Guid) -> Option<u32> {
+    m.call(n::GET_PED_RELATIONSHIP_GROUP_HASH, &Args::new().guid(ped)).map(|r| r.uint())
+}
+
+/// Puts `ped` in `group`; whether the call ran.
+pub(crate) fn set_group(m: &Mod, ped: Guid, group: u32) -> bool {
+    m.call(n::SET_PED_RELATIONSHIP_GROUP_HASH, &Args::new().guid(ped).uint(group)).is_some()
+}
+
 /// `CPedConfigFlags` cleared/set for friendly remote drivers so non-story ped
 /// models are never treated as hostile targets to carjack.
 const FLAG_IS_ENEMY: i32 = 183;
@@ -489,10 +504,34 @@ const FLAG_HOSTILE_464: i32 = 464;
 /// seat in a vehicle `ped` drives instead of carjacking seat -1, even when
 /// `ped` uses a non-story NPC model.
 pub fn make_liked(m: &Mod, ped: Guid) {
-    m.call(n::SET_PED_CONFIG_FLAG, &Args::new().guid(ped).int(FLAG_IS_ENEMY).bool(false));
-    m.call(n::SET_PED_CONFIG_FLAG, &Args::new().guid(ped).int(FLAG_COMPANION_FRIENDLY).bool(true));
-    m.call(n::SET_PED_CONFIG_FLAG, &Args::new().guid(ped).int(FLAG_HOSTILE_464).bool(false));
-    m.call(n::SET_PED_RELATIONSHIP_GROUP_HASH, &Args::new().guid(ped).uint(REL_GROUP_FRIEND));
+    set_occupant(m, ped, OccupantRelation::Entry);
+}
+
+/// Both profiles are local to the already-owned replica; never change a
+/// relationship table or the local player's group.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum OccupantRelation {
+    #[default]
+    Entry,
+    Shootable,
+}
+
+impl OccupantRelation {
+    fn values(self) -> [u32; 4] {
+        match self {
+            Self::Entry => [REL_GROUP_FRIEND, 0, 1, 0],
+            Self::Shootable => [CRIMINAL, 0, 0, 0],
+        }
+    }
+}
+
+pub(crate) fn set_occupant(m: &Mod, ped: Guid, relation: OccupantRelation) -> bool {
+    let want = relation.values();
+    let mut ok = true;
+    for (id, value) in FRIEND_FLAGS.into_iter().zip(want[1..].iter().copied()) {
+        ok &= m.call(n::SET_PED_CONFIG_FLAG, &Args::new().guid(ped).int(id).bool(value != 0)).is_some();
+    }
+    m.call(n::SET_PED_RELATIONSHIP_GROUP_HASH, &Args::new().guid(ped).uint(want[0])).is_some() && ok
 }
 
 const FRIEND_FLAGS: [i32; 3] = [FLAG_IS_ENEMY, FLAG_COMPANION_FRIENDLY, FLAG_HOSTILE_464];
@@ -505,8 +544,8 @@ pub(crate) fn friend_state(m: &Mod, ped: Guid) -> [Option<u32>; 4] {
 }
 
 /// Only write known mismatches, and only count confirmed repairs.
-pub(crate) fn repair_friend(m: &Mod, ped: Guid) -> u8 {
-    let want = [REL_GROUP_FRIEND, 0, 1, 0];
+pub(crate) fn repair_friend(m: &Mod, ped: Guid, relation: OccupantRelation) -> u8 {
+    let want = relation.values();
     let before = friend_state(m, ped);
     let mut changed = 0u8;
     for i in [1usize, 2, 3, 0] {
@@ -806,8 +845,67 @@ pub fn velocity_read(m: &Mod, entity: Guid) -> Option<Vector3> {
     m.call(n::GET_ENTITY_VELOCITY, &Args::new().guid(entity).int(0)).map(|r| r.vector()).filter(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite())
 }
 
+thread_local! {
+    /// The one thing whose writes are counted ([`watch`]): `car_tune`'s grip
+    /// trim follows the car the player drives. Every other write (the puppets
+    /// move every remote car and person each frame) costs one compare.
+    static WATCHED: std::cell::Cell<Option<Guid>> = const { std::cell::Cell::new(None) };
+    /// How many times SixM moved the watched thing or set its velocity; it only
+    /// ever goes up, also across a change of what is watched.
+    static WRITES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Count SixM's writes to `entity` from now on, and to nothing else (none:
+/// count nothing). Writes are counted on the thread that makes them, the
+/// game's tick, where the trim reads them too.
+pub fn watch(entity: Option<Guid>) {
+    WATCHED.set(entity);
+}
+
+fn note_write(entity: Guid) {
+    if WATCHED.get() == Some(entity) {
+        WRITES.set(WRITES.get() + 1);
+    }
+}
+
+/// A stamp of SixM's writes to `entity`, the thing [`watch`]ed (0 for anything
+/// else): one that differs from the one read before says SixM moved it or set
+/// its velocity since (`car_tune`'s grip trim drops its reading of a car then,
+/// since the velocity jumped by SixM's hand).
+pub fn write_stamp(entity: Guid) -> u64 {
+    if WATCHED.get() == Some(entity) { WRITES.get() } else { 0 }
+}
+
+#[test]
+fn only_the_watched_thing_has_its_writes_counted() {
+    let (a, b) = (Guid { low: 1, high: 7 }, Guid { low: 2, high: 7 });
+    watch(None);
+    note_write(a);
+    assert_eq!(write_stamp(a), 0, "nothing watched");
+    watch(Some(a));
+    let first = write_stamp(a);
+    note_write(b);
+    assert_eq!(write_stamp(a), first, "another thing's write");
+    assert_eq!(write_stamp(b), 0);
+    note_write(a);
+    assert_ne!(write_stamp(a), first, "its own write");
+    // However many other things are written, the watched one keeps its stamp.
+    let now = write_stamp(a);
+    for low in 0..1000 {
+        note_write(Guid { low: 100 + low, high: 7 });
+    }
+    assert_eq!(write_stamp(a), now);
+    // Watching another starts no lower: an old stamp never comes back.
+    watch(Some(b));
+    note_write(b);
+    assert!(write_stamp(b) > now);
+    watch(None);
+    assert_eq!(write_stamp(b), 0);
+}
+
 /// True means the native dispatch ran, not that the physics body moved.
 pub fn set_velocity(m: &Mod, entity: Guid, v: Vector3) -> bool {
+    note_write(entity);
     m.call(n::SET_ENTITY_VELOCITY, &Args::new().guid(entity).vector(v)).is_some()
 }
 
@@ -1768,3 +1866,121 @@ mod camera_tests {
 #[cfg(test)]
 #[path = "world_retirement_tests.rs"]
 mod retirement_tests;
+/// The local player's current wanted level (`GET_PLAYER_WANTED_LEVEL`),
+/// clamped to `0..=larp_net::MAX_WANTED_LEVEL`. The game (1.0.2.1) takes the
+/// 128-bit player ped [`Guid`] (`q q -> q`), not a 1-slot player index.
+pub fn wanted_level(m: &Mod, ped: Guid) -> Option<u8> {
+    larp_mod_api::script::player::get_player_wanted_level(m, ped)
+        .map(|n| n.clamp(0, i32::from(larp_net::MAX_WANTED_LEVEL)) as u8)
+}
+
+/// Clears the local player's wanted level (`CLEAR_PLAYER_WANTED_LEVEL`,
+/// `q q -> void`).
+pub fn clear_wanted(m: &Mod, ped: Guid) -> bool {
+    larp_mod_api::script::player::clear_player_wanted_level(m, ped).is_some()
+}
+
+/// Raises the local player's wanted level to `level` (`1..=MAX_WANTED_LEVEL`)
+/// via Build 193's tested `LAW::_RAISE_PLAYER_WANTED_LEVEL` (`q q i -> void`).
+///
+/// Lowering from a higher level must clear on a prior frame before raising,
+/// because calling `CLEAR_PLAYER_WANTED_LEVEL` and `_RAISE_PLAYER_WANTED_LEVEL`
+/// in the same tick lets the pending clear wipe the raise back to `0`.
+pub fn raise_wanted(m: &Mod, ped: Guid, level: u8) -> bool {
+    let clamped = i32::from(level.min(larp_net::MAX_WANTED_LEVEL));
+    if clamped <= 0 {
+        return false;
+    }
+    larp_mod_api::script::law::raise_player_wanted_level(m, ped, clamped).is_some()
+}
+
+/// Whether the local player is currently being arrested
+/// (`IS_PLAYER_BEING_ARRESTED(ped, false)`, `q q i -> q`).
+pub fn being_arrested(m: &Mod, ped: Guid) -> bool {
+    m.call(
+        n::IS_PLAYER_BEING_ARRESTED,
+        &Args::new().guid(ped).bool(false),
+    )
+    .is_some_and(|r| r.bool())
+}
+
+/// Resets the local player's arrest state (`RESET_PLAYER_ARREST_STATE`,
+/// `q q -> void`) so the single-player busted sequence does not trigger.
+pub fn reset_arrest_state(m: &Mod, ped: Guid) -> bool {
+    m.call(n::RESET_PLAYER_ARREST_STATE, &Args::new().guid(ped))
+        .is_some()
+}
+
+/// The entity that killed `ped` (`GET_PED_SOURCE_OF_DEATH`, `v -> v`), or
+/// `None` if unknown or `Guid::NONE`.
+pub fn ped_source_of_death(m: &Mod, ped: Guid) -> Option<Guid> {
+    m.call(n::GET_PED_SOURCE_OF_DEATH, &Args::new().guid(ped))
+        .map(|r| r.guid())
+        .filter(|g| g.is_some())
+}
+
+/// The weapon or damage hash that killed `ped` (`GET_PED_CAUSE_OF_DEATH`,
+/// `v -> q`).
+pub fn ped_cause_of_death(m: &Mod, ped: Guid) -> Option<u64> {
+    m.call(n::GET_PED_CAUSE_OF_DEATH, &Args::new().guid(ped))
+        .map(|r| r.0[0])
+}
+
+/// `ped`'s default relationship group hash
+/// (`GET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH`, `v -> q`).
+pub fn rel_group_default(m: &Mod, ped: Guid) -> Option<u32> {
+    m.call(
+        n::GET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH,
+        &Args::new().guid(ped),
+    )
+    .map(|r| r.uint())
+}
+
+/// Compile-time ASCII-lowercasing Jenkins one-at-a-time hash matching the
+/// title's name hashes (`crate::script_markers::joaat`).
+const fn joaat(text: &str) -> u32 {
+    let bytes = text.as_bytes();
+    let mut h: u32 = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        h = h.wrapping_add(bytes[i].to_ascii_lowercase() as u32);
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+        i += 1;
+    }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h.wrapping_add(h << 15)
+}
+
+const REL_GROUP_COP: u32 = joaat("COP");
+const REL_GROUP_ARMY: u32 = joaat("ARMY");
+const REL_GROUP_SECURITY_GUARD: u32 = joaat("SECURITY_GUARD");
+const REL_GROUP_LAW: u32 = joaat("LAW");
+
+/// Whether `hash` is one of the title's law-enforcement relationship groups.
+pub fn is_law_rel_group(hash: u32) -> bool {
+    matches!(
+        hash,
+        REL_GROUP_COP | REL_GROUP_ARMY | REL_GROUP_SECURITY_GUARD | REL_GROUP_LAW
+    )
+}
+
+#[cfg(test)]
+mod wanted_tests {
+    use super::*;
+
+    #[test]
+    fn law_relationship_groups_match_title_joaat() {
+        for name in ["COP", "ARMY", "SECURITY_GUARD", "LAW"] {
+            assert!(
+                is_law_rel_group(crate::script_markers::joaat(name)),
+                "{name}"
+            );
+        }
+        assert_eq!(joaat("CRIMINAL"), CRIMINAL);
+        assert!(!is_law_rel_group(0));
+        assert!(!is_law_rel_group(CRIMINAL));
+        assert!(!is_law_rel_group(REL_GROUP_FRIEND));
+    }
+}

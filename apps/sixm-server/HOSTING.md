@@ -1,8 +1,8 @@
-# Hosting a sixm server
+# Hosting a FasterMP server
 
 Reference: [server.toml](https://github.com/traidy2222/FasterMP/blob/main/docs/hosting/server-toml.md) · [Console and admins](https://github.com/traidy2222/FasterMP/blob/main/docs/hosting/admin.md) · [Updating](https://github.com/traidy2222/FasterMP/blob/main/docs/hosting/updates.md)
 
-A sixm server is one program, `sixm-server.exe`. It needs no game, no GPU
+A FasterMP server is one program, `sixm-server.exe`. It needs no game, no GPU
 and no account: a spare PC or a small Windows VPS will do. Players join it
 from their game with sixm.
 
@@ -30,6 +30,10 @@ access, allow only the network profiles you intend to host on.
 
 Only have `sixm-server.exe`? Put it in a folder of its own and double-click
 it: it asks the same and writes the rest.
+
+**On Linux:** download `sixm-server-linux-x64.tar.gz` from the same release,
+then `tar -xzf sixm-server-linux-x64.tar.gz && cd sixm-server && ./sixm-server`.
+It asks the same questions. To run it in Docker instead, see section 9.
 
 The window is the server's **console**: type `help` there. Close the window
 or press Ctrl+C to stop it.
@@ -105,9 +109,9 @@ story = true      # listed twice: "(free roam)" and "(story mode)"
 icon = "icon.png" # optional: a square PNG, 128x128, at most 16 KiB
 ```
 
-Without an icon the list shows the server's initials. For now it shows them
-with one too: the list keeps the icon, but the site and the F8 browser don't
-draw it yet. The icon's rules are in
+The F8 browser shows the icon on the server's tile; without one it shows
+the server's initials. The list site doesn't draw icons yet. The icon's rules
+are in
 [server.toml](../../docs/hosting/server-toml.md#server-icon).
 
 ### Fluxer sign-in
@@ -116,7 +120,7 @@ Players can sign in with their Fluxer account from the server browser (F8).
 The game opens the browser, Fluxer asks the player to allow it, and the server
 list (<https://sixm-servers.vercel.app>) finishes the sign-in: it asks Fluxer
 who it was, revokes Fluxer's tokens at once, and gives the game a **pass**: the
-Fluxer account and the player's sixm key, signed with the list's pass key. The
+Fluxer account and the player's FasterMP key, signed with the list's pass key. The
 game stores it for up to 30 days. Only the disclosed **Join with Fluxer**
 button on a pinned, required listing allows sharing, and only if the server
 also asks in its challenge. This gives the server your account including
@@ -133,11 +137,11 @@ it checks the pass's signature against the list's key, built into sixm.
   `Fluxer sign-in required:`, and their game offers to sign in. Listed with a
   `fluxer-required` tag. Players there play under their Fluxer name: the
   account's display name, or its username when that one is empty or blocked
-  (by `names.txt` or SixM's own filter). The name a player chose in the game
+  (by `names.txt` or FasterMP's own filter). The name a player chose in the game
   isn't used, and character names (`first_join`) aren't claimed.
 - `[fluxer] trust = ["<key>"]` (or `--fluxer-trust <key>`): also take passes
   signed by another key (64 hex digits), for a list of your own that signs
-  passes. The SixM list's are always taken. Whoever holds such a key can say
+  passes. The FasterMP list's are always taken. Whoever holds such a key can say
   that a player is any Fluxer account, also one of your admins: only add a
   key you trust that far.
 
@@ -156,7 +160,7 @@ in two ways, by itself, and either is enough:
 
 1. It asks the router to open the port (UPnP, as game consoles do), and closes
    it again when it stops.
-2. Where the router won't, the public sixm server introduces each player to
+2. Where the router won't, the public FasterMP server introduces each player to
    you: it tells your server and their game where the other is, both write to
    each other at the same moment, and both routers then let them through. The
    game connects to your server **directly**; the public one carries none of the
@@ -176,7 +180,8 @@ or advertise a friends invite.
   public IPv4 address.
 - **If neither helps,** a tunnel that supports UDP, such as playit.gg's, can forward to
   `localhost:30120`. Put the endpoint it supplies under `[list]` in
-  `server.toml`, for example `public = "example.com:12345"`.
+  `server.toml`, for example `public = "example.com:12345"`. An IPv6 address
+  goes in brackets: `public = "[2001:db8::1]:12345"`.
 - **Still no connection:** check the firewall for the profile and UDP port
   you intend to serve.
 - **Only some friends can't:** check their exact refusal against the
@@ -193,7 +198,7 @@ join, the ping shows. A firewall that drops it only makes the launcher show
 
 ## 4. How players join
 
-In the game, with sixm loaded: **F8**, and pick a server. Or in the F9
+In the game, with FasterMP loaded: **F8**, and pick a server. Or in the F9
 console, `connect` with an invite code (`connect <invite-code>`) or an
 address (`connect 203.0.113.10:30120`).
 
@@ -306,9 +311,9 @@ guarantee. Only join hosts and run resources you trust.
 
 ## 8. Versions
 
-A server and the games joining it must run the same sixm protocol. A game of
-another version is refused with the reason: "your sixm is older ... update
-sixm", or "this server runs an older sixm ... it needs updating". The list
+A server and the games joining it must run the same FasterMP protocol. A game of
+another version is refused with the reason: "your FasterMP is older ... update
+FasterMP", or "this server runs an older FasterMP ... it needs updating". The list
 shows a server of another version as such.
 
 Within that protocol, everyone plays on the server's own build
@@ -359,6 +364,23 @@ mkdir -p apps/sixm-server/docker/data
 sudo chown 10001:10001 apps/sixm-server/docker/data   # the container's user
 docker compose -f apps/sixm-server/docker/compose.yml up -d --build
 ```
+
+**Or pull the ready image.** Every release is also published as
+`ghcr.io/traidy2222/fastermp-server`, tagged with the release (`p11.NNN`);
+`latest` always points at the newest release, so the machine needs no clone and no build:
+
+```
+docker pull ghcr.io/traidy2222/fastermp-server:latest
+mkdir -p data && sudo chown 10001:10001 data   # the container's user
+docker run -d --name sixm-server --restart unless-stopped -it \
+  -p 30120:30120/udp -v "$PWD/data:/data" \
+  ghcr.io/traidy2222/fastermp-server:latest
+```
+
+The rest below is the same, with `docker restart -t 15 sixm-server` for the
+compose restart line; update with `docker pull`, then `docker rm -f sixm-server`
+and the `docker run` line again (`data/` is kept). Pin a release with its tag
+instead of `latest`.
 
 The first build takes some minutes. The first start writes `server.toml`,
 `admins.txt` and the resources into `apps/sixm-server/docker/data/`: change
@@ -452,4 +474,4 @@ Run the program in a terminal instead when you need the console.
 ### Check an installation without starting a server
 
 - `sixm-server --version` prints the build, wire protocol and source commit (or `unknown` for an archive with no Git metadata).
-- `sixm-server --check-config` checks `server.toml`, or the file named by `--config`, plus the configured resource directory. Exit 0 means no declaration errors were found; exit 1 prints the problems found. It does not bind, update, write files, start a resource or check what a script does at runtime. A FiveM manifest is read with the normal bounded manifest-only interpreter.
+- `sixm-server --check-config` checks `server.toml`, or the file named by `--config`, plus the configured resource directory. Exit 0 means no declaration errors were found; exit 1 prints the problems found. It reads `bind` as the start does (a name is looked up; no port means 30120), but does not bind, update, write files, start a resource or check what a script does at runtime. A FiveM manifest is read with the normal bounded manifest-only interpreter.

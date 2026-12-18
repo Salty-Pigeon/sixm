@@ -22,7 +22,7 @@
 //! (a weather type, hashed as the game hashes names) and `--no-ambient` (no
 //! game people or traffic). Lines typed into a running server change it:
 //! `time HH:MM`, `weather [cycle|<name|hex>|none]`, `ambient on|off`,
-//! `nameplates on|off`, `players`, `objects`, `remove <object id>`, `world`.
+//! `nameplates on|off`, `cops on|off`, `players`, `objects`, `remove <object id>`, `world`.
 //!
 //! Resources make the server's game (chat and the rest): folders in
 //! `--resources` (default `resources/`), started with the server; their
@@ -120,11 +120,11 @@ struct Args {
     bind: String,
     #[arg(long, default_value_t = 64)]
     max_players: usize,
-    /// Let in only games on this server's own SixM build; a game on another
+    /// Let in only games on this server's own FasterMP build; a game on another
     /// build changes to it by itself. On unless --min-build is given.
     #[arg(long)]
     same_build: Option<bool>,
-    /// Oldest SixM build welcome without a warning (0 disables the build check).
+    /// Oldest FasterMP build welcome without a warning (0 disables the build check).
     #[arg(long, default_value_t = larp_net::BUILD)]
     min_build: u32,
     /// What to do when the build is older or not reported.
@@ -157,6 +157,9 @@ struct Args {
     /// No wanted levels in free roam: the police never come (as on servers before wanted levels).
     #[arg(long)]
     no_wanted: bool,
+    /// No new police of the game's own on the streets in free roam (cars and officers), in every game that can.
+    #[arg(long)]
+    no_cops: bool,
     /// Send a still player's poses and states 20 times a second, as before, not 4-5.
     #[arg(long)]
     no_idle_heartbeat: bool,
@@ -169,6 +172,13 @@ struct Args {
     /// Free roam pedestrian cap, from 0 to 1.
     #[arg(long, default_value = "1")]
     people: larp_net::proto::Density,
+    /// Highest wanted level allowed when wanted is enabled, from 0 to 6.
+    #[arg(
+        long,
+        default_value_t = larp_net::MAX_WANTED_LEVEL,
+        value_parser = clap::value_parser!(u8).range(0..=6),
+    )]
+    max_wanted: u8,
     /// Players near each other each keep their own people instead of sharing one set.
     #[arg(long)]
     own_peds: bool,
@@ -204,7 +214,7 @@ struct Args {
     /// A PNG the list shows for it: square, 128×128 recommended, at most 256×256 and 16 KiB.
     #[arg(long)]
     icon: Option<String>,
-    /// Where players reach it, `host[:port]`, when not where its heartbeats come from (a tunnel).
+    /// Where players reach it, `host[:port]` or `[ipv6]:port`, when not where its heartbeats come from (a tunnel).
     #[arg(long)]
     public: Option<String>,
     /// The server's key file, what the list knows it by (made if missing).
@@ -416,6 +426,7 @@ fn check_config(args: &mut Args, given: &clap::ArgMatches, file: &std::path::Pat
         Ok(Some(c)) => {
             if let Err(e) = c.rules(file) { problems.push(e); }
             if let Err(e) = c.admin_tag() { problems.push(e); }
+            if let Err(e) = c.discord() { problems.push(e); }
             if let Err(e) = c.convars() { problems.push(e); }
             config::apply(args, given, c);
         }
@@ -432,8 +443,9 @@ fn check_config(args: &mut Args, given: &clap::ArgMatches, file: &std::path::Pat
     {
         problems.push(e);
     }
-    if !args.bind.rsplit_once(':' ).is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok()) {
-        problems.push("--bind: expected a host and port".into());
+    // The same reading as the start, so the check and the start agree.
+    if let Err(e) = larp_net::client::resolve(&args.bind) {
+        problems.push(format!("--bind: {e}"));
     }
     if let Err(e) = public_address(args) { problems.push(e); }
     if let Err(e) = fluxer_options(args) { problems.push(e); }
@@ -481,6 +493,27 @@ fn preflight_reports_multiple_problems_without_creating_files() {
     assert!(!root.exists());
 }
 
+#[test]
+fn the_check_takes_a_bind_as_the_start_does() {
+    let bind_problems = |bind: &str| {
+        let matches = Args::command()
+            .try_get_matches_from(["sixm-server", "--check-config", "--bind", bind])
+            .unwrap();
+        let mut args = Args::from_arg_matches(&matches).unwrap();
+        let config = std::env::temp_dir().join("sixm-no-such-config.toml");
+        let problems = check_config(&mut args, &matches, &config, None);
+        problems.into_iter().filter(|p| p.starts_with("--bind")).collect::<Vec<_>>()
+    };
+    // The start takes these (the default port when none is given).
+    for fine in ["0.0.0.0:30120", "0.0.0.0", "127.0.0.1:30121", "[::1]:30120", "[::1]"] {
+        assert!(bind_problems(fine).is_empty(), "{fine}: {:?}", bind_problems(fine));
+    }
+    // The start refuses these, so the check must too.
+    for bad in ["::1:30120", "0.0.0.0:99999", "0.0.0.0:port"] {
+        assert!(!bind_problems(bad).is_empty(), "{bad}");
+    }
+}
+
 fn main() {
     let given = Args::command().get_matches();
     let mut args = match Args::from_arg_matches(&given) {
@@ -489,7 +522,7 @@ fn main() {
     };
     let config_path = std::path::PathBuf::from(&args.config);
     if args.version {
-        println!("SixM server: build {}, protocol {}, commit {}",
+        println!("FasterMP server: build {}, protocol {}, commit {}",
             larp_net::BUILD, larp_net::proto::VERSION, env!("SIXM_SERVER_COMMIT"));
         return;
     }
@@ -519,6 +552,7 @@ fn main() {
     let mut admin_tag = config::AdminTag::default();
     let mut convars = config::Convars::default();
     let mut console = larp_net::proto::ConsoleAccess::default();
+    let mut discord = None;
     if args.command.is_none() {
         // The first start, opened by hand: ask, and write the settings.
         if std::env::args_os().len() == 1 && !config_path.exists() && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
@@ -544,6 +578,10 @@ fn main() {
                     Err(e) => return stop(e),
                 };
                 console = c.console();
+                discord = match c.discord() {
+                    Ok(d) => d,
+                    Err(e) => return stop(e),
+                };
                 config::apply(&mut args, &given, c);
             }
             Ok(None) => println!("{} no {} here: the defaults and flags (`sixm-server init` writes one)", stamp(), config_path.display()),
@@ -597,10 +635,20 @@ fn main() {
             }
         },
         None => {
-            let mut world = World { ms_per_minute: args.minute_ms, ambient: !args.no_ambient, empty_world: args.empty_world,
-                empty_parts: Some(args.empty_world_parts), traffic: Some(args.traffic), people: Some(args.people),
+            let mut world = World {
+                ms_per_minute: args.minute_ms,
+                ambient: !args.no_ambient,
+                empty_world: args.empty_world,
+                empty_parts: Some(args.empty_world_parts),
+                traffic: Some(args.traffic),
+                people: Some(args.people),
                 // Unset sends nothing: only a server that hides names says so.
-                nameplates: args.no_nameplates.then_some(false), ..World::default() };
+                nameplates: args.no_nameplates.then_some(false),
+                wanted: Some(!args.no_wanted),
+                max_wanted: Some(args.max_wanted),
+                cops: args.no_cops.then_some(false),
+                ..World::default()
+            };
             if let Err(e) = set_time(&mut world, &args.time) {
                 return stop(format!("--time: {e}"));
             }
@@ -711,7 +759,7 @@ fn main() {
                 character_names,
                 rules,
                 fluxer,
-                console,
+                (console, discord),
             ) {
                 restart::relaunch(next, |line| println!("{} {line}", stamp()));
             }
@@ -860,6 +908,16 @@ fn set_time(world: &mut World, t: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn wanted_status(w: &World) -> String {
+    format!(
+        "wanted: {} (max {})",
+        if w.effective_wanted() { "on" } else { "off" },
+        w.max_wanted
+            .unwrap_or(larp_net::MAX_WANTED_LEVEL)
+            .min(larp_net::MAX_WANTED_LEVEL),
+    )
+}
+
 /// The parts of an empty world a host turned off, by their server.toml names.
 fn empty_parts_off(p: larp_net::proto::EmptyParts) -> String {
     use larp_net::proto::EmptyParts as P;
@@ -879,13 +937,26 @@ fn show(w: &World) -> String {
     let clock = if w.ms_per_minute == 0 { "stopped".to_owned() } else { format!("{} ms a minute", w.ms_per_minute) };
     let mode = match (w.empty_world, w.empty_parts) {
         (false, _) => String::new(),
-        (true, Some(p)) if p != larp_net::proto::EmptyParts::ALL => format!(", empty world (parts {})", empty_parts_off(p)),
+        (true, Some(p)) if p != larp_net::proto::EmptyParts::ALL => {
+            format!(", empty world (parts {})", empty_parts_off(p))
+        }
         (true, _) => ", empty world".to_owned(),
     };
-    format!("{:02}:{:02} ({clock}), weather {weather}, ambient {}, traffic {}, people {}, nameplates {}{mode}",
-        w.hour, w.minute, if w.ambient { "on" } else { "off" },
-        w.traffic.map_or(1.0, |v| v.value()), w.people.map_or(1.0, |v| v.value()),
-        if w.nameplates == Some(false) { "off" } else { "on" })
+    let wanted = if w.effective_wanted() {
+        format!("wanted on (max {})", w.effective_max_wanted())
+    } else {
+        "wanted off".to_owned()
+    };
+    format!(
+        "{:02}:{:02} ({clock}), weather {weather}, ambient {}, traffic {}, people {}, nameplates {}, cops {}, {wanted}{mode}",
+        w.hour,
+        w.minute,
+        if w.ambient { "on" } else { "off" },
+        w.traffic.map_or(1.0, |v| v.value()),
+        w.people.map_or(1.0, |v| v.value()),
+        if w.nameplates == Some(false) { "off" } else { "on" },
+        if w.cops == Some(false) { "off" } else { "on" },
+    )
 }
 
 /// The admins, and the file they are kept in.
@@ -1026,6 +1097,28 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
             "on" | "off" => show(&server.set_world(|w| w.nameplates = Some(rest == "on"))),
             _ => "nameplates on|off".into(),
         },
+        "wanted" => match rest {
+            "" => wanted_status(&server.world()),
+            "on" => wanted_status(&server.set_world(|w| {
+                w.wanted = Some(true);
+                if w.max_wanted.is_none() {
+                    w.max_wanted = Some(larp_net::MAX_WANTED_LEVEL);
+                }
+            })),
+            "off" => wanted_status(&server.set_world(|w| {
+                w.wanted = Some(false);
+            })),
+            _ => match rest.strip_prefix("max ").and_then(|s| s.trim().parse::<u8>().ok()) {
+                Some(n) if n <= larp_net::MAX_WANTED_LEVEL => {
+                    wanted_status(&server.set_world(|w| w.max_wanted = Some(n)))
+                }
+                _ => "use: wanted [on|off|max 0..6]".into(),
+            },
+        },
+        "cops" => match rest {
+            "on" | "off" => show(&server.set_world(|w| w.cops = Some(rest == "on"))),
+            _ => "cops on|off".into(),
+        },
         "anticheat" => match rest {
             "" => format!("anticheat: {}", server.anticheat().as_str()),
             "off" | "log" | "on" | "kick" => {
@@ -1063,7 +1156,7 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
             Ok(id) if server.remove_object(id) => format!("object {id} removed"),
             _ => format!("no object `{rest}`"),
         },
-        "help" => "check | rules [reload] | anticheat [off|log|kick] | who [home|private|everyone] | invite | world | time HH:MM | weather [instant] <name|hex|none> | weather cycle | ambient on|off | nameplates on|off | traffic <0..1> | people <0..1> | players | objects | remove <id> | \
+        "help" => "check | rules [reload] | anticheat [off|log|kick] | who [home|private|everyone] | invite | world | time HH:MM | weather [instant] <name|hex|none> | weather cycle | ambient on|off | nameplates on|off | cops on|off | traffic <0..1> | people <0..1> | wanted [on|off|max 0..6] | players | objects | remove <id> | \
 admin [add|remove <player>] | resources | start <name> | stop <name> | restart <name> | refresh | <a resource's command>"
             .into(),
         _ => return None,
@@ -1230,12 +1323,36 @@ fn an_icon_is_read_only_when_the_list_would_take_it() {
 }
 
 fn public_address(args: &Args) -> Result<(Option<String>, u16), String> {
-    Ok(match &args.public {
-        None => (None, 0),
-        Some(p) => match p.rsplit_once(':') {
-            Some((h, port)) if !h.contains(':') => (Some(h.to_owned()), port.parse::<u16>().map_err(|_| format!("--public {p}: the port"))?),
-            _ => (Some(p.clone()), 0),
-        },
+    match &args.public {
+        None => Ok((None, 0)),
+        Some(p) => split_public(p).map(|(host, port)| (Some(host), port)),
+    }
+}
+
+/// `--public`'s host and port, 0 for the port it binds. An IPv6 address in
+/// brackets (`[2001:db8::1]:30120`, as players type it) loses its brackets:
+/// the list takes a host or an ip and writes them back in the join itself. A
+/// bare IPv6 address has no port.
+fn split_public(p: &str) -> Result<(String, u16), String> {
+    let bad_port = || format!("--public {p}: the port");
+    if let Some(rest) = p.strip_prefix('[') {
+        let (ip, after) = rest
+            .split_once(']')
+            .ok_or_else(|| format!("--public {p}: no closing ]"))?;
+        if ip.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(format!("--public {p}: brackets hold an IPv6 address"));
+        }
+        if after.is_empty() {
+            return Ok((ip.to_owned(), 0));
+        }
+        let port = after.strip_prefix(':').and_then(|t| t.parse::<u16>().ok());
+        return Ok((ip.to_owned(), port.ok_or_else(bad_port)?));
+    }
+    Ok(match p.rsplit_once(':') {
+        Some((h, text)) if !h.contains(':') => {
+            (h.to_owned(), text.parse::<u16>().map_err(|_| bad_port())?)
+        }
+        _ => (p.to_owned(), 0),
     })
 }
 
@@ -1328,7 +1445,7 @@ fn serve(
     character_names: Option<std::path::PathBuf>,
     rules: HostRules,
     fluxer: larp_net::server::FluxerOptions,
-    console: larp_net::proto::ConsoleAccess,
+    (console, discord): (larp_net::proto::ConsoleAccess, Option<u64>),
 ) -> Option<restart::Prepared> {
     // A new build that ended before it had started last time gives way.
     restart::starting();
@@ -1356,7 +1473,7 @@ fn serve(
             }
         };
         let mut server = loop {
-            let options = ServerOptions { slots: slots.clone(), bind: at, max_players, builds, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, held, wanted, compact_voice, idle, console, fluxer: Some(fluxer.clone()), anticheat, ..ServerOptions::default() };
+            let options = ServerOptions { slots: slots.clone(), bind: at, max_players, builds, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, held, wanted, compact_voice, idle, console, discord, fluxer: Some(fluxer.clone()), anticheat, ..ServerOptions::default() };
             match start_with_rules(options, Some(admins.file.with_file_name("bans.json")), admins.keys.clone(), rules.clone(), |line| println!("{} {line}", stamp())).await {
                 Ok(s) => break s,
                 Err(_) if public.is_none() && at.port() != 0 && at.port() < bind.port().saturating_add(9) && std::net::UdpSocket::bind(at).is_err() => at.set_port(at.port() + 1),
@@ -1379,7 +1496,7 @@ fn serve(
             println!("{} server key (story mode) {}", stamp(), story.public_hex());
         }
         if builds.same {
-            println!("{} builds: same_build=true: only SixM build {} gets in, a game on another build changes to it by itself", stamp(), larp_net::BUILD);
+            println!("{} builds: same_build=true: only FasterMP build {} gets in, a game on another build changes to it by itself", stamp(), larp_net::BUILD);
         } else {
             println!("{} builds: same_build=false min_build={} old_builds={}", stamp(), builds.minimum(), if builds.refuse { "refuse" } else { "warn" });
         }
@@ -1479,9 +1596,10 @@ fn serve(
             println!("{} games in your home won't see it by themselves (too many servers on this PC)", stamp());
         }
         let mut near_beat = tokio::time::interval(Duration::from_secs(3));
-        // On the list: a heartbeat now and every 30 s (a request of its own,
-        // off the server's threads).
-        let mut beats = tokio::time::interval(larp_net::list::HEARTBEAT_EVERY);
+        // On the list: a heartbeat now, then as often as the list's answer
+        // asks (`beat_every`: every 90 s on today's list, 30 s on one that
+        // doesn't say); a request of its own, off the server's threads.
+        let mut beats = tokio::time::interval(larp_net::list::HEARTBEAT_OLD);
         let mut last_beat: Option<tokio::time::Instant> = None;
         // The last thing said about the icon.
         let mut icon_said: Option<String> = None;
@@ -1569,6 +1687,8 @@ fn serve(
                 }
                 _ = beats.tick(), if reach.on_list() && !reach.waiting() => {
                     last_beat = Some(tokio::time::Instant::now());
+                    // The slowest rate every list that answered allows.
+                    let mut every: Option<Duration> = None;
                     for (to, last, mode) in &mut entries {
                         let mut listing = entry(to, *mode);
                         // Seen on the list before it goes.
@@ -1609,6 +1729,8 @@ fn serve(
                         // Said when it changes: listed, or why not.
                         let now = match said {
                             Ok(body) => {
+                                let e = larp_net::list::beat_every(&body);
+                                every = Some(every.map_or(e, |x| x.min(e)));
                                 // Where it is listed is kept, not shown.
                                 if let Some(at) = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v["join"].as_str().map(str::to_owned)) {
                                     reach.listed(&at);
@@ -1621,6 +1743,14 @@ fn serve(
                             println!("{} {now}", stamp());
                             *last = Some(now);
                         }
+                    }
+                    // Failed beats keep the rate; a list that answers sets it.
+                    if let Some(every) = every
+                        && every != beats.period()
+                    {
+                        // From when this beat started, not when its answers came back.
+                        let from = last_beat.unwrap_or_else(tokio::time::Instant::now);
+                        beats = tokio::time::interval_at(from + every, every);
                     }
                 }
                 line = lines.recv(), if console => match line {
@@ -2107,6 +2237,8 @@ fn bot(
     // Dead since (seconds in), and the next death.
     let mut dead_at: Option<f32> = None;
     let mut next_death = fight.die_every;
+    // An admin's /kill (the god resource's `kill:do`): die as a game would.
+    let mut killed = false;
     let mut held: Option<PlayerState> = None;
     let mut car: Option<(u32, PlayerState)> = None;
     let mut car_asked = false;
@@ -2263,6 +2395,7 @@ fn bot(
                         println!("{} moved by an admin's group to slot {slot}", stamp());
                     }
                 }
+                Event::Script { name, .. } if name == "kill:do" => killed = true,
                 Event::Script { name, args } if name == "chat:add" && talk.line.is_some() => {
                     // The chat resource's line: {kind, author_id, to, text, ...}.
                     let m = args.first().cloned().unwrap_or_default();
@@ -2379,6 +2512,24 @@ fn bot(
                         client.impact(Impact::hit(target, ImpactKind::Melee, fight.damage, 0, [0.0; 3]));
                     }
                 }
+            }
+            if std::mem::take(&mut killed) {
+                // Answered as a game does: true once dead, here at once.
+                if dead_at.is_none() {
+                    dead_at = Some(t);
+                    client.died(None, 0);
+                    println!("{} killed by /kill", stamp());
+                }
+                client.emit("kill:done", vec![true.into()]);
+            }
+            if fight.die_every <= 0.0
+                && let Some(at) = dead_at
+                && t - at >= DEAD_FOR
+            {
+                dead_at = None;
+                held = None;
+                client.respawned();
+                println!("{} respawned", stamp());
             }
             if fight.die_every > 0.0 {
                 match dead_at {
@@ -2598,6 +2749,51 @@ fn bot(
 }
 
 #[cfg(test)]
+mod public_tests {
+    use super::*;
+
+    fn public(p: &str) -> Result<(Option<String>, u16), String> {
+        public_address(&Args::parse_from(["sixm-server", "--public", p]))
+    }
+
+    #[test]
+    fn a_public_address_is_split_into_host_and_port() {
+        assert_eq!(
+            public("example.com:12345"),
+            Ok((Some("example.com".into()), 12345))
+        );
+        assert_eq!(
+            public("203.0.113.10"),
+            Ok((Some("203.0.113.10".into()), 0)),
+            "no port: the one it binds"
+        );
+        assert!(public("example.com:port").is_err());
+        // A bare IPv6 address has no port: all of it is the host.
+        assert_eq!(public("2001:db8::1"), Ok((Some("2001:db8::1".into()), 0)));
+    }
+
+    #[test]
+    fn an_ipv6_address_in_brackets_keeps_its_port_and_loses_the_brackets() {
+        // The list takes a host or an ip, never brackets, and writes them back itself.
+        assert_eq!(
+            public("[2001:db8::1]:30121"),
+            Ok((Some("2001:db8::1".into()), 30121))
+        );
+        assert_eq!(public("[2001:db8::1]"), Ok((Some("2001:db8::1".into()), 0)));
+        assert!(public("[2001:db8::1]:port").is_err());
+        assert!(
+            public("[2001:db8::1]30121").is_err(),
+            "a port needs its colon"
+        );
+        assert!(public("[2001:db8::1").is_err(), "no closing bracket");
+        assert!(
+            public("[example.com]:30121").is_err(),
+            "brackets hold an IPv6 address"
+        );
+    }
+}
+
+#[cfg(test)]
 mod beat_tests {
     use super::*;
 
@@ -2748,4 +2944,90 @@ fn bot_shove_needs_negotiation_and_never_deals_damage() {
     assert!(push.valid_shove() && !push.ragdoll);
     assert_eq!(push.shove_id, Some(9));
     assert_eq!(push.at, [1.; 3]);
+}
+
+#[cfg(test)]
+mod wanted_console_tests {
+    use super::*;
+
+    #[test]
+    fn wanted_console_command_updates_world_and_reports_status() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = ServerOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            max_players: 8,
+            ..Default::default()
+        };
+        let server = rt
+            .block_on(larp_net::server::start(options, |_| {}))
+            .unwrap();
+        let admins = Admins {
+            keys: resources::Admins::default(),
+            file: "admins.txt".into(),
+        };
+        assert_eq!(
+            admin(&server, &admins, "wanted").as_deref(),
+            Some("wanted: on (max 6)")
+        );
+        assert!(
+            admin(&server, &admins, "world")
+                .unwrap()
+                .contains("wanted on (max 6)")
+        );
+        assert!(
+            admin(&server, &admins, "help")
+                .unwrap()
+                .contains("wanted [on|off|max 0..6]")
+        );
+
+        assert_eq!(
+            admin(&server, &admins, "wanted max 6").as_deref(),
+            Some("wanted: on (max 6)")
+        );
+        assert_eq!(server.world().max_wanted, Some(6));
+
+        assert_eq!(
+            admin(&server, &admins, "wanted max 3").as_deref(),
+            Some("wanted: on (max 3)")
+        );
+        assert_eq!(server.world().max_wanted, Some(3));
+        assert!(
+            admin(&server, &admins, "world")
+                .unwrap()
+                .contains("wanted on (max 3)")
+        );
+
+        assert_eq!(
+            admin(&server, &admins, "wanted off").as_deref(),
+            Some("wanted: off (max 3)")
+        );
+        assert_eq!(server.world().wanted, Some(false));
+        assert_eq!(server.world().max_wanted, Some(3));
+        assert!(
+            admin(&server, &admins, "world")
+                .unwrap()
+                .contains("wanted off")
+        );
+
+        assert_eq!(
+            admin(&server, &admins, "wanted on").as_deref(),
+            Some("wanted: on (max 3)")
+        );
+        assert_eq!(server.world().wanted, Some(true));
+        assert_eq!(server.world().max_wanted, Some(3));
+
+        for bad in [
+            "wanted max 7",
+            "wanted max -1",
+            "wanted max",
+            "wanted maybe",
+        ] {
+            assert_eq!(
+                admin(&server, &admins, bad).as_deref(),
+                Some("use: wanted [on|off|max 0..6]"),
+                "{bad}"
+            );
+        }
+        assert_eq!(server.world().max_wanted, Some(3));
+    }
 }

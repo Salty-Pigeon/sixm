@@ -22,14 +22,14 @@
 -- any distance. `on` hears only the server's own scripts, never a player's
 -- client.
 -- client. A third word says how they are on it: "talk" (the default),
--- "radio" or "listen".
+-- "radio", "radio2", "listen" or "phone".
 on("voice:join", function(id, channel, how) voice.join(id, channel, how) end)
 on("voice:leave", function(id, channel) voice.leave(id, channel) end)
 local modes = {whisper = 0, normal = 1, shout = 2}
 local labels = {[0] = "whisper", [1] = "normal", [2] = "shout"}
 -- The mode each player chose this session; a new session starts in normal.
 local chosen: {[number]: number} = {}
--- When each player last asked for their range, for the range map.
+-- When each player last asked for their range, for the voice HUD.
 local asked: {[number]: number} = {}
 local MOST_CHANNELS = 16
 -- Players on a route: whether anyone hears them by distance.
@@ -94,7 +94,7 @@ register_command("voicerange", function(src, args)
 end, {help = "voice distance, where voice is by distance: /voicerange whisper | normal | shout", usage = "/voicerange <whisper | normal | shout>",
     details = {"whisper, normal, shout: how far your voice carries"}, complete = {{"whisper", "normal", "shout"}}})
 
--- The range map asks for its circle: the player's own mode again, which
+-- The HUD asks for the current range: the player's own mode again, which
 -- changes nothing, answers with its distance. At most once a second.
 net.on("voice:ask", function(src)
     if asked[src] ~= nil and now() - asked[src] < 1 then return end

@@ -1,4 +1,4 @@
-# sixm
+# FasterMP
 
 Multiplayer for the title under larp, in three parts:
 
@@ -15,8 +15,8 @@ limits); a game keeps them by hash. The chat is the default resource (`apps/sixm
 **T** opens the chat box, `/me`, `/l` (near), `/w` (whisper), `/r`, `/help`. How to write one:
 `apps/sixm-server/resources/README.md`.
 
-**The console (F9)** is sixm's own, as FiveM's F8 is: sixm's commands in the game (`servers`,
-`join 1`, `name ...`, `players`, `resources`, `help`), and sixm's and the resources' messages. Server
+**The console (F9)** is FasterMP's own, as FiveM's F8 is: FasterMP's commands in the game (`servers`,
+`join 1`, `name ...`, `players`, `resources`, `help`), and FasterMP's and the resources' messages. Server
 scripts can't use it.
 
 No Rockstar or Xbox Live services are involved. A player is a local key (`identity.key` in the mod's
@@ -26,7 +26,7 @@ connection is closed and leaves as usual.
 
 ## First join on servers with onboarding enabled
 
-1. If you do not have a character name, SixM opens a welcome screen when the game is ready. With a name saved, you can open the server browser with **F8** or **RB + D-pad Up**.
+1. If you do not have a character name, FasterMP opens a welcome screen when the game is ready. With a name saved, you can open the server browser with **F8** or **RB + D-pad Up**.
 2. Read the welcome card. Type a character name with the keyboard, then press **Enter** or pad **A**. **Esc** or pad **B** goes back. Names are 3–16 ASCII characters: letters, digits, single internal spaces, underscores or hyphens. Start and end with a letter or digit. \`player\` and \`unnamed\` are reserved.
 3. Choose Free Roam or Story Mode. If a mode change is needed, press **M** (pad **Y**): the game loads your last save in the other mode and joins by itself, without a restart. Progress since that save is lost. The server checks availability when you join. Capitalisation does not make a second name available. If the name is taken, choose another. Use the same installation to keep the same identity.
 
@@ -43,6 +43,7 @@ connection is closed and leaves as usual.
 | F3 | Spawn menu | Spawn a car or change character. \`/ped reset\` restores yours. |
 | Unbound | Hot mic on / off | Optional in Voice chat settings or `voice hotmic on` / `voice hotmic off`. Stay in front and watch the HOT MIC mark; menus do not mute it. |
 | Unbound | Radio (hold) | Talk on a radio channel, on servers that have them. Set the key in Settings, under Controls, or with `mod sixm bind radio <key>` (`mouse5`, `capslock`). It does nothing until a server puts you on a radio channel. |
+| Unbound | Radio 2 (hold) | A second radio key, for a server that puts you on two radio nets at once: this one talks on the `"radio2"` net and Radio on the `"radio"` net. Set it in Settings, under Controls, or with `mod sixm bind radio2 <key>`. It cannot share a key with Talk or Radio, and does nothing until a server puts you on a `"radio2"` channel. |
 | N (hold) | Proximity voice | Talk to players nearby. Change the key in Settings, under Controls, or with \`mod sixm bind talk <key>\` (\`mouse4\`, \`capslock\`, \`v\`). \`/voicerange whisper\|normal\|shout\` sets how far. |
 | H | Passenger seat | Get into a car as a passenger. |
 | Backtick | Player list | See who's online. |
@@ -70,7 +71,7 @@ In the game, with `sixm.dll` in `%LOCALAPPDATA%\larp\mods`:
 | `mod sixm connect <ip[:port]>` / `disconnect` | join a server or leave it; a dropped connection is tried again (2 s, then doubling up to 30 s) until `disconnect` |
 | `mod sixm players` | everyone, with ping (every player is pinged every 3 s) and latest state |
 | `mod sixm ping <id>\|all` | ping a player at once |
-| `mod sixm resources` / `console [open\|close]` / `execute <line>` | the server's resources running here; sixm's console (F9); a command line as typed in chat (`execute me waves`) |
+| `mod sixm resources` / `console [open\|close]` / `execute <line>` | the server's resources running here; FasterMP's console (F9); a command line as typed in chat (`execute me waves`) |
 | `mod sixm puppets [on\|off]` | other players' puppets, with tracking error since the last report |
 | `mod sixm record <name>` / `record stop` | write the player's states to `<name>.csv` for `bot --path` |
 | `mod sixm spawn [model] [ahead]` / `walker` / `car [model] [ahead]` | spawn a ped, a walking ped or a vehicle (the Tulip, 3d45e1e69ec09232, by default; put on its wheels) |
@@ -83,8 +84,8 @@ In the game, with `sixm.dll` in `%LOCALAPPDATA%\larp\mods`:
 **Hosting.** `apps/sixm-server/HOSTING.md` is the guide for hosts; `apps/sixm-server/package.ps1` makes their zip (`dist/sixm-server-p<protocol>.zip`). `sixm-server init` writes `server.toml`, `admins.txt` and the default resources. **Hosting on the list.** `sixm-server --list https://<site> --name "..." --description "..." --tags a,b` lists the server (forward UDP to its port, or give a tunnel's address with `--public host:port`). `sixm-server links install` makes the website's Join buttons open in the game. See `apps/sixm-list/README.md`.
 
 **Ids stay.** The server gives each key the same id for as long as it runs: a game that reconnects
-(crashed, lost its network, or reloaded sixm) is the same player number, and a connection with the
-same key takes over without the others seeing a leave. A reload of sixm says `Away` (the server
+(crashed, lost its network, or reloaded FasterMP) is the same player number, and a connection with the
+same key takes over without the others seeing a leave. A reload of FasterMP says `Away` (the server
 holds the id 15 s) and joins again at load. Dying never disconnects: the player respawns in place.
 
 ## Phase 2: how other players show
@@ -103,6 +104,8 @@ holds the id 15 s) and joins again at load. Dying never disconnects: the player 
   - A player whose states come late or seldom plays later, by their own measured delay (`peer_delay.rs`,
     100 to 250 ms): their send interval plus room for their late states. On foot the body's pose
     playback keeps its own room. `SIXM_PEER_DELAY=0` turns it off.
+  - In a vehicle a copy is driven at its owner's real-time speed in this game's units: a game below real
+    time moves less far per second than its velocity says (`pace_of`, `local_pace`). `SIXM_REAL_TIME=0` turns it off.
   - On foot it is steered with TASK_GO_STRAIGHT_TO_COORD, aimed ahead of where it should be and at the
     sender's pace (walk 1, run 2, sprint 3). More than 6 m off, it is put in place.
 - **Vehicles are synced by their driver.**
@@ -155,7 +158,7 @@ soak of about 3 minutes had no other snaps and no native faults:
 
 - **People** (protocol 9, `REPLICATION.md` phase C). Players near each other share one population: the earliest of them runs it and shares its NPCs, the others turn theirs off and show clones. Hitting a clone reaches the real NPC in its owner's game, which reacts as the game makes it; everyone sees the result.
 - **Hits** (protocol 8, `REPLICATION.md`). Each game owns its own player's ped; the game's own hit
-  detection decides every hit, and sixm carries that decision to the victim's game.
+  detection decides every hit, and FasterMP carries that decision to the victim's game.
   - A puppet has its player's real health, so the game fights it as anyone: staggers, knock-downs.
     Within 8 m of our player it reacts to events (`SET_BLOCKING_OF_NON_TEMPORARY_EVENTS` off: on, it
     ignored being hit too); farther it ignores them, so the game's AI can't take it over.
@@ -240,7 +243,7 @@ Open:
 ## What the game's side rests on (see `larp-mod-api/natives/ours.json`)
 
 - **Create natives are asynchronous.** CREATE_PED and CREATE_VEHICLE give back a promise, not the
-  entity. sixm finds the new entity a frame later with GET_CLOSEST_PED or GET_CLOSEST_VEHICLE, by place
+  entity. FasterMP finds the new entity a frame later with GET_CLOSEST_PED or GET_CLOSEST_VEHICLE, by place
   and model, and excludes the player, its own entities, and whatever was nearest before.
 - **Script class.** They are refused unless the calling script's class may own entities. larp calls
   every mod native as the story's thread, through its own run context, in arena 2 (`apps/larp/src/mods.rs`,

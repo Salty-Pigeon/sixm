@@ -17,7 +17,7 @@ The title has no voice path we can use (checked in the exe):
 - strings such as "AllowIngameVoiceCommunications" are privacy settings and
   telemetry names, with no code behind them we can drive.
 
-So all of it is ours, and it runs beside the title, not through it: the sixm
+So all of it is ours, and it runs beside the title, not through it: the FasterMP
 mod is a PC DLL and can open the PC's microphone and speakers itself.
 
 ## The path of a word
@@ -34,7 +34,7 @@ mic -> WASAPI capture (48 kHz mono, 20 ms frames)
     -> mix -> WASAPI render (shared mode, the default output device)
 ```
 
-### Capture and sending (sixm mod)
+### Capture and sending (FasterMP mod)
 - WASAPI shared-mode capture on its own thread, the default communications
   device; resampled to 48 kHz mono if the device runs otherwise.
 - **Push-to-talk by default** (key `N`, rebindable); voice activation as an
@@ -56,7 +56,12 @@ mic -> WASAPI capture (48 kHz mono, 20 ms frames)
     their zone at any distance; the nearest-8 limit still applies), as `"talk"`,
     `"radio"` (the channel hears the member only while the Radio key is held:
     its frames go under their own datagram tag, switched on by a capability bit
-    both sides offer) or `"listen"`;
+    both sides offer), `"radio2"` (the same for the second Radio key, under a
+    second tag and bit of its own), `"listen"` or `"phone"` (as `"talk"`);
+  - built: a listener whose game offers `VOICE_EFFECTS` gets each frame that
+    reached it over a radio or a `"phone"` channel under a tag of its own with
+    the effect, and plays it with a radio's or a phone's sound
+    (`mods/sixm/src/voice_fx.rs`, after the per-talker level; off in Settings);
   - a resource can override it, like FiveM's voice resources:
     - `voice.set_range(id, metres)` (whisper, normal, shout);
     - `voice.set_targets(id, {ids...} | nil)` for radios and calls: those
@@ -67,7 +72,7 @@ mic -> WASAPI capture (48 kHz mono, 20 ms frames)
 - Cost: ~70 bytes × 50 frames/s ≈ 28 kbit/s per talker per listener. Eight
   talking at once near one listener ≈ 225 kbit/s down. Fine for a home server.
 
-### Playback (sixm mod)
+### Playback (FasterMP mod)
 - One jitter buffer and Opus decoder per talker. A talker silent for 1 s has
   its decoder dropped.
 - Volume: full within 3 m, falling to nothing at the talker's range (an
@@ -86,8 +91,10 @@ mic -> WASAPI capture (48 kHz mono, 20 ms frames)
 - Client scripts get `voice.talking(id)` and `voice_start` / `voice_stop`, so a
   resource can draw its own.
 - Built: every client script gets `voice.radio_held()`: true while this player's
-  frames go out as radio (the Radio key held, armed by the server, voice on, no
-  menu over it). A read only; it cannot open the microphone.
+  frames go out as radio (either Radio key held, armed by the server, voice on, no
+  menu over it), and then a second value, `"radio"` or `"radio2"`, for which key.
+  A read only; it cannot open the microphone. With both keys held the first one
+  talks: a frame goes out with one key.
 
 ## Privacy
 - Off until the player turns it on; the mic opens only then.

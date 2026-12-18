@@ -1,4 +1,4 @@
-//! Player-owned SixM bindings. The server never receives or writes them.
+//! Player-owned FasterMP bindings. The server never receives or writes them.
 use std::{
     fs,
     path::Path,
@@ -38,10 +38,11 @@ pub enum Action {
     HotMic,
     VoiceMap,
     Radio,
+    Radio2,
 }
 use Action::*;
 
-const N: usize = 22;
+const N: usize = 23;
 const ACTIONS: [(Action, &str, &str, u32, u32); N] = [
     (
         Menu,
@@ -101,6 +102,7 @@ const ACTIONS: [(Action, &str, &str, u32, u32); N] = [
     (HotMic, "hotmic", "Hot mic on / off", 0, 0),
     (VoiceMap, "voicemap", "Cycle voice range", vk::F11, 0),
     (Radio, "radio", "Radio (hold to talk)", 0, 0),
+    (Radio2, "radio2", "Radio 2 (hold to talk)", 0, 0),
 ];
 const KEYS: &[(&str, u32)] = &[
     ("Enter", vk::ENTER),
@@ -185,7 +187,7 @@ static ASKED: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
 /// several ticks, so the runner's reads between two ticks see it.
 const LIVE_MS: u64 = 250;
 
-/// Backtick, as SixM means it: the key under Esc, left of 1. Its code here is
+/// Backtick, as FasterMP means it: the key under Esc, left of 1. Its code here is
 /// the US layout's (0xC0); other layouts give that key another code (a UK one
 /// 0xDF, and 0xC0 to its `'@` key by Enter), so it is looked up by its place.
 pub(crate) const BACKTICK: u32 = 0xC0;
@@ -200,7 +202,7 @@ pub(crate) fn on_layout(k: u32) -> u32 {
 fn placed(k: u32, under: Option<u32>) -> u32 {
     if k == BACKTICK { under.unwrap_or(k) } else { k }
 }
-/// A key code read from the keyboard, as SixM names keys: the key under Esc
+/// A key code read from the keyboard, as FasterMP names keys: the key under Esc
 /// is Backtick on any layout. None for a layout's own code 0xC0 when that
 /// is another key (a UK `'@`): it can't be bound, Backtick means the other.
 pub(crate) fn from_layout(k: u32) -> Option<u32> {
@@ -396,7 +398,7 @@ fn holds(id: &str) -> bool {
 }
 /// The actions held down to talk, which can have the hold keys.
 fn held(a: Action) -> bool {
-    matches!(a, Talk | TeamTalk | Radio)
+    matches!(a, Talk | TeamTalk | Radio | Radio2)
 }
 /// The mouse buttons held that the action `id` can have: larp reports none.
 pub fn mouse_held(id: &str) -> Option<u32> {
@@ -660,6 +662,11 @@ pub fn team_talk_held(m: &Mod, was: bool) -> bool {
 pub fn radio_held(m: &Mod, was: bool) -> bool {
     action_held(m, Radio, was)
 }
+/// Whether the second Radio key or button is held, as [`radio_held`] says of the first's.
+/// Nothing but the key, mouse button or pad button the player bound to it makes this true.
+pub fn radio2_held(m: &Mod, was: bool) -> bool {
+    action_held(m, Radio2, was)
+}
 fn action_held(m: &Mod, a: Action, was: bool) -> bool {
     let b = all(m)[a as usize];
     let k = of(m, a);
@@ -879,9 +886,9 @@ fn parse_rows(body: &Value) -> Result<Profile, String> {
         let a = r["id"]
             .as_str()
             .and_then(index)
-            .ok_or("Unknown SixM action.")? as usize;
+            .ok_or("Unknown FasterMP action.")? as usize;
         if std::mem::replace(&mut seen[a], true) {
-            return Err("Duplicate SixM action.".into());
+            return Err("Duplicate FasterMP action.".into());
         }
         let read = |field: &str| {
             r[field]
@@ -941,7 +948,7 @@ fn assign_on(p: &Profile, a: Action, pad: bool, to: u32, under: Option<u32>) -> 
 /// One change from the settings page, saved at once. The answer has every
 /// binding as it is now, and what to tell the player.
 pub fn set_one(m: &Mod, body: &Value) -> Result<Value, String> {
-    let a = body["id"].as_str().and_then(index).ok_or("Unknown SixM action.")?;
+    let a = body["id"].as_str().and_then(index).ok_or("Unknown FasterMP action.")?;
     let pad = match body["field"].as_str() {
         Some("key") => false,
         Some("pad") => true,
@@ -1007,7 +1014,7 @@ static WHEEL_FOR: Mutex<Option<Action>> = Mutex::new(None);
 
 /// Waits for the next press on a wheel or joystick, for the action `id`.
 pub fn wheel_listen(id: &str) -> Result<(), String> {
-    let a = index(id).ok_or("Unknown SixM action.")?;
+    let a = index(id).ok_or("Unknown FasterMP action.")?;
     *WHEEL_FOR.lock().unwrap_or_else(|e| e.into_inner()) = Some(a);
     buttons::listen();
     Ok(())
@@ -1114,7 +1121,7 @@ pub fn reset(m: &Mod) -> Result<(), String> {
 pub fn command(m: &Mod, action: Option<&str>, key: Option<&str>) -> Result<String, String> {
     let mut p = all(m);
     if let Some(action) = action {
-        let a = index(action).ok_or("Unknown SixM action. Open /rebinds for the full list.")?;
+        let a = index(action).ok_or("Unknown FasterMP action. Open /rebinds for the full list.")?;
         p[a as usize].key = code(key.ok_or("bind <action> <key>")?).ok_or("Unknown key.")?;
         save(m, p)?;
     }
@@ -1608,7 +1615,7 @@ mod tests {
     #[test]
     fn only_talking_and_the_radio_take_the_hold_keys() {
         for k in HOLD_KEYS {
-            for held in [Talk, Radio] {
+            for held in [Talk, Radio, Radio2] {
                 let mut p = defaults();
                 p[held as usize].key = k.1;
                 assert!(validate(&p).is_ok(), "{}", k.0);
@@ -1618,7 +1625,10 @@ mod tests {
                 assert!(validate(&p).is_err(), "{}", k.0);
             }
             assert!(
-                takes("radio", k.1) && takes("talk", k.1) && !takes("chat", k.1),
+                takes("radio", k.1)
+                    && takes("radio2", k.1)
+                    && takes("talk", k.1)
+                    && !takes("chat", k.1),
                 "{}",
                 k.0
             );
@@ -1665,6 +1675,80 @@ mod tests {
         );
     }
     #[test]
+    fn the_second_radio_key_shares_a_key_with_neither_talk_nor_the_radio() {
+        let d = defaults();
+        assert!(
+            ACTIONS
+                .iter()
+                .any(|a| a.0 == Radio2 && a.1 == "radio2" && a.2 == "Radio 2 (hold to talk)")
+        );
+        // No key until one is chosen, like the first radio; it takes the hold keys and the mouse.
+        assert_eq!((d[Radio2 as usize].key, d[Radio2 as usize].pad), (0, 0));
+        assert!(
+            holds("radio2")
+                && takes("radio2", 0x05)
+                && takes("radio2", vk::SHIFT)
+                && takes("radio2", b'Y' as u32)
+        );
+        assert!(!takes("chat", 0x05), "only the held ones take the mouse");
+        // One key on two of them is refused, whichever pair.
+        for (a, b) in [(Radio2, Talk), (Radio2, Radio), (Radio, Talk)] {
+            let mut same = d.clone();
+            (same[a as usize].key, same[b as usize].key) = (0x14, 0x14);
+            assert!(validate(&same).is_err(), "{a:?} and {b:?} on Caps Lock");
+        }
+        // Giving it the key Radio has swaps them; giving it Talk's does the same.
+        let (p, _) = assign(&d, Radio, false, 0x14).unwrap();
+        let (p, moved) = assign(&p, Radio2, false, 0x14).unwrap();
+        assert_eq!(
+            (p[Radio2 as usize].key, p[Radio as usize].key, moved),
+            (0x14, 0, vec![Radio])
+        );
+        assert!(validate(&p).is_ok());
+        let (p, moved) = assign(&d, Radio2, false, b'N' as u32).unwrap();
+        assert_eq!(
+            (p[Radio2 as usize].key, p[Talk as usize].key, moved),
+            (b'N' as u32, 0, vec![Talk])
+        );
+        // A mouse button is its own to take, and the first radio keeps what it had.
+        let (p, _) = assign(&d, Radio2, false, 0x05).unwrap();
+        assert_eq!(
+            (
+                p[Radio2 as usize].key,
+                p[Radio as usize].key,
+                validate(&p).is_ok()
+            ),
+            (0x05, 0, true)
+        );
+    }
+    #[test]
+    fn a_file_saved_before_the_second_radio_key_gets_its_row_with_no_key() {
+        let rows = ACTIONS
+            .iter()
+            .filter(|r| r.0 != Radio2)
+            .map(|(a, id, _, key, pad)| {
+                let key = match a {
+                    Radio => 0x14,
+                    TeamTalk => 0,
+                    Chat => b'U' as u32,
+                    _ => *key,
+                };
+                json!({"id":id,"key":key,"pad":pad})
+            })
+            .collect::<Vec<_>>();
+        let p = parse_saved(json!({"rows":rows})).unwrap();
+        assert_eq!(
+            (
+                p[Radio2 as usize].key,
+                p[Radio as usize].key,
+                p[Chat as usize].key,
+                p[Talk as usize].key
+            ),
+            (0, 0x14, b'U' as u32, b'N' as u32),
+            "what they had stays, and the new row has no key"
+        );
+    }
+    #[test]
     fn the_radio_has_no_key_until_one_is_chosen() {
         let d = defaults();
         assert_eq!((d[Radio as usize].key, d[Radio as usize].pad), (0, 0));
@@ -1682,20 +1766,16 @@ mod tests {
             ),
             (b'U' as u32, 0, b'N' as u32)
         );
-        // And one from before the voice map and the talk key gets all three.
+        // And one from before the talk key gets both.
         let rows = ACTIONS
             .iter()
-            .filter(|r| !matches!(r.0, Radio | VoiceMap | Talk))
+            .filter(|r| !matches!(r.0, Radio | Talk))
             .map(|(_, id, _, key, pad)| json!({"id":id,"key":key,"pad":pad}))
             .collect::<Vec<_>>();
         let p = parse_saved(json!({"rows":rows})).unwrap();
         assert_eq!(
-            (
-                p[Talk as usize].key,
-                p[VoiceMap as usize].key,
-                p[Radio as usize].key
-            ),
-            (b'N' as u32, vk::F11, 0)
+            (p[Talk as usize].key, p[Radio as usize].key),
+            (b'N' as u32, 0)
         );
         // A mouse button saved for it is read back.
         let mut p = defaults();

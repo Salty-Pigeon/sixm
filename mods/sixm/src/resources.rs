@@ -70,6 +70,14 @@ pub fn holding_input() -> bool {
     HOLDING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+// The list of interactions shares the input gate with the other menus.
+// Keep its ownership through the release of the key that closed it.
+static GESTURE_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn gesture_input() -> bool {
+    GESTURE_INPUT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Default)]
 struct Claim {
     /// Native editor (None), or the input generation of the page that asked.
@@ -229,7 +237,7 @@ struct Shared {
     /// What to send once the calls are done (the network's lock is not to be
     /// taken inside them).
     out: Vec<Out>,
-    view: Option<View>,
+    view: Option<std::sync::Arc<View>>,
     me: Option<(u32, String)>,
     /// The saved name's change count `me` was read at ([`crate::net::name_changes`]).
     me_name: u32,
@@ -241,6 +249,8 @@ struct Shared {
     map_marks: std::collections::BTreeMap<String, Vec<crate::race::Mark>>,
     /// The ground markers each resource asked for (`marker.set`).
     markers: crate::world_markers::Wanted,
+    /// The lights each resource keeps (`light.set`).
+    lights: crate::script_lights::Lights,
     /// The organizers the race resource asked for (`race.organizers`).
     race_organizers: Vec<crate::race_organizers::Want>,
     /// The words of the game's interaction on each organizer
@@ -386,7 +396,7 @@ impl Shared {
     }
 
     /// What a resource whose start failed may still hold: a script can ask
-    /// for input, map marks, labels, people or the respawn hold before a later
+    /// for input, map marks, labels, people, the respawn hold or a wanted cap before a later
     /// load fails, and with no running VM stop() never releases them.
     fn release_failed_start(&mut self, owner: &str) {
         self.release_input(owner);
@@ -396,7 +406,9 @@ impl Shared {
         crate::labels::release(owner);
 
         self.markers.release(owner);
+        self.lights.release(owner);
         crate::combat::release_hold(owner);
+        crate::combat::release_wanted_cap(owner);
         crate::outfit::script_release(owner);
         self.seat.forget(owner);
         self.fades.release(owner);
@@ -1018,6 +1030,154 @@ fn ground_markers(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Res
     })
 }
 
+/// A light's id as a script gave it: a string, or a whole number.
+fn light_id<R>(
+    id: &Value,
+    then: impl FnOnce(crate::labels::IdRef) -> mlua::Result<R>,
+) -> mlua::Result<R> {
+    use crate::labels::{IdRef, MAX_ID_BYTES};
+    let bad = || {
+        mlua::Error::runtime(format!(
+            "light: an id is a string of 1 to {MAX_ID_BYTES} bytes or a whole number"
+        ))
+    };
+    match id {
+        Value::String(s) => {
+            let text = s.to_str()?;
+            if text.is_empty() || text.len() > MAX_ID_BYTES {
+                return Err(bad());
+            }
+            then(IdRef::Text(&text))
+        }
+        Value::Integer(n) => then(IdRef::Number(i64::from(*n))),
+        Value::Number(n) => then(IdRef::Number(
+            crate::world_markers::whole(*n).ok_or_else(bad)?,
+        )),
+        _ => Err(bad()),
+    }
+}
+
+/// A number from a script's table: absent is `none` (None when there is no
+/// default, so the caller says it is missing), anything else but a number is
+/// refused.
+fn light_number(t: &Table, key: &str, what: &str, none: Option<f32>) -> mlua::Result<f32> {
+    match t.get::<Value>(key)? {
+        Value::Integer(n) => Ok(n as f32),
+        Value::Number(n) => Ok(n as f32),
+        Value::Nil => {
+            none.ok_or_else(|| mlua::Error::runtime(format!("light.set: {what} is missing")))
+        }
+        _ => Err(mlua::Error::runtime(format!(
+            "light.set: {what} is a number"
+        ))),
+    }
+}
+
+/// What a `light.set` table asks for. A place is `{x, y, z}`; a point on a car
+/// is `{car, offset = {x, y, z}}` and a bone of it `{car, bone}`; either way
+/// `colour = {r, g, b}` (0 to 255) is needed, `range` and `intensity` not.
+fn light_spot(t: &Table) -> mlua::Result<crate::script_lights::Spot> {
+    use crate::script_lights::{Anchor, DEFAULT_INTENSITY, DEFAULT_RANGE, Spot};
+    let err = |why: &str| mlua::Error::runtime(format!("light.set: {why}"));
+    let xyz = |t: &Table, what: &str| -> mlua::Result<[f32; 3]> {
+        let part = |k: &str| light_number(t, k, &format!("{what}{k}"), None);
+        Ok([part("x")?, part("y")?, part("z")?])
+    };
+    let (car, offset, bone) = (
+        t.get::<Value>("car")?,
+        t.get::<Value>("offset")?,
+        t.get::<Value>("bone")?,
+    );
+    let anchor = if matches!(car, Value::Nil) {
+        if !matches!(offset, Value::Nil) || !matches!(bone, Value::Nil) {
+            return Err(err("offset and bone need a car"));
+        }
+        Anchor::Place(xyz(t, "")?)
+    } else {
+        let car = match car {
+            Value::Integer(n) => u32::try_from(n).ok(),
+            Value::Number(n) => crate::world_markers::whole(n).and_then(|n| u32::try_from(n).ok()),
+            _ => None,
+        }
+        .ok_or_else(|| err("car is a shared car's id"))?;
+        if ["x", "y", "z"]
+            .iter()
+            .any(|k| !matches!(t.get::<Value>(*k), Ok(Value::Nil)))
+        {
+            return Err(err(
+                "a light is at a place (x, y, z) or on a car (car with offset or bone), not both",
+            ));
+        }
+        match (offset, bone) {
+            (Value::Table(o), Value::Nil) => Anchor::Offset {
+                car,
+                at: xyz(&o, "offset ")?,
+            },
+            (Value::Nil, Value::String(name)) => {
+                let name = name.to_str().map_err(|_| err("bone is a name"))?;
+                Anchor::Bone {
+                    car,
+                    bone: crate::script_markers::joaat(&name) as i32,
+                }
+            }
+            (Value::Nil, Value::Nil) => {
+                return Err(err("a light on a car needs an offset or a bone"));
+            }
+            (Value::Nil, _) => return Err(err("bone is a name")),
+            (_, Value::Nil) => return Err(err("offset is {x, y, z}")),
+            _ => return Err(err("a light on a car has an offset or a bone, not both")),
+        }
+    };
+    let colour = match (t.get::<Value>("colour")?, t.get::<Value>("color")?) {
+        (Value::Table(c), _) | (Value::Nil, Value::Table(c)) => c,
+        (Value::Nil, Value::Nil) => return Err(err("colour is missing: {r, g, b}, each 0 to 255")),
+        _ => return Err(err("colour is {r, g, b}, each 0 to 255")),
+    };
+    let mut rgb = [0u8; 3];
+    for (i, part) in rgb.iter_mut().enumerate() {
+        *part = colour_part(&colour, i + 1)?
+            .ok_or_else(|| err("colour is {r, g, b}, each 0 to 255"))?;
+    }
+    let range = light_number(t, "range", "range", Some(DEFAULT_RANGE))?;
+    let intensity = light_number(t, "intensity", "intensity", Some(DEFAULT_INTENSITY))?;
+    Spot::new(anchor, rgb, range, intensity).map_err(mlua::Error::runtime)
+}
+
+/// One colour component: a whole number from 0 to 255.
+fn colour_part(c: &Table, i: usize) -> mlua::Result<Option<u8>> {
+    let n = match c.get::<Value>(i)? {
+        Value::Integer(n) => n as f64,
+        Value::Number(n) => n,
+        _ => return Ok(None),
+    };
+    Ok((n.fract() == 0.0 && (0.0..=255.0).contains(&n)).then_some(n as u8))
+}
+
+/// `light.set(id, spot)` and `light.clear(id)`: a light this resource keeps at
+/// a point on a car or at a place, drawn every frame by this player's game
+/// only (see [`crate::script_lights`]). Setting an id again with the same values
+/// does nothing, so a script may call it every frame. `set` is true when the
+/// light is kept, false when this build cannot draw lights (nothing is kept),
+/// and raises for a bad argument or past 128 for this resource or 256 in all.
+/// A light on a car that is not here, or has no such bone, is not drawn until
+/// it is. All go when the resource stops or fails to start.
+fn light_calls(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result<(), String> {
+    let (set, owner) = (shared.clone(), vm.name().to_owned());
+    vm.function("light", "set", move |_, (id, t): (Value, Table)| {
+        let spot = light_spot(&t)?;
+        light_id(&id, |id| {
+            if !supported {
+                return Ok(false);
+            }
+            let kept = set.borrow_mut().lights.set(&owner, id, spot);
+            kept.map(|()| true).map_err(mlua::Error::runtime)
+        })
+    })?;
+    let (shared, owner) = (shared.clone(), vm.name().to_owned());
+    vm.function("light", "clear", move |_, id: Value| {
+        light_id(&id, |id| Ok(shared.borrow_mut().lights.clear(&owner, id)))
+    })
+}
 /// `screen.fade`'s numbers: how dark (0 clear to 1 black) and how long.
 fn fade_args(to: f64, ms: f64) -> Result<(f32, f64), String> {
     use crate::ui::fade::MAX_MS;
@@ -1389,6 +1549,51 @@ fn a_weapon_to_remove_is_a_hash_and_not_bare_hands() {
     }
 }
 
+/// Checks a wanted level argument (`0..=larp_net::MAX_WANTED_LEVEL`) for
+/// `wanted.set` and `wanted.set_max`.
+fn wanted_level_arg(fn_name: &str, level: i64) -> Result<u8, String> {
+    let max = i64::from(larp_net::MAX_WANTED_LEVEL);
+    if !(0..=max).contains(&level) {
+        return Err(format!(
+            "{fn_name}: wanted level must be between 0 and {max}"
+        ));
+    }
+    Ok(level as u8)
+}
+
+/// `wanted.get()`, `wanted.set(level)`, `wanted.clear()` and
+/// `wanted.set_max(level?)`: the local player's wanted level when the server
+/// enables wanted levels. `set` and `clear` return false in story mode, in a
+/// race, or (for `set`) when wanted is off or capped at 0; `set_max`
+/// caps this resource's maximum wanted level until cleared with `nil` or the
+/// resource stops.
+fn wanted_calls(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), String> {
+    let mm = m.clone();
+    vm.function("wanted", "get", move |_, ()| {
+        Ok(crate::combat::wanted_get(&mm))
+    })?;
+    let (mm, sh) = (m.clone(), shared.clone());
+    vm.function("wanted", "set", move |_, level: i64| {
+        let level = wanted_level_arg("wanted.set", level).map_err(mlua::Error::runtime)?;
+        let view = sh.borrow().view.clone();
+        Ok(crate::combat::wanted_set(&mm, view.as_deref(), level))
+    })?;
+    let mm = m.clone();
+    vm.function("wanted", "clear", move |_, ()| {
+        Ok(crate::combat::wanted_clear(&mm))
+    })?;
+    let (owner, mm, sh) = (vm.name().to_owned(), m.clone(), shared.clone());
+    vm.function("wanted", "set_max", move |_, level: Option<i64>| {
+        let cap = match level {
+            Some(n) => Some(wanted_level_arg("wanted.set_max", n).map_err(mlua::Error::runtime)?),
+            None => None,
+        };
+        crate::combat::set_wanted_cap(&owner, cap);
+        let view = sh.borrow().view.clone();
+        crate::combat::sync_wanted_cap(&mm, view.as_deref());
+        Ok(())
+    })
+}
 /// `input.hide_pad`'s button names: GameInput's gamepad bits (v0). Menu and
 /// view are left out: the game's own pause menu stays reachable.
 fn pad_button(name: &str) -> Option<u32> {
@@ -1656,6 +1861,9 @@ fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     crate::ped_hide::release(name);
     crate::car_tune::release(name);
     crate::map_objects::release(name);
+    crate::stream_sounds::release(name);
+    #[cfg(windows)]
+    crate::own_models::release(Some(name));
 }
 
 /// Whether `players.me()`'s copy of the saved name must be read again: a
@@ -1840,6 +2048,41 @@ pub fn queue(e: &Event) {
     }
 }
 
+/// Local wanted/busted transitions queued from `combat::tick` and delivered
+/// to running client resource VMs on `resources::tick` (never while holding
+/// `COMBAT`).
+enum LocalWantedEvent {
+    Changed { level: u8, previous: u8 },
+    Busted { pos: [f32; 3], wanted: u8 },
+}
+
+const MAX_LOCAL_WANTED_EVENTS: usize = 64;
+static LOCAL_WANTED: std::sync::Mutex<Vec<LocalWantedEvent>> = std::sync::Mutex::new(Vec::new());
+
+fn push_local_wanted(ev: LocalWantedEvent) {
+    let mut q = LOCAL_WANTED.lock().unwrap_or_else(|e| e.into_inner());
+    if q.len() >= MAX_LOCAL_WANTED_EVENTS {
+        q.remove(0);
+    }
+    q.push(ev);
+}
+
+fn drain_local_wanted() -> Vec<LocalWantedEvent> {
+    std::mem::take(&mut *LOCAL_WANTED.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Queues a local `"wanted_changed"` event (`{ level, previous }`) for
+/// running client resource scripts.
+pub fn wanted_changed(level: u8, previous: u8) {
+    push_local_wanted(LocalWantedEvent::Changed { level, previous });
+}
+
+/// Queues a local `"player_busted"` event (`{ x, y, z, wanted }`) for
+/// running client resource scripts.
+pub fn player_busted(pos: [f32; 3], wanted: u8) {
+    push_local_wanted(LocalWantedEvent::Busted { pos, wanted });
+}
+
 fn cache_path(m: &Mod, hash: &str) -> std::path::PathBuf {
     m.data_dir().join("resources").join(format!("{hash}.json"))
 }
@@ -1968,7 +2211,7 @@ fn register_stamina(vm: &Vm) -> Result<(), String> {
 
 /// Once a tick, after the network's: takes the queued events, the keys and
 /// the typed text, runs the scripts, sends what they asked to.
-pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>, local_server: bool) {
+pub fn tick(m: &Mod, client: Option<&Client>, view: Option<std::sync::Arc<View>>, local_server: bool) {
     // Clothes a script put on go on, or back, with or without a connection.
     crate::outfit::script_tick(m, client.is_some());
     with_rt(|rt| {
@@ -1986,7 +2229,7 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>, local_server: 
                 s.me = id.map(|id| (id, crate::net::name(m)));
                 s.me_name = changes;
             }
-            crate::script_map::refresh(client.and(view.as_ref()).filter(|v| v.id.is_some()));
+            crate::script_map::refresh(client.and(view.as_deref()).filter(|v| v.id.is_some()));
             s.view = view;
             s.local_server = local_server;
         }
@@ -2015,6 +2258,14 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>, local_server: 
             // The map tick runs only while connected: the map's objects and hides go now.
             crate::map_objects::clear(m);
         crate::map_parts::clear(m);
+        #[cfg(windows)]
+        crate::own_models::release(None);
+        }
+        let local_wanted = drain_local_wanted();
+        if client.is_some() {
+            for ev in local_wanted {
+                rt.fire_local_wanted(m, ev);
+            }
         }
         if let Some((id,stamp,anchors,slot)) = rt.visit.take() && let Some(c) = client {
             let v = c.view();
@@ -2125,7 +2376,7 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>, local_server: 
         drop(shared);
         rt.god.also(asked.invincible);
         rt.god.tick(m);
-        crate::car_tune::tick(m, rt.shared.borrow().view.as_ref(), std::time::Instant::now());
+        crate::car_tune::tick(m, rt.shared.borrow().view.as_deref(), std::time::Instant::now());
         crate::map_objects::tick(m, std::time::Instant::now());
         rt.ped_flags.tick(m, &asked);
         // The keys changed hands: the left shows the panel of the one on top.
@@ -2133,13 +2384,14 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>, local_server: 
         {
             let s = rt.shared.borrow();
             let enabled = s.player_blips && rt.running.contains_key(crate::playerblips::RESOURCE);
-            crate::low_fps::span("blips", || rt.player_blips.tick(m, enabled, s.view.as_ref()));
+            crate::low_fps::span("blips", || rt.player_blips.tick(m, enabled, s.view.as_deref()));
             rt.race_marks.tick(m, rt.running.contains_key(crate::race::RESOURCE), &s.race_marks);
             let mine = crate::race::merged(&s.map_marks);
             rt.map_marks.tick(m, !mine.is_empty(), &mine);
             rt.race_organizers.see(rt.placed_peds.others());
 
             rt.markers.step(m, &s.markers);
+            crate::script_lights::step(m, s.view.as_deref(), &s.lights);
             rt.race_organizers.tick(m, rt.running.contains_key(crate::race::RESOURCE), &s.race_organizers, s.race_organizer_words.as_deref());
             let running = |owner: &str| rt.running.contains_key(owner);
             rt.placed_peds.tick(m, &rt.race_organizers, &s.placed_peds, &s.placed_clothes, running);
@@ -2215,9 +2467,9 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>, local_server: 
                 }
             }
             if let Some((at, now)) = s.race_respawn.take() { rt.race_car.respawn(at, now); }
-            rt.race_car.tick(m, s.view.as_ref());
+            rt.race_car.tick(m, s.view.as_deref());
             let sh = &mut *s;
-            crate::seat::tick(m, &mut sh.seat, sh.view.as_ref(), sh.race_seated);
+            crate::seat::tick(m, &mut sh.seat, sh.view.as_deref(), sh.race_seated);
             s.race_resets = rt.race_car.resets();
             for (owner, kind, title, line, seconds) in std::mem::take(&mut s.game_notices) {
                 if let Some(old) = rt.notice_ids.remove(&(owner.clone(), kind.name)) {
@@ -2293,6 +2545,7 @@ pub fn stop_all(m: &Mod) {
         crate::labels::release_all();
 
         rt.shared.borrow_mut().markers.release_all();
+        rt.shared.borrow_mut().lights.release_all();
         rt.markers.clear(m);
         rt.race_organizers.clear(m);
         rt.placed_peds.clear(m);
@@ -2301,9 +2554,12 @@ pub fn stop_all(m: &Mod) {
         rt.shared.borrow_mut().ped_asks.clear();
         rt.ped_flags.clear(m);
         rt.god.clear_all(m);
+        crate::wanted::cancel();
         crate::car_tune::clear(m);
         crate::map_objects::clear(m);
         crate::map_parts::clear(m);
+        #[cfg(windows)]
+        crate::own_models::release(None);
         crate::list_menu::close(m);
         if let Some((h, _)) = rt.race_prompt.take() {
             crate::game_prompt::delete(m, h);
@@ -2319,6 +2575,7 @@ pub fn stop_all(m: &Mod) {
         }
         rt.wanted.clear();
         rt.queue.clear();
+        let _ = drain_local_wanted();
         crate::fivem::new_frame();
         rt.input(m);
         crate::nui::controller_tick(m);
@@ -2330,7 +2587,7 @@ pub fn stop_all(m: &Mod) {
     });
 }
 
-/// Sixm unloading: every resource stopped, and nothing left for a next tick.
+/// FasterMP unloading: every resource stopped, and nothing left for a next tick.
 pub fn unload(m: &Mod) {
     stop_all(m);
     with_rt(|rt| {
@@ -2580,6 +2837,7 @@ impl Runtime {
     fn change_server(&mut self) {
         self.check_intent(None);
         self.queue.clear();
+        let _ = drain_local_wanted();
         self.changing_server = true;
     }
 
@@ -2613,8 +2871,11 @@ impl Runtime {
                     self.stop(m, &n);
                 }
                 self.wanted.clear();
+                let _ = drain_local_wanted();
                 crate::map_objects::clear(m);
-        crate::map_parts::clear(m);
+                crate::map_parts::clear(m);
+                #[cfg(windows)]
+                crate::own_models::release(None);
             }
             // A welcome names every resource that runs; it comes before the
             // client's Connected, so that one changes nothing here.
@@ -2712,6 +2973,30 @@ impl Runtime {
         }
     }
 
+    fn fire_local_wanted(&self, m: &Mod, ev: LocalWantedEvent) {
+        match ev {
+            LocalWantedEvent::Changed { level, previous } => {
+                self.fire_all(
+                    m,
+                    "wanted_changed",
+                    &[serde_json::json!({ "level": level, "previous": previous })],
+                );
+            }
+            LocalWantedEvent::Busted { pos, wanted } => {
+                self.fire_all(
+                    m,
+                    "player_busted",
+                    &[serde_json::json!({
+                        "x": pos[0],
+                        "y": pos[1],
+                        "z": pos[2],
+                        "wanted": wanted,
+                    })],
+                );
+            }
+        }
+    }
+
     /// Runs resource `r` from the cache, or asks for it.
     fn want(&mut self, m: &Mod, client: Option<&Client>, r: ResourceRef) {
         if self.running.get(&r.name).is_some_and(|x| x.hash == r.hash) {
@@ -2731,6 +3016,9 @@ impl Runtime {
     fn stop(&mut self, m: &Mod, name: &str) {
         // Its map objects and hides go at the next looks, even for a resource with only map files.
         crate::map_objects::release(name);
+        crate::stream_sounds::release(name);
+        #[cfg(windows)]
+        crate::own_models::release(Some(name));
         if name == "moderation" { self.check_intent(None); }
         let Some(r) = self.running.remove(name) else { return };
         // Not called from here on, not even by its own `resource_stopping`.
@@ -2743,6 +3031,8 @@ impl Runtime {
         for e in end_scripts(&r.vm, name) {
             say(m, &format!("[{name}] {e}"), Tone::Warn);
         }
+        // Its Discord words go with it (after its last handlers ran).
+        crate::discord::forget(name);
         // A move it asked for that has not started goes with it.
         crate::tp::drop_asked(name);
         let mut s = self.shared.borrow_mut();
@@ -2769,8 +3059,11 @@ impl Runtime {
 
         // And its ground markers: the next tick takes them down.
         s.markers.release(name);
-        // So does its hold on the respawn: the normal respawn comes.
+        // And its lights: none is drawn from the next frame.
+        s.lights.release(name);
+        // So does its hold on the respawn and any wanted cap it held.
         crate::combat::release_hold(name);
+        crate::combat::release_wanted_cap(name);
         // And the clothes it put on the player: their own go back.
         crate::outfit::script_release(name);
         // And a seat it asked for that has not landed.
@@ -2818,6 +3111,7 @@ impl Runtime {
         if name == crate::god::RESOURCE {
             s.god = None;
             self.god.clear(m);
+            crate::wanted::cancel();
         }
         // What it asked of the character is given back by the next tick.
         s.ped_asks.forget(name);
@@ -2862,7 +3156,7 @@ impl Runtime {
             vm.join(&self.calls);
             self.api(m, &vm, &b)?;
             if name.eq_ignore_ascii_case(crate::directory::OWNER) || name.eq_ignore_ascii_case(crate::console_ui::OWNER) {
-                return Err("Reserved SixM system UI resource name".into());
+                return Err("Reserved FasterMP system UI resource name".into());
             }
             if let Some((page, assets)) = sixm_script::nui::unpack(&b.files, &b.scripts)? {
                 crate::nui::configure_from(&m.data_dir());
@@ -2957,7 +3251,16 @@ impl Runtime {
                     say(m, &format!("[{name}] {e}"), Tone::Warn);
                 }
                 say(m, &format!("resource {name} running ({} scripts)", b.scripts.len()), Tone::Dim);
-                crate::map_objects::load(m, &name, &b.files);
+                // Maps and models: only the files the server's content list names.
+                let (maps, models) = sixm_script::content::declared(&b.files).unwrap_or_else(|e| {
+                    say(m, &format!("[{name}] maps and models not used: {e}"), Tone::Warn);
+                    Default::default()
+                });
+                crate::map_objects::load(m, &name, maps);
+                #[cfg(windows)]
+                crate::own_models::serve(m, &name, &models);
+                #[cfg(not(windows))]
+                let _ = models;
                 let voice = name == larp_net::server::VOICE_RESOURCE;
                 self.running.insert(name, Running { vm, hash: b.hash });
                 if voice { VOICE_RUNNING.store(true, std::sync::atomic::Ordering::Release); }
@@ -3038,7 +3341,7 @@ impl Runtime {
         let menu_text = crate::menu::wants_text() && !directory_ready;
         crate::nui::set_suspended(console_open || (menu_open && !directory_ready));
         let nui_capture = crate::nui::captures_game_input();
-        let (capture, text) = {
+        let (other, text) = {
             // Forced release retires input even if the page is still mounted.
             // The ordinary held-control grace below still applies.
             let mut s = self.shared.borrow_mut();
@@ -3053,12 +3356,16 @@ impl Runtime {
         // closed a box is still down that frame, and the title would take
         // it as a press of its own (Esc opens the pause menu).
         // (At most about two seconds, should a key read as stuck down.)
+        let gesture = !other && crate::gestures::choosing();
+        let capture = other || gesture;
         let keep = if capture || !self.capturing {
             self.releasing.reset();
             capture
         } else {
             self.releasing.hold(std::time::Instant::now(), held_controls(m))
         };
+        let owns_input = !other && (gesture || (keep && gesture_input()));
+        GESTURE_INPUT.store(owns_input, std::sync::atomic::Ordering::Relaxed);
         self.capture(m, keep);
         let hidden = self.shared.borrow().pad_hidden.values().fold(0, |all, b| all | b);
         if hidden != self.pad_hidden {
@@ -3226,7 +3533,7 @@ impl Runtime {
             crate::ipl_test::bind(
                 vm,
                 m,
-                move || shared.borrow().view.as_ref().is_some_and(crate::net::empty_world)
+                move || shared.borrow().view.as_deref().is_some_and(crate::net::empty_world)
                     && crate::story::free(&game),
                 move || connection.borrow().local_server,
             )?;
@@ -3264,6 +3571,40 @@ impl Runtime {
             let bits = crate::net::view().and_then(|v| v.console).unwrap_or(larp_net::proto::console::ALL);
             sixm_script::to_lua(lua, &larp_net::proto::ConsoleAccess::table(bits))
         })?;
+        // What the player's Discord shows while here, when the server has its
+        // own Discord application (`[discord] app`): words, or nil for ours.
+        // The view the tick handed over: never NET, which the tick holds.
+        let shared = self.shared.clone();
+        let owner = name.clone();
+        vm.function("discord", "presence", move |_, words: Value| {
+            // Read field by field, within the limits, before anything is
+            // converted: a script can't make the game's thread walk a big table.
+            let words = match words {
+                Value::Nil => None,
+                Value::Table(t) => {
+                    let mut fields = serde_json::Map::new();
+                    for pair in t.pairs::<Value, Value>() {
+                        let (k, v) = pair?;
+                        if fields.len() == crate::discord::FIELDS {
+                            return Err(mlua::Error::runtime(format!(
+                                "discord.presence: at most {} fields", crate::discord::FIELDS
+                            )));
+                        }
+                        let (Value::String(k), Value::String(v)) = (k, v) else {
+                            return Err(mlua::Error::runtime("discord.presence: names and words are text"));
+                        };
+                        if k.as_bytes().len() > 16 || v.as_bytes().len() > crate::discord::FIELD_BYTES {
+                            return Err(mlua::Error::runtime("discord.presence: a field is too long"));
+                        }
+                        fields.insert(k.to_str()?.to_string(), Json::String(v.to_str()?.to_string()));
+                    }
+                    Some(crate::discord::words(&fields).map_err(mlua::Error::runtime)?)
+                }
+                _ => return Err(mlua::Error::runtime("discord.presence: a table of words, or nil")),
+            };
+            let app = shared.borrow().view.as_ref().and_then(|v| v.discord);
+            Ok(crate::discord::presence(app, &owner, words))
+        })?;
         #[cfg(windows)]
         if name == larp_net::server::VOICE_RESOURCE {
             vm.function("voice", "wideband", move |_, ()| {
@@ -3275,9 +3616,9 @@ impl Runtime {
                 crate::menu::open_rebinds(&settings, false);
                 Ok(())
             })?;
-            // Who talked a moment ago, for the range map: player `id`, or
-            // this one with none. Only what the Players list already shows;
-            // someone this player muted is not lit, as there.
+            // Who talked a moment ago: player `id`, or this one with none. Kept
+            // for voice scripts after the range map went (documented API). Only
+            // what the Players list already shows; someone muted is not lit.
             vm.function("voice", "talking", |_, id: Option<u32>| {
                 Ok(voice_running()
                     && crate::voice::talking(id)
@@ -3339,6 +3680,14 @@ impl Runtime {
         // Whether this player wants IDs by names in text chat (the settings).
         if name == crate::chat_ids::RESOURCE {
             vm.function("chat", "show_ids", |_, ()| Ok(crate::chat_ids::shown()))?;
+            // Whether this player wants swearing starred out, and a line
+            // with it starred out.
+            vm.function("chat", "filter_swearing", |_, ()| {
+                Ok(crate::chat_filter::on())
+            })?;
+            vm.function("chat", "masked", |_, text: String| {
+                Ok(larp_net::names::masked(&text).into_owned())
+            })?;
             // Admins' tags, for their nameplates.
             vm.function("chat", "set_tags", |_, list: Table| {
                 crate::nameplates::set_tags(&list);
@@ -3602,10 +3951,12 @@ impl Runtime {
         label_calls(vm)?;
 
         ground_markers(vm, &self.shared, crate::script_markers::supported(m))?;
+        light_calls(vm, &self.shared, crate::script_lights::supported(m))?;
         health_calls(vm, m)?;
         outfit_calls(vm, m)?;
         ped_calls(vm, m)?;
         ped_set(vm, &self.shared)?;
+        wanted_calls(vm, &self.shared, m)?;
 
         seat_api(vm, &self.shared)?;
         seat_leave(vm, m)?;
@@ -3937,6 +4288,7 @@ impl Runtime {
         text_api(vm)?;
         #[cfg(windows)]
         radio_api(vm)?;
+        sound_api(vm, m)?;
         let mm = m.clone();
         vm.function("", "waypoint", move |lua, ()| {
             use mlua::IntoLuaMulti;
@@ -3950,16 +4302,24 @@ impl Runtime {
         // Going to a place (`crate::tp`, in stages when it is far).
         let from = b.name.clone();
         type To = (f32, f32, f32, Option<bool>, Option<Table>);
+        let tm = m.clone();
         vm.function("teleport", "to", move |_, (x, y, z, ground, opts): To| {
             if ![x, y, z].iter().all(|v| v.is_finite() && v.abs() < 100_000.0) {
                 return Err(mlua::Error::runtime("not a place"));
             }
             // No sky camera, and no longer than finding the ground takes.
-            let direct = match opts {
+            let direct = match &opts {
                 Some(o) => o.get::<Option<bool>>("direct")?.unwrap_or(false),
                 None => false,
             };
-            if ground == Some(true) {
+            // Exactly there at once: no trip at all (`/tp x y z`).
+            let exact = match &opts {
+                Some(o) => o.get::<Option<bool>>("exact")?.unwrap_or(false),
+                None => false,
+            };
+            if exact {
+                crate::tp::ask_exact(&tm, x, y, z, &from);
+            } else if ground == Some(true) {
                 crate::tp::ask_ground(x, y, direct, &from);
             } else {
                 crate::tp::ask_at(x, y, z, direct, &from);
@@ -4219,6 +4579,15 @@ impl Runtime {
             // Whether it is on as the game has done it: nil while a change
             // is still pending (an off whose undo fails stays nil).
             vm.function("", "god_state", move |_, ()| Ok(crate::god::state()))?;
+            // `/clearwanted`: our stars and the chase, on the next tick;
+            // false outside free roam or without a character.
+            let m = m.clone();
+            vm.function("", "clear_wanted", move |_, ()| Ok(crate::wanted::ask_clear(&m)))?;
+            // `/neverwanted`: stars held at 0 in free roam until it is off.
+            vm.function("", "never_wanted", |_, on: bool| {
+                crate::wanted::set_never(on);
+                Ok(true)
+            })?;
         }
         let files = b.files.clone();
         vm.function("files", "read", move |_, path: String| Ok(files.get(&path).cloned()))?;
@@ -4243,7 +4612,7 @@ fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), S
         move |_: &mlua::Lua, ()| {
             let sh = shared.borrow();
             Ok(
-                match crate::damage::tools::act(&m, sh.view.as_ref(), action) {
+                match crate::damage::tools::act(&m, sh.view.as_deref(), action) {
                     Ok(()) => (true, None),
                     Err(why) => (false, Some(why)),
                 },
@@ -4259,7 +4628,7 @@ fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), S
         let (shared, m, owner) = (shared.clone(), m.clone(), vm.name().to_owned());
         vm.function("car", "unlock_keys", move |_, ()| {
             let sh = shared.borrow();
-            Ok(match crate::car_keys::unlock_keys(&m, sh.view.as_ref(), &owner) {
+            Ok(match crate::car_keys::unlock_keys(&m, sh.view.as_deref(), &owner) {
                 Ok(()) => (true, None),
                 Err(why) => (false, Some(why)),
             })
@@ -4269,7 +4638,7 @@ fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), S
         let (shared, m) = (shared.clone(), m.clone());
         vm.function("car", "lock_keys", move |_, ()| {
             let sh = shared.borrow();
-            Ok(match crate::car_keys::lock_keys(&m, sh.view.as_ref()) {
+            Ok(match crate::car_keys::lock_keys(&m, sh.view.as_deref()) {
                 Ok(()) => (true, None),
                 Err(why) => (false, Some(why)),
             })
@@ -4305,7 +4674,7 @@ fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), S
         vm.function("car", "fit", move |lua, (looks, remove): (mlua::Table, Option<mlua::Table>)| {
             let answer = fit_args(&looks, remove.as_ref()).and_then(|(kit, add, remove)| {
                 let sh = shared.borrow();
-                crate::damage::tools::fit(&m, sh.view.as_ref(), kit, &add, &remove)
+                crate::damage::tools::fit(&m, sh.view.as_deref(), kit, &add, &remove)
             });
             fit_answer(lua, answer)
         })?;
@@ -4363,7 +4732,7 @@ fn car_door_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<
         let (obj, door, open) =
             crate::car_doors::parse_door(&a, &b, &c).map_err(mlua::Error::runtime)?;
         let (view, now) = (sh.borrow(), std::time::Instant::now());
-        let done = crate::car_doors::set(&mm, view.view.as_ref(), obj, door, open, now);
+        let done = crate::car_doors::set(&mm, view.view.as_deref(), obj, door, open, now);
         Ok(match done {
             Ok(()) => (true, None),
             Err(why) => (false, Some(why.why())),
@@ -4373,7 +4742,7 @@ fn car_door_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<
     vm.function("car", "doors", move |lua, obj: Value| {
         let obj = crate::car_doors::obj_id(&obj).map_err(mlua::Error::runtime)?;
         let view = sh.borrow();
-        let Some(open) = crate::car_doors::read(&mm, view.view.as_ref(), obj) else {
+        let Some(open) = crate::car_doors::read(&mm, view.view.as_deref(), obj) else {
             return Ok(None);
         };
         let t = lua.create_table()?;
@@ -4384,19 +4753,22 @@ fn car_door_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<
     })
 }
 
-/// `car.tune({power?, top?})` and `car.tuned()`: the power and the top speed
-/// of the car you drive (see `car_tune`). The tune is kept while the resource
-/// runs and goes with it, so a resource that stops or fails to start leaves
-/// no car tuned (`Rt::stop`, `drop_claims`). `car.tune` answers true, and why
-/// as a second value when the vehicle driven now is not one power and top
-/// speed go on (the tune is kept for the next road car or motorbike).
+/// `car.tune({power?, top?, grip?})` and `car.tuned()`: the power, the top
+/// speed and the grip of the car you drive (see `car_tune`; `grip` corrects the
+/// car's path every frame and is not tyre grip). The tune is kept while the
+/// resource runs and goes with it, so a resource that stops or fails to start
+/// leaves no car tuned (`Rt::stop`, `drop_claims`). `car.tune` answers true,
+/// and why as a second value when part of it does not go on the vehicle driven
+/// now: a `grip` (other than 1.0) out of a road car is dropped and the rest set,
+/// and power and top speed out of a road car or motorbike are kept for the next.
 fn car_tune_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), String> {
     let owner = vm.name().to_owned();
     let (shared, m) = (shared.clone(), m.clone());
     vm.function("car", "tune", move |_, v: Value| {
         let tune = crate::car_tune::parse(&v).map_err(mlua::Error::runtime)?;
+        let (tune, why) = crate::car_tune::check(&m, shared.borrow().view.as_deref(), tune);
         crate::car_tune::set(&owner, tune);
-        Ok((true, crate::car_tune::refusal(&m, shared.borrow().view.as_ref(), tune)))
+        Ok((true, why))
     })?;
     vm.function("car", "tuned", |lua, ()| {
         let t = crate::car_tune::wanted();
@@ -4406,6 +4778,7 @@ fn car_tune_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<
         let out = lua.create_table()?;
         out.set("power", t.power)?;
         out.set("top", t.top)?;
+        out.set("grip", t.grip)?;
         Ok(Some(out))
     })
 }
@@ -4809,13 +5182,79 @@ fn car_lights_from(t: &Table) -> Result<crate::car_lights::Lights, String> {
 const INDICATORS: &str = "car.lights: indicators is \"off\", \"left\", \"right\" or \"hazard\"";
 
 /// `voice.radio_held()`, for every resource: true while this player talks on
-/// the radio, that is while the frames being taken go out as radio. A read
-/// only: it takes no input and cannot open the microphone, which only the held
+/// the radio, that is while the frames being taken go out as radio, with either
+/// Radio key; then a second value says which, `"radio"` or `"radio2"`. A read
+/// only: it takes no input and cannot open the microphone, which only a held
 /// Radio key does. False with voice off or no `voice` resource, and with a
 /// server that never armed the key.
 #[cfg(windows)]
 fn radio_api(vm: &Vm) -> Result<(), String> {
-    vm.function("voice", "radio_held", |_, ()| Ok(voice_running() && crate::voice::radio_open()))
+    vm.function("voice", "radio_held", |_, ()| {
+        Ok(radio_read(voice_running(), crate::voice::radio_key()))
+    })
+}
+
+/// What `voice.radio_held()` returns: whether the player talks on the radio, then with which key.
+/// Only `true` comes with a key; `false` has none.
+#[cfg(windows)]
+fn radio_read(running: bool, key: Option<&'static str>) -> (bool, Option<&'static str>) {
+    let key = key.filter(|_| running);
+    (key.is_some(), key)
+}
+
+/// `sound.play(file, opts?)`, `sound.stop(id)`, `sound.move(id, at)` and
+/// `sound.playing(id)`: the resource's own `.opus` files from its `stream/`
+/// folder ([`crate::stream_sounds`]), heard by this player only. Nothing goes
+/// to other players: each player's own copy of the script plays its own.
+fn sound_api(vm: &Vm, m: &Mod) -> Result<(), String> {
+    fn point(t: &Table, what: &str) -> mlua::Result<[f32; 3]> {
+        let get = |k: &str| t.get::<Option<f64>>(k).ok().flatten().filter(|v| v.is_finite());
+        match (get("x"), get("y"), get("z")) {
+            (Some(x), Some(y), Some(z)) => Ok([x as f32, y as f32, z as f32]),
+            _ => Err(mlua::Error::runtime(format!("{what}: at is {{x = , y = , z = }}"))),
+        }
+    }
+    let mm = m.clone();
+    let owner = vm.name().to_owned();
+    vm.function("sound", "play", move |_, (file, opts): (String, Option<Table>)| {
+        let mut o = crate::stream_sounds::Options::default();
+        if let Some(t) = opts {
+            if let Some(at) = t.get::<Option<Table>>("at")? {
+                o.at = Some(point(&at, "sound.play")?);
+            }
+            if let Some(r) = t.get::<Option<f64>>("range")? {
+                let max = f64::from(crate::stream_sounds::RANGE_MAX);
+                if !(1.0..=max).contains(&r) {
+                    return Err(mlua::Error::runtime(format!("sound.play: range is 1 to {max} metres")));
+                }
+                o.range = r as f32;
+            }
+            if let Some(v) = t.get::<Option<f64>>("volume")? {
+                if !(0.0..=1.0).contains(&v) {
+                    return Err(mlua::Error::runtime("sound.play: volume is 0 to 1"));
+                }
+                o.volume = v as f32;
+            }
+            o.looped = t.get::<Option<bool>>("loop")?.unwrap_or(false);
+        }
+        Ok(match crate::stream_sounds::play(&mm, &owner, &file, o) {
+            Ok(id) => (Value::Integer(i64::from(id)), None),
+            Err(why) => (Value::Boolean(false), Some(why)),
+        })
+    })?;
+    let owner = vm.name().to_owned();
+    vm.function("sound", "stop", move |_, id: i64| {
+        Ok(u32::try_from(id).is_ok_and(|id| crate::stream_sounds::stop(&owner, id)))
+    })?;
+    let owner = vm.name().to_owned();
+    vm.function("sound", "move", move |_, (id, at): (i64, Table)| {
+        let at = point(&at, "sound.move")?;
+        Ok(u32::try_from(id).is_ok_and(|id| crate::stream_sounds::place(&owner, id, at)))
+    })?;
+    let owner = vm.name().to_owned();
+    vm.function("sound", "playing", move |_, id: i64| {
+        Ok(u32::try_from(id).is_ok_and(|id| crate::stream_sounds::playing(&owner, id)))
+    })
 }
 
 /// `phone.available()`, `phone.take(app, on)` and `phone.events()`: the
@@ -5042,7 +5481,6 @@ mod seat_leave_tests {
 }
 
 #[cfg(test)]
-
 mod door_tests;
 
 #[cfg(test)]
@@ -5154,8 +5592,9 @@ mod input_tests {
     }
 
     use super::{
-        Change, HEALTH_LIMIT, Json, Limits, REVIVE_RANGE, map_part, Rc, RefCell, Shared, Vm, from_page,
-        health_amount, input_claims, label_calls, map_marks, ped_set, placed_peds, revive_point, run_started, weapon_hex,
+        Change, HEALTH_LIMIT, Json, Limits, LocalWantedEvent, REVIVE_RANGE, Rc, RefCell, Shared,
+        Vm, from_page, health_amount, input_claims, label_calls, map_marks, map_part, ped_set,
+        placed_peds, revive_point, run_started, wanted_calls, wanted_level_arg, weapon_hex,
     };
     use larp_mod_api::{Panel, Surface, Tone, Vector3};
 
@@ -6060,7 +6499,7 @@ mod input_tests {
         rt.placed_peds.clear(&m);
         assert_eq!(rt.placed_peds.counts("people-stop-bus"), (0, 1));
         assert!(rt.shared.borrow().placed_peds.is_empty());
-        // Sixm unloading: nothing is left for a next turn.
+        // FasterMP unloading: nothing is left for a next turn.
         rt.placed_peds.unload(&m);
         assert_eq!(rt.placed_peds.counts("people-stop-taxi"), (0, 0));
     }
@@ -6801,6 +7240,24 @@ mod input_tests {
         .unwrap();
     }
 
+    /// `sound.*` checks what a script asks for, and plays only what the
+    /// resource's own downloads hold.
+    #[test]
+    fn a_script_plays_only_its_own_downloaded_sounds() {
+        let vm = Vm::new("sound-check", Limits::CLIENT, |_| {}).unwrap();
+        let m = larp_mod_api::Mod::new(&bare_host::API, "sound-check").unwrap();
+        super::sound_api(&vm, &m).unwrap();
+        vm.load("sound", r#"
+            local ok, why = sound.play("none.opus")
+            assert(ok == false and type(why) == "string", "nothing has downloaded")
+            assert(not pcall(sound.play, "a.opus", { range = 0 }), "range is 1 to 200")
+            assert(not pcall(sound.play, "a.opus", { volume = 2 }), "volume is 0 to 1")
+            assert(not pcall(sound.play, "a.opus", { at = { x = 1 } }), "at needs x, y and z")
+            assert(sound.stop(5) == false and sound.playing(5) == false)
+            assert(sound.move(5, { x = 0, y = 0, z = 0 }) == false)
+        "#).unwrap();
+    }
+
     /// `voice.radio_held` is a client function for any resource, not only
     /// `voice`, and reads false while nothing is on the radio.
     #[cfg(windows)]
@@ -6812,7 +7269,32 @@ mod input_tests {
             assert(type(voice.radio_held) == "function")
             assert(voice.radio_held() == false)
             assert(voice.radio_held(true) == false, "extra arguments are ignored")
+            local held, key = voice.radio_held()
+            assert(held == false and key == nil, "no key is named while nothing is on the radio")
         "#).unwrap();
+    }
+
+    /// `voice.radio_held()` is `true` for either Radio key, as it was for the one, and its second
+    /// value says which: a script that reads only the first value (#433's) works as it did.
+    #[cfg(windows)]
+    #[test]
+    fn the_radio_read_is_true_for_either_key_and_names_it() {
+        assert_eq!(
+            super::radio_read(true, Some("radio")),
+            (true, Some("radio"))
+        );
+        assert_eq!(
+            super::radio_read(true, Some("radio2")),
+            (true, Some("radio2"))
+        );
+        assert_eq!(super::radio_read(true, None), (false, None));
+        assert_eq!(
+            super::radio_read(false, Some("radio")),
+            (false, None),
+            "no voice resource: no radio"
+        );
+        assert_eq!(super::radio_read(false, Some("radio2")), (false, None));
+        assert_eq!(super::radio_read(false, None), (false, None));
     }
 
     #[test]
@@ -6904,6 +7386,269 @@ mod input_tests {
     }
 
     #[test]
+    fn stopping_a_resource_or_a_failed_start_lets_go_of_its_lights() {
+        use super::{Running, Runtime};
+        use crate::labels::IdRef;
+        use crate::script_lights::{Anchor, Spot};
+        let m = larp_mod_api::Mod::new(&bare_host::API, "stop-lights-test").unwrap();
+        let mut rt = Runtime::default();
+        let spot = Spot::new(Anchor::Place([1.0, 2.0, 3.0]), [0, 0, 255], 10.0, 5.0).unwrap();
+        for name in ["light-stop-bar", "light-stop-lamp", "light-stop-failed"] {
+            let vm = Vm::new(name, Limits::CLIENT, |_| {}).unwrap();
+            rt.running.insert(
+                name.into(),
+                Running {
+                    vm: vm.into(),
+                    hash: "same".into(),
+                },
+            );
+            rt.shared
+                .borrow_mut()
+                .lights
+                .set(name, IdRef::Text("a"), spot)
+                .unwrap();
+        }
+        rt.stop(&m, "light-stop-bar");
+        assert_eq!(rt.shared.borrow().lights.count("light-stop-bar"), 0);
+        // A start that failed leaves nothing either.
+        rt.shared
+            .borrow_mut()
+            .release_failed_start("light-stop-failed");
+        let s = rt.shared.borrow();
+        assert_eq!(s.lights.count("light-stop-failed"), 0);
+        // Another resource's light stays.
+        assert_eq!((s.lights.count("light-stop-lamp"), s.lights.len()), (1, 1));
+    }
+
+    fn light_vm(name: &str, shared: &Rc<RefCell<Shared>>, supported: bool) -> Vm {
+        let vm = Vm::new(name, Limits::CLIENT, |_| {}).unwrap();
+        super::light_calls(&vm, shared, supported).unwrap();
+        vm
+    }
+
+    #[test]
+    fn light_set_takes_a_place_a_point_on_a_car_or_a_bone() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let vm = light_vm("bar", &shared, true);
+        vm.load(
+            "kinds",
+            r#"
+            assert(light.set("place", {x=1, y=2, z=3, colour={255, 0, 0}}) == true)
+            assert(light.set("front-left", {car=7, offset={x=-0.8, y=2, z=0.5}, colour={0, 0, 255}, range=12, intensity=8}))
+            assert(light.set("bar", {car=7, bone="chassis", color={0, 0, 255.0}}))
+            assert(light.set(1, {car=7.0, offset={x=0, y=0, z=1}, colour={1, 2, 3}}))
+            assert(light.set(1.0, {car=7, offset={x=0, y=0, z=1}, colour={1, 2, 3}}))
+            "#,
+        )
+        .unwrap();
+        // 1 and 1.0 are one id.
+        assert_eq!(shared.borrow().lights.count("bar"), 4);
+        vm.load(
+            "clear",
+            r#"
+            assert(light.clear("place") == true)
+            assert(light.clear("place") == false)
+            assert(light.clear(1) == true)
+            assert(light.clear("nothing") == false)
+            "#,
+        )
+        .unwrap();
+        assert_eq!(shared.borrow().lights.count("bar"), 2);
+    }
+
+    #[test]
+    fn light_set_names_what_is_wrong_and_keeps_nothing() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let vm = light_vm("bar", &shared, true);
+        let red = "colour={255, 0, 0}";
+        for (code, why) in [
+            (
+                "light.set(true, {x=1, y=2, z=3, COLOUR})",
+                "an id is a string of 1 to 64 bytes or a whole number",
+            ),
+            ("light.set(1.5, {x=1, y=2, z=3, COLOUR})", "an id is"),
+            ("light.set('', {x=1, y=2, z=3, COLOUR})", "an id is"),
+            (
+                "light.set(string.rep('x', 65), {x=1, y=2, z=3, COLOUR})",
+                "an id is",
+            ),
+            ("light.set(1, {y=2, z=3, COLOUR})", "x is missing"),
+            ("light.set(1, {x=1, y=2, z='a', COLOUR})", "z is a number"),
+            (
+                "light.set(1, {x=1/0, y=2, z=3, COLOUR})",
+                "x, y and z are finite numbers below 100000",
+            ),
+            (
+                "light.set(1, {x=1, y=2, z=100000, COLOUR})",
+                "x, y and z are finite numbers below 100000",
+            ),
+            ("light.set(1, {x=1, y=2, z=3})", "colour is missing"),
+            (
+                "light.set(1, {x=1, y=2, z=3, colour={255, 0}})",
+                "colour is {r, g, b}, each 0 to 255",
+            ),
+            (
+                "light.set(1, {x=1, y=2, z=3, colour={256, 0, 0}})",
+                "each 0 to 255",
+            ),
+            (
+                "light.set(1, {x=1, y=2, z=3, colour={-1, 0, 0}})",
+                "each 0 to 255",
+            ),
+            (
+                "light.set(1, {x=1, y=2, z=3, colour={1.5, 0, 0}})",
+                "each 0 to 255",
+            ),
+            (
+                "light.set(1, {x=1, y=2, z=3, colour='red'})",
+                "colour is {r, g, b}",
+            ),
+            (
+                "light.set(1, {x=1, y=2, z=3, COLOUR, range=0})",
+                "range is a number of metres above 0 and at most 50",
+            ),
+            (
+                "light.set(1, {x=1, y=2, z=3, COLOUR, range=50.5})",
+                "at most 50",
+            ),
+            (
+                "light.set(1, {x=1, y=2, z=3, COLOUR, range='far'})",
+                "range is a number",
+            ),
+            (
+                "light.set(1, {x=1, y=2, z=3, COLOUR, intensity=0})",
+                "intensity is a number above 0 and at most 20",
+            ),
+            (
+                "light.set(1, {x=1, y=2, z=3, COLOUR, intensity=21})",
+                "at most 20",
+            ),
+            ("light.set(1, {car=7, COLOUR})", "needs an offset or a bone"),
+            (
+                "light.set(1, {car='a', offset={x=0, y=0, z=0}, COLOUR})",
+                "car is a shared car's id",
+            ),
+            (
+                "light.set(1, {car=-1, offset={x=0, y=0, z=0}, COLOUR})",
+                "car is a shared car's id",
+            ),
+            (
+                "light.set(1, {car=7, offset={x=0, y=0}, COLOUR})",
+                "offset z is missing",
+            ),
+            (
+                "light.set(1, {car=7, offset={x=100, y=0, z=0}, COLOUR})",
+                "the offset's x, y and z are finite numbers below 100",
+            ),
+            (
+                "light.set(1, {car=7, offset=1, COLOUR})",
+                "offset is {x, y, z}",
+            ),
+            ("light.set(1, {car=7, bone=5, COLOUR})", "bone is a name"),
+            (
+                "light.set(1, {car=7, offset={x=0, y=0, z=0}, bone='door', COLOUR})",
+                "not both",
+            ),
+            (
+                "light.set(1, {car=7, x=1, y=2, z=3, bone='door', COLOUR})",
+                "at a place (x, y, z) or on a car",
+            ),
+            (
+                "light.set(1, {x=1, y=2, z=3, bone='door', COLOUR})",
+                "offset and bone need a car",
+            ),
+            (
+                "light.set(1, {x=1, y=2, z=3, offset={x=0, y=0, z=0}, COLOUR})",
+                "offset and bone need a car",
+            ),
+            ("light.clear({})", "an id is"),
+        ] {
+            let code = code.replace("COLOUR", red);
+            let e = fails(&vm, &code);
+            assert!(e.contains(why), "{code}: {e}");
+            assert!(e.contains("light"), "{code}: {e}");
+        }
+        assert!(vm.load("t", "light.set(1)").is_err());
+        assert_eq!(shared.borrow().lights.len(), 0);
+    }
+
+    #[test]
+    fn light_set_with_the_same_values_costs_nothing_and_a_new_value_replaces() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let vm = light_vm("bar", &shared, true);
+        vm.load(
+            "ask",
+            r#"
+            function ask(i)
+                return light.set("front", {car=7, offset={x=-0.8, y=2, z=0.5}, colour={0, 0, 255}, range=12})
+            end
+            assert(ask(0))
+            "#,
+        )
+        .unwrap();
+        let before = shared.borrow().lights.len();
+        // The Lua call itself allocates a little (reading a table); what sixm keeps does not grow.
+        for _ in 0..2000 {
+            vm.load("again", "assert(ask())").unwrap();
+        }
+        assert_eq!(
+            (
+                before,
+                shared.borrow().lights.len(),
+                shared.borrow().lights.count("bar")
+            ),
+            (1, 1, 1)
+        );
+        vm.load("change", r#"assert(light.set("front", {car=7, offset={x=0.8, y=2, z=0.5}, colour={0, 0, 255}, range=12}))"#)
+            .unwrap();
+        assert_eq!(shared.borrow().lights.len(), 1);
+    }
+
+    #[test]
+    fn light_set_stops_at_128_for_a_resource_and_256_in_all() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let (bar, lamp, third) = (
+            light_vm("bar", &shared, true),
+            light_vm("lamp", &shared, true),
+            light_vm("third", &shared, true),
+        );
+        let fill = "for i = 1, 128 do assert(light.set(i, {x=i, y=0, z=0, colour={1, 2, 3}})) end";
+        bar.load("fill", fill).unwrap();
+        let e = fails(&bar, "light.set(129, {x=0, y=0, z=0, colour={1, 2, 3}})");
+        assert!(e.contains("at most 128 lights per resource"), "{e}");
+        // A kept id still changes.
+        bar.load(
+            "again",
+            "assert(light.set(1, {x=9, y=0, z=0, colour={1, 2, 3}}))",
+        )
+        .unwrap();
+        lamp.load("fill", fill).unwrap();
+        let e = fails(&third, "light.set(1, {x=0, y=0, z=0, colour={1, 2, 3}})");
+        assert!(e.contains("at most 256 lights in all"), "{e}");
+        assert_eq!(shared.borrow().lights.len(), 256);
+        // Room opens when one goes.
+        bar.load(
+            "room",
+            "assert(light.clear(5)); assert(light.set('new', {x=0, y=0, z=0, colour={1, 2, 3}}))",
+        )
+        .unwrap();
+        assert_eq!(shared.borrow().lights.count("bar"), 128);
+    }
+
+    #[test]
+    fn light_set_without_the_game_call_keeps_nothing() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let vm = light_vm("bar", &shared, false);
+        vm.load(
+            "t",
+            r#"assert(light.set("a", {x=1, y=2, z=3, colour={1, 2, 3}}) == false)"#,
+        )
+        .unwrap();
+        assert_eq!(shared.borrow().lights.len(), 0);
+        // A bad call is still refused.
+        assert!(vm.load("t", "light.set('a', {x=1})").is_err());
+    }
+    #[test]
     fn stopping_a_resource_lets_go_of_its_car_tune() {
         // The tune list is one for the whole client: the names are this
         // test's own.
@@ -6913,12 +7658,139 @@ mod input_tests {
         for name in ["tune-stop-taxi", "tune-stop-bus"] {
             let vm = Vm::new(name, Limits::CLIENT, |_| {}).unwrap();
             rt.running.insert(name.into(), Running { vm: vm.into(), hash: "same".into() });
-            crate::car_tune::set(name, crate::car_tune::Tune { power: Some(2.0), top: None });
+            crate::car_tune::set(name, crate::car_tune::Tune { power: Some(2.0), top: None, grip: None });
         }
         rt.stop(&m, "tune-stop-taxi");
         assert_eq!(crate::car_tune::wanted().power, Some(2.0), "the other one's stays");
         rt.stop(&m, "tune-stop-bus");
         assert!(crate::car_tune::wanted().is_empty());
+    }
+
+    #[test]
+    fn wanted_set_and_set_max_check_bounds_and_release_cap() {
+        assert_eq!(wanted_level_arg("wanted.set", 0), Ok(0));
+        assert_eq!(wanted_level_arg("wanted.set", 6), Ok(6));
+        assert!(wanted_level_arg("wanted.set", -1).is_err());
+        assert!(wanted_level_arg("wanted.set", 7).is_err());
+
+        let owner = "wanted-bounds-test";
+        let m = larp_mod_api::Mod::new(&bare_host::API, owner).unwrap();
+        let vm = Vm::new(owner, Limits::CLIENT, |_| {}).unwrap();
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        wanted_calls(&vm, &shared, &m).unwrap();
+
+        vm.load(
+            "valid",
+            r#"
+            assert(wanted.get() == 0)
+            assert(wanted.set(0) == false)
+            assert(wanted.set(6) == false)
+            assert(wanted.clear() == false)
+            "#,
+        )
+        .unwrap();
+        assert!(vm.load("set_low", "wanted.set(-1)").is_err());
+        assert!(vm.load("set_high", "wanted.set(7)").is_err());
+        assert!(vm.load("max_low", "wanted.set_max(-1)").is_err());
+        assert!(vm.load("max_high", "wanted.set_max(7)").is_err());
+
+        vm.load("cap_six", "wanted.set_max(6)").unwrap();
+        assert_eq!(crate::combat::wanted_cap_of(owner), Some(6));
+        vm.load("cap_on", "wanted.set_max(3)").unwrap();
+        assert_eq!(crate::combat::wanted_cap_of(owner), Some(3));
+        vm.load("cap_zero", "wanted.set_max(0)").unwrap();
+        assert_eq!(crate::combat::wanted_cap_of(owner), Some(0));
+        vm.load("cap_clear", "wanted.set_max(nil)").unwrap();
+        assert_eq!(crate::combat::wanted_cap_of(owner), None);
+    }
+
+    #[test]
+    fn a_failed_start_lets_go_of_its_wanted_cap() {
+        let mut shared = Shared::default();
+        crate::combat::set_wanted_cap("wanted-fail-taxi", Some(2));
+        crate::combat::set_wanted_cap("wanted-fail-bus", Some(4));
+        assert_eq!(crate::combat::wanted_cap_of("wanted-fail-taxi"), Some(2));
+        shared.release_failed_start("wanted-fail-taxi");
+        assert_eq!(crate::combat::wanted_cap_of("wanted-fail-taxi"), None);
+        // Another resource's cap stays.
+        assert_eq!(crate::combat::wanted_cap_of("wanted-fail-bus"), Some(4));
+        crate::combat::release_wanted_cap("wanted-fail-bus");
+        assert_eq!(crate::combat::wanted_cap_of("wanted-fail-bus"), None);
+    }
+
+    #[test]
+    fn stopping_a_resource_lets_go_of_its_wanted_cap() {
+        let m = larp_mod_api::Mod::new(&bare_host::API, "stop-wanted-test").unwrap();
+        use super::{Running, Runtime};
+        let mut rt = Runtime::default();
+        for (name, cap) in [("wanted-stop-taxi", 1), ("wanted-stop-bus", 3)] {
+            let vm = Vm::new(name, Limits::CLIENT, |_| {}).unwrap();
+            rt.running.insert(
+                name.into(),
+                Running {
+                    vm: Rc::new(vm),
+                    hash: "same".into(),
+                },
+            );
+            crate::combat::set_wanted_cap(name, Some(cap));
+        }
+        assert_eq!(crate::combat::wanted_cap_of("wanted-stop-taxi"), Some(1));
+        rt.stop(&m, "wanted-stop-taxi");
+        assert!(!rt.running.contains_key("wanted-stop-taxi"));
+        assert_eq!(crate::combat::wanted_cap_of("wanted-stop-taxi"), None);
+        // Another resource's cap stays.
+        assert_eq!(crate::combat::wanted_cap_of("wanted-stop-bus"), Some(3));
+        rt.stop(&m, "wanted-stop-bus");
+        assert_eq!(crate::combat::wanted_cap_of("wanted-stop-bus"), None);
+    }
+
+    #[test]
+    fn local_wanted_events_deliver_expected_payloads_to_client_scripts() {
+        let m = larp_mod_api::Mod::new(&bare_host::API, "wanted-events-test").unwrap();
+        use super::{Running, Runtime};
+        let mut rt = Runtime::default();
+        let vm = Vm::new("police-ui", Limits::CLIENT, |_| {}).unwrap();
+        vm.load(
+            "handlers",
+            r#"
+            seen_changed = nil
+            seen_busted = nil
+            on("wanted_changed", function(ev)
+                seen_changed = tostring(ev.previous) .. "->" .. tostring(ev.level)
+            end)
+            on("player_busted", function(ev)
+                seen_busted = string.format("%.1f,%.1f,%.1f:%d", ev.x, ev.y, ev.z, ev.wanted)
+            end)
+            "#,
+        )
+        .unwrap();
+        rt.running.insert(
+            "police-ui".into(),
+            Running {
+                vm: Rc::new(vm),
+                hash: "same".into(),
+            },
+        );
+        rt.fire_local_wanted(
+            &m,
+            LocalWantedEvent::Changed {
+                level: 3,
+                previous: 1,
+            },
+        );
+        rt.fire_local_wanted(
+            &m,
+            LocalWantedEvent::Busted {
+                pos: [10.0, -20.5, 4.0],
+                wanted: 3,
+            },
+        );
+        let vm = &rt.running["police-ui"].vm;
+        assert_eq!(vm.eval("seen_changed").unwrap(), serde_json::json!("1->3"));
+        assert_eq!(
+            vm.eval("seen_busted").unwrap(),
+            serde_json::json!("10.0,-20.5,4.0:3")
+        );
     }
 
     #[test]
