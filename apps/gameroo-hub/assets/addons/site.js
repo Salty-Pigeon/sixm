@@ -633,10 +633,24 @@ PAGES.edit = async function (id, section) {
     panel("pictures", "Pictures", h("h2", {}, "Pictures"),
       h("p", { class: "dim" }, "Use PNG, JPEG or WebP up to 2 MB each. A 4:3 cover fits the card."), pictures, feedback,
       h("button", { type: "button", class: "next", on: { click: () => { show("versions"); tabs.lastChild.focus(); } } }, "Continue to versions"));
+    const historyNotice = h("p", { role: "status", class: "hint", tabindex: "-1" });
+    function versionActions(v) {
+      const downloadButton = doer("Download", () => download("version", v.id), "ghost sm");
+      if (v.state !== "live" || !a.version_id || v.id === a.version_id || a.state === "removed") return downloadButton;
+      const remove = doer("Remove", async () => {
+        await act("addon.version.remove", { id: a.id, version_id: v.id });
+        r.versions = r.versions.filter(item => item.id !== v.id);
+        drawHistory();
+        historyNotice.textContent = "Version " + v.version + " removed.";
+        historyNotice.focus();
+      }, "danger sm", "Remove version " + v.version + " of " + a.title + "? It will disappear from the listing and buyers will lose access to this version. This cannot be undone.", "Remove version");
+      return h("div", { class: "row" }, downloadButton, remove);
+    }
     function drawHistory() {
       versionHistory.replaceChildren(...(r.versions.length ? [h("h3", {}, "Version history"),
         table(["Version", "Added", "Size", "Status", ""], r.versions.map(v => [h("b", {}, v.version), when(v.created), size(v.size),
-          [tag(v.state), v.note ? h("div", { class: "small dim" }, v.note) : null], doer("Download", () => download("version", v.id), "ghost sm")]))] : []));
+          [v.id === a.version_id ? h("span", { class: "tag good" }, "Current") : tag(v.state),
+            v.note ? h("div", { class: "small dim" }, v.note) : null], versionActions(v)]))] : []));
     }
     drawHistory();
     const uploaded = h("p", { role: "status", class: "hint" });
@@ -663,7 +677,7 @@ PAGES.edit = async function (id, section) {
       if (e.isTrusted) uploaded.textContent = "";
     });
     panel("versions", "Versions", h("h2", {}, "Upload a version"),
-      h("p", { class: "dim" }, "Staff review each ZIP before it becomes available."), version, uploaded, versionHistory);
+      h("p", { class: "dim" }, "Staff review each ZIP before it becomes available."), version, uploaded, versionHistory, historyNotice);
   }
   status();
   show(Object.hasOwn(panels, section) ? section : "details");

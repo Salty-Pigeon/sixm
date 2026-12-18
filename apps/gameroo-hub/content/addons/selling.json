@@ -71,7 +71,8 @@
       "blocks": [
         { "p": "To update an addon, upload a new version from its edit page with a new version number and a note on what changed. It waits for staff review like the first one." },
         { "p": "The current version stays live while the new one waits. Once the new one is approved, the Download button gives the new version, and your notes appear in the Versions list on the addon's page." },
-        { "p": "People who already have the addon get updates at no extra cost, the next time they download it." }
+        { "p": "People who already have the addon get updates at no extra cost, the next time they download it." },
+        { "p": "To retire an older approved version, open Your addons, choose Edit, then Versions. Select Remove beside the old version and confirm. This removes it from the listing and stops downloads of that version. Buyers keep access to the current version. You cannot remove the current version or a version awaiting review." }
       ]
     },
     {
