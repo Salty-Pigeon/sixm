@@ -15,6 +15,7 @@
 #[allow(dead_code)]
 mod ambient_registry;
 pub mod client;
+pub mod sharded;
 mod compact_pose;
 mod compact_state;
 mod feed;
@@ -46,19 +47,27 @@ pub mod streams;
 pub mod update;
 pub mod tls;
 
-/// The SixM build shipped with this server and its bot, not the wire version.
+/// The FasterMP build shipped with this server and its bot, not the wire version.
 /// Keep in step with the mod's update::BUILD (checked by the mod's tests).
 pub const BUILD: u32 = 194;
 
 pub use client::{Client, Event, Farewell, HISTORY, View};
 pub use identity::Identity;
-pub use proto::{Bundle, DriverInputs, EntityRef, Impact, ImpactKind, MAX_POSE, MAX_RADIO_TRACK_TIME_MS, MAX_SIREN_LEVEL, MAX_VEHICLE_LOOKS_PARTS, NO_SEAT, NetObject, ObjectKind, PARKED_TAG, PlayerInfo, PlayerState, RADIO_ENABLED, RADIO_HAS_TRACK, ResourceRef, UNRESOLVED_SEAT_PARENT, VEHICLE_LOOKS_SLOT_LIVERY, VEHICLE_LOOKS_SLOT_PAINT_PRIMARY, VEHICLE_LOOKS_SLOT_PAINT_SECONDARY, VEHICLE_LOOKS_SLOT_PAINT_TERTIARY, VEHICLE_LOOKS_SLOT_PAINT_TRIM, VEHICLE_LOOKS_SLOT_STICKER, VehicleLights, VehicleLooks, VehiclePaint, VehicleRadio, World, flags, light_flags, order_vehicle_looks_parts};
+pub use proto::{
+    Bundle, DriverInputs, EntityRef, Impact, ImpactKind, MAX_POSE, MAX_RADIO_TRACK_TIME_MS,
+    MAX_SIREN_LEVEL, MAX_VEHICLE_LOOKS_PARTS, MAX_WANTED_LEVEL, NO_SEAT, NetObject, ObjectKind,
+    PARKED_TAG, PlayerInfo, PlayerState, RADIO_ENABLED, RADIO_HAS_TRACK, ResourceRef,
+    UNRESOLVED_SEAT_PARENT, VEHICLE_LOOKS_SLOT_LIVERY, VEHICLE_LOOKS_SLOT_PAINT_PRIMARY,
+    VEHICLE_LOOKS_SLOT_PAINT_SECONDARY, VEHICLE_LOOKS_SLOT_PAINT_TERTIARY,
+    VEHICLE_LOOKS_SLOT_PAINT_TRIM, VEHICLE_LOOKS_SLOT_STICKER, VehicleLights, VehicleLooks,
+    VehiclePaint, VehicleRadio, World, flags, light_flags, order_vehicle_looks_parts,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{0}")]
     Io(String),
-    #[error("This system's network refused SixM's socket: {0}")]
+    #[error("This system's network refused FasterMP's socket: {0}")]
     SocketSetup(#[source] std::io::Error),
     #[error("tls: {0}")]
     Tls(String),
@@ -214,6 +223,20 @@ mod tests {
         for build in [Some(BUILD + 1), Some(BUILD), Some(BUILD - 1), None] {
             let any = join(&open, build);
             assert_eq!(wait_for(&any, |v| v.id.is_some()).same_build, None);
+        }
+    }
+
+    /// A server with its own Discord application names it in the welcome;
+    /// one without says nothing of it.
+    #[test]
+    fn a_servers_discord_app_is_in_the_welcome() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        for discord in [Some(1374503052933075015), None] {
+            let bind = (std::net::Ipv4Addr::LOCALHOST, 0).into();
+            let opts = server::ServerOptions { bind, discord, ..Default::default() };
+            let s = rt.block_on(server::start(opts, |_| {})).unwrap();
+            let c = Client::connect(&s.addr.to_string(), "test", Identity::generate().unwrap()).unwrap();
+            assert_eq!(wait_for(&c, |v| v.id.is_some()).discord, discord);
         }
     }
 
@@ -1197,6 +1220,191 @@ mod tests {
         assert_eq!(heard_seqs(&talk, 1), [9]);
     }
 
+    /// Two Radio keys, a net each: a frame sent with the second key reaches the `radio2`
+    /// channels and the talk ones and never a `radio` channel, and the first key's frame the
+    /// other way round. A plain frame from the same player reaches neither, only those near.
+    #[test]
+    fn each_radio_key_reaches_only_its_own_channels() {
+        use server::VoiceHow::{Listen, Radio, Radio2, Talk};
+        let (_rt, server, addr) = serve();
+        let handle = server.handle();
+        handle.set_voice_policy(server::VoicePolicy::new(8.0, 30.0, 60.0));
+        // Far apart (range 30 m): only the channels bring them together.
+        let ((driver, d), (crew, c), (site, s), (both, b), (quiet, q), (alone, _)) = (
+            place(&addr, &handle, "driver", 0.0),
+            place(&addr, &handle, "crew", 100.0),
+            place(&addr, &handle, "site", 200.0),
+            place(&addr, &handle, "both", 300.0),
+            place(&addr, &handle, "quiet", 400.0),
+            place(&addr, &handle, "alone", 500.0),
+        );
+        for (who, channel, how) in [
+            (d, 1, Radio),
+            (d, 2, Radio2),
+            (d, 3, Listen),
+            (c, 1, Talk),
+            (s, 2, Talk),
+            (b, 1, Listen),
+            (b, 2, Listen),
+            (q, 3, Talk),
+        ] {
+            assert!(handle.join_voice_channel_as(who, channel, how));
+        }
+        driver.send_voice_radio(1, vec![1]);
+        driver.send_voice_radio2(2, vec![2]);
+        driver.send_voice(3, vec![3]);
+        assert_eq!(
+            heard_seqs(&crew, 1),
+            [1],
+            "the crew net hears the first key only"
+        );
+        assert_eq!(
+            heard_seqs(&site, 1),
+            [2],
+            "the site net hears the second key only"
+        );
+        assert_eq!(
+            heard_seqs(&both, 2),
+            [1, 2],
+            "a member of both hears each key's frame"
+        );
+        // Everyone on a channel hears whatever their word; the listen-only channel no key opens.
+        assert!(quiet.take_voice().is_empty() && alone.take_voice().is_empty());
+        // The plain frame reached only those near, and nobody was near.
+        for c in [&crew, &site, &both, &quiet, &alone] {
+            assert!(c.take_voice().is_empty(), "no plain frame goes far");
+        }
+        // A talk member's frames reach their net with either key or none, and a key they have no
+        // channel for is dropped: it never opens the microphone to those near.
+        crew.send_voice_radio2(4, vec![4]);
+        crew.send_voice_radio(6, vec![6]);
+        crew.send_voice(5, vec![5]);
+        assert_eq!(
+            heard_seqs(&driver, 1),
+            [5],
+            "a frame with a key the player has no channel for is dropped"
+        );
+        assert_eq!(heard_seqs(&both, 1), [5]);
+        assert!(
+            site.take_voice().is_empty()
+                && driver.take_voice().is_empty()
+                && both.take_voice().is_empty()
+        );
+    }
+
+    /// A game from before the second key never takes its bit, so it is not told of a `radio2`
+    /// channel, cannot send the new tag, and still has the first key as it was.
+    #[test]
+    fn a_game_from_before_the_second_key_works_as_it_did() {
+        use server::VoiceHow::{Radio, Radio2, Talk};
+        let (_rt, server, addr) = serve();
+        let handle = server.handle();
+        handle.set_voice_policy(server::VoicePolicy::new(8.0, 30.0, 60.0));
+        let old =
+            Client::connect_without_radio2(&addr, "old", Identity::generate().unwrap()).unwrap();
+        let o = id_of(&old);
+        old.send_state(PlayerState {
+            seq: 1,
+            pos: [0.0, 0.0, 0.0],
+            ..PlayerState::default()
+        });
+        until(|| handle.player(o).is_some_and(|p| p.1.is_some()));
+        assert!(
+            old.radio_voice() && !old.radio2_voice(),
+            "it has the first key and not the second"
+        );
+        let (far, f) = place(&addr, &handle, "far", 100.0);
+        assert!(
+            handle.join_voice_channel_as(f, 1, Talk) && handle.join_voice_channel_as(f, 2, Talk)
+        );
+        // A radio2 channel is no radio to it: nothing is told, and its frames with the second key never leave.
+        assert!(handle.join_voice_channel_as(o, 2, Radio2));
+        old.send_voice_radio2(1, vec![1]);
+        assert!(handle.join_voice_channel_as(o, 1, Radio));
+        old.send_voice_radio(2, vec![2]);
+        assert_eq!(
+            heard_seqs(&far, 1),
+            [2],
+            "the first key works, the second sent nothing"
+        );
+        let mut told = Vec::new();
+        until(|| {
+            for e in old.events() {
+                if let Event::Script { name, args } = e
+                    && name == server::VOICE_RADIO_EVENT
+                {
+                    told.push(
+                        args.iter()
+                            .map(|a| a.as_bool().unwrap())
+                            .collect::<Vec<_>>(),
+                    );
+                }
+            }
+            told.last().is_some_and(|t| t[0])
+        });
+        assert!(
+            told.iter().all(|t| t.get(1) == Some(&false)),
+            "never told it has a radio2 channel: {told:?}"
+        );
+        assert!(far.take_voice().is_empty());
+    }
+
+    /// A player is told, in the one event, whether each key is live: the first argument is the
+    /// first key and is what a game from before the second key reads; the second is the second key.
+    #[test]
+    fn the_server_tells_a_player_when_each_radio_key_is_live() {
+        use server::VoiceHow::{Listen, Radio, Radio2, Talk};
+        let (_rt, server, addr) = serve();
+        let handle = server.handle();
+        handle.set_voice_policy(server::VoicePolicy::new(8.0, 30.0, 60.0));
+        let (client, a) = place(&addr, &handle, "a", 0.0);
+        let settle = |last: [bool; 2]| {
+            let mut told = Vec::new();
+            until(|| {
+                for e in client.events() {
+                    if let Event::Script { name, args } = e
+                        && name == server::VOICE_RADIO_EVENT
+                    {
+                        assert_eq!(args.len(), 2, "both keys, always");
+                        told.push([args[0].as_bool().unwrap(), args[1].as_bool().unwrap()]);
+                    }
+                }
+                told.last() == Some(&last)
+            });
+            told
+        };
+        // A talk or listen entry is neither radio.
+        assert!(
+            handle.join_voice_channel_as(a, 1, Talk) && handle.join_voice_channel_as(a, 2, Listen)
+        );
+        assert!(handle.join_voice_channel_as(a, 3, Radio2));
+        assert_eq!(
+            settle([false, true]),
+            [[false, true]],
+            "only the second key, told at once"
+        );
+        assert!(handle.join_voice_channel_as(a, 4, Radio));
+        assert_eq!(settle([true, true]).last(), Some(&[true, true]));
+        assert!(handle.leave_voice_channel(a, 3));
+        assert_eq!(
+            settle([true, false]).last(),
+            Some(&[true, false]),
+            "the second ends, the first stays"
+        );
+        assert!(handle.join_voice_channel_as(a, 4, Radio2));
+        assert_eq!(
+            settle([false, true]).last(),
+            Some(&[false, true]),
+            "one channel changing word moves a key to the other"
+        );
+        assert!(handle.leave_voice_channel(a, 4));
+        assert_eq!(
+            settle([false, false]).last(),
+            Some(&[false, false]),
+            "leaving"
+        );
+    }
+
     /// The server tells a player when they have a radio channel and when
     /// they have none, which is when their Radio key starts and stops doing
     /// anything: not for a talk or listen entry, and on every way a radio
@@ -1324,8 +1532,8 @@ mod tests {
         fn joined(&self, p: &PlayerInfo) {
             self.0.lock().unwrap().push(format!("joined {}", p.name));
         }
-        fn left(&self, p: &PlayerInfo) {
-            self.0.lock().unwrap().push(format!("left {}", p.name));
+        fn left(&self, p: &PlayerInfo, reason: &'static str) {
+            self.0.lock().unwrap().push(format!("left {} {reason}", p.name));
         }
         fn event(&self, from: u32, name: String, args: Vec<serde_json::Value>) {
             self.0.lock().unwrap().push(format!("event {from} {name} {}", serde_json::Value::Array(args)));
@@ -1353,7 +1561,12 @@ mod tests {
         let bundle = Bundle::new("chat", vec!["client.luau".into()], files);
         handle.start_resource(bundle.clone());
 
-        let a = Client::connect(&server.addr.to_string(), "alice", Identity::generate().unwrap()).unwrap();
+        let a = Client::connect(
+            &server.addr.to_string(),
+            "alice",
+            Identity::generate().unwrap(),
+        )
+        .unwrap();
         let ia = wait_for(&a, |v| v.id.is_some()).id.unwrap();
         let events = |c: &Client, ms: u64| {
             let until = Instant::now() + Duration::from_millis(ms);
@@ -1434,8 +1647,20 @@ mod tests {
 
         a.close();
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(told.0.lock().unwrap().last().map(String::as_str), Some("left alice"));
-        drop(server);
+        assert_eq!(told.0.lock().unwrap().last().map(String::as_str), Some("left alice quit"));
+
+        // Scripts hear why: kicked, or the server stopping.
+        let b = Client::connect(&server.addr.to_string(), "bob", Identity::generate().unwrap()).unwrap();
+        let ib = wait_for(&b, |v| v.id.is_some()).id.unwrap();
+        assert!(handle.kick(ib, "test"));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(told.0.lock().unwrap().last().map(String::as_str), Some("left bob kicked"));
+        let c = Client::connect(&server.addr.to_string(), "carol", Identity::generate().unwrap()).unwrap();
+        wait_for(&c, |v| v.id.is_some());
+        let mut server = server;
+        assert!(rt.block_on(server.goodbye()));
+        assert_eq!(told.0.lock().unwrap().last().map(String::as_str), Some("left carol stopped"));
+        drop((b, c, server));
     }
 
     /// A player whose game crashed or reloaded sixm comes back with the same
@@ -1681,13 +1906,29 @@ mod tests {
     }
 
     #[test]
+    fn grapple_playback_requires_more_than_a_build_or_file_downloads() {
+        let (_rt, _server, addr) = serve();
+        let bot = Client::connect_bot(&addr, "bot", Identity::generate().unwrap()).unwrap();
+        let cache = std::env::temp_dir().join("sixm-grapple-streams");
+        let files = Client::connect_streaming(&addr, "files", Identity::generate().unwrap(), None, Some(BUILD), false, cache).unwrap();
+        for c in [&bot, &files] {
+            let v = wait_for(c, |v| v.id.is_some());
+            assert!(v.id.is_some());
+            assert_ne!(v.mod_bits & world::SHOVE, 0);
+            assert_eq!(v.mod_bits & (world::GRAPPLE | world::GRAPPLE_RENEW), 0);
+        }
+    }
+
+    #[test]
     fn grapple_reaches_only_the_held_player_and_ends_on_release() {
         let (_rt, _server, addr) = serve();
-        let join = |name| Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+        let join = |name| Client::connect_game(&addr, name, Identity::generate().unwrap(), None, Some(BUILD), false, std::env::temp_dir().join("sixm-grapple")).unwrap();
         let (a,b) = (join("actor"),join("held"));
-        let old = Client::connect_without_grapple(&addr, "old", Identity::generate().unwrap()).unwrap();
+        let old = Client::connect_build(&addr, "old", Identity::generate().unwrap(), None, Some(BUILD)).unwrap();
         let (actor,target,legacy) = (id_of(&a), id_of(&b), id_of(&old));
-        assert_eq!(old.view().mod_bits & world::GRAPPLE, 0);
+        let both = world::GRAPPLE | world::GRAPPLE_RENEW;
+        assert_eq!(a.view().mod_bits & b.view().mod_bits & both, both);
+        assert_eq!(old.view().mod_bits & both, 0);
         for c in [&a,&b,&old] {
             c.send_state(PlayerState { seq:1, health:100, ..Default::default() });
         }
@@ -1698,15 +1939,53 @@ mod tests {
         a.send_grapple(frame.clone());
         let got = wait_for(&b,|v| v.held.active(Instant::now()).is_some());
         assert_eq!(got.held.active(Instant::now()).map(|p|p.0),Some(&frame));
-        a.send_grapple(grapple::Frame {seq:2, pose:Arc::from([]), ..frame.clone()});
-        until(|| b.view().held.active(Instant::now()).is_none());
+        // A later swing can briefly lack a target while the grip is still live.
+        a.melee(None);
+        until(|| b.events().iter().any(|e| matches!(e, Event::Melee { from, target: None } if *from == actor)));
+        let held = grapple::Frame {seq:2, pose:b"SXR2grip"[..].into(), ..frame.clone()};
+        a.renew_grapple(held.clone());
+        until(|| b.view().held.active(Instant::now()).is_some_and(|(f, _)| f == &held));
+        a.send_grapple(grapple::Frame {seq:3, pose:Arc::from([]), ..frame.clone()});
+        until(|| b.view().held.released(actor, 3));
         a.melee(Some(legacy));
-        a.send_grapple(grapple::Frame {target:legacy,seq:3,..frame.clone()});
+        a.send_grapple(grapple::Frame {target:legacy,seq:4,..frame.clone()});
         old.melee(Some(actor));
         old.send_grapple(grapple::Frame {actor:legacy,target:actor,seq:4,..frame});
         until(|| a.events().iter().any(|e| matches!(e, Event::Melee { from,.. } if *from == legacy)));
         assert!(old.view().held.active(Instant::now()).is_none());
         assert!(a.view().held.active(Instant::now()).is_none());
+    }
+
+    #[test]
+    fn a_grab_before_the_first_states_recovers_without_a_second_swing() {
+        let (_rt, _server, addr) = serve();
+        let join = |name| Client::connect_game(&addr, name, Identity::generate().unwrap(), None, Some(BUILD), false, std::env::temp_dir().join("sixm-grapple")).unwrap();
+        let (a, b) = (join("actor"), join("held"));
+        let (actor, target) = (id_of(&a), id_of(&b));
+        // The reliable cue arrives before either player's first on-foot datagram.
+        a.melee(Some(target));
+        until(|| b.events().iter().any(|e| matches!(e, Event::Melee { from, target: Some(to) } if *from == actor && *to == target)));
+        for c in [&a, &b] {
+            c.send_state(PlayerState { seq: 1, health: 100, ..Default::default() });
+        }
+        until(|| a.view().states.contains_key(&target) && b.view().states.contains_key(&actor));
+        let grip = grapple::Frame { actor, target, seq: 2, offset: [0., 0.6], turn: 0., pose: b"SXR2grip"[..].into() };
+        a.renew_grapple(grip.clone());
+        until(|| b.view().held.active(Instant::now()).is_some_and(|(f, _)| f == &grip));
+        let exit = grapple::Frame { seq: 3, pose: b"OUT1\0\0SXR2push"[..].into(), ..grip.clone() };
+        a.send_grapple(exit.clone());
+        until(|| b.view().held.active(Instant::now()).is_some_and(|(f, _)| f == &exit));
+        assert!(!b.events().iter().any(|e| matches!(e, Event::Melee { .. })));
+        // A swing with no target can arrive during the push, when there
+        // are no more grip renewals. The push and the release must finish.
+        a.melee(None);
+        until(|| b.events().iter().any(|e| matches!(e, Event::Melee { from, target: None } if *from == actor)));
+        std::thread::sleep(Duration::from_millis(45)); // one frame of the relay allowance
+        let push = grapple::Frame { seq: 4, pose: b"OUT1\x2d\0SXR2push"[..].into(), ..exit };
+        a.send_grapple(push.clone());
+        until(|| b.view().held.active(Instant::now()).is_some_and(|(f, _)| f == &push));
+        a.send_grapple(grapple::Frame { seq: 5, pose: Arc::from([]), ..grip });
+        until(|| b.view().held.released(actor, 5));
     }
 
     /// A still player's states reach another 4-5 times a second, or with
@@ -1786,7 +2065,7 @@ mod tests {
         struct Graves(std::sync::Mutex<Vec<String>>);
         impl server::Scripts for Graves {
             fn joined(&self, _: &PlayerInfo) {}
-            fn left(&self, _: &PlayerInfo) {}
+            fn left(&self, _: &PlayerInfo, _: &'static str) {}
             fn event(&self, _: u32, _: String, _: Vec<serde_json::Value>) {}
             fn command(&self, _: u32, _: String) {}
             fn died(&self, player: &PlayerInfo, killer: Option<u32>, weapon: u64) {
@@ -1840,7 +2119,7 @@ mod tests {
         struct Graves(std::sync::Mutex<Vec<String>>);
         impl server::Scripts for Graves {
             fn joined(&self, _: &PlayerInfo) {}
-            fn left(&self, _: &PlayerInfo) {}
+            fn left(&self, _: &PlayerInfo, _: &'static str) {}
             fn event(&self, _: u32, _: String, _: Vec<serde_json::Value>) {}
             fn command(&self, _: u32, _: String) {}
             fn died(&self, _: &PlayerInfo, _: Option<u32>, weapon: u64) {
@@ -1956,7 +2235,7 @@ mod tests {
         struct NoBigHits(std::sync::Mutex<Vec<(u32, i32)>>);
         impl server::Scripts for NoBigHits {
             fn joined(&self, _: &PlayerInfo) {}
-            fn left(&self, _: &PlayerInfo) {}
+            fn left(&self, _: &PlayerInfo, _: &'static str) {}
             fn event(&self, _: u32, _: String, _: Vec<serde_json::Value>) {}
             fn command(&self, _: u32, _: String) {}
             fn impact(&self, from: u32, impact: Impact, verdict: tokio::sync::oneshot::Sender<bool>) {
@@ -2688,13 +2967,66 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let options = server::ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, wanted: false, ..Default::default() };
         let server = rt.block_on(server::start(options, |l| eprintln!("server: {l}"))).unwrap();
-        let c = Client::connect(&server.addr.to_string(), "off", Identity::generate().unwrap()).unwrap();
-        let v = wait_for(&c, |v| v.id.is_some());
-        assert_eq!(v.mod_bits & world::SHARED_WANTED, 0, "the game keeps the police away");
-        assert_eq!(v.mod_bits, world::SHOVE | world::COMPACT_POSE | world::COMPACT_STATE | world::CAR_LOOKS | world::LARGE_LOOKS | world::COMPACT_VOICE | world::RADIO_VOICE | world::EMPTY_WORLD | world::STATION_AUDIO | world::PHONE_HELD | world::LOCAL_POPULATION | world::GRAPPLE, "the other features stay");
-        // The default server takes it up.
-        let (_rt, _on, addr) = serve();
-        let c = Client::connect(&addr, "on", Identity::generate().unwrap()).unwrap();
+        let addr = server.addr.to_string();
+        // Legacy Build 193 client (no WANTED bit): SHARED_WANTED is stripped so police stay off.
+        let legacy_offer = world::offer().unwrap() & !world::WANTED;
+        let legacy = Client::connect_with_mod_bits(&addr, "legacy-off", Identity::generate().unwrap(), Some(legacy_offer)).unwrap();
+        let lv = wait_for(&legacy, |v| v.id.is_some());
+        assert_eq!(lv.mod_bits & world::SHARED_WANTED, 0, "legacy game keeps the police away");
+        assert_eq!(lv.mod_bits, world::SHOVE | world::COMPACT_POSE | world::COMPACT_STATE | world::CAR_LOOKS | world::LARGE_LOOKS | world::COMPACT_VOICE | world::RADIO_VOICE | world::RADIO2_VOICE | world::EMPTY_WORLD | world::STATION_AUDIO | world::PHONE_HELD | world::LOCAL_POPULATION | world::GRAPPLE | world::GRAPPLE_RENEW | world::GESTURES | world::GESTURE_READY, "the other features stay");
+
+        // Build 194+ client (offers WANTED): keeps SHARED_WANTED negotiated so dynamic wanted
+        // enabling or leaving a quiet start zone can still share vehicle stars; World::wanted=false
+        // gates police and sharing until enabled.
+        let modern = Client::connect(&addr, "modern-off", Identity::generate().unwrap()).unwrap();
+        let mv = wait_for(&modern, |v| v.id.is_some() && v.world.is_some());
+        assert_ne!(mv.mod_bits & world::SHARED_WANTED, 0);
+        assert_ne!(mv.mod_bits & world::WANTED, 0);
+        assert!(!mv.world.unwrap().0.effective_wanted());
+
+        // Enabling wanted dynamically lets a player who joined under --no-wanted share stars.
+        let handle = server.handle();
+        let rider = Client::connect(&addr, "rider-off", Identity::generate().unwrap()).unwrap();
+        let (a, b) = (id_of(&modern), id_of(&rider));
+        handle.set_world(|w| w.wanted = Some(true));
+        wait_for(&modern, |v| v.world.is_some_and(|(w, _)| w.effective_wanted()));
+        wait_for(&rider, |v| v.world.is_some_and(|(w, _)| w.effective_wanted()));
+        modern.spawn_object(ObjectKind::Vehicle, 0xC0DE, [0.0; 3], 0.0);
+        let car = wait_for(&rider, |v| !v.objects.is_empty())
+            .objects
+            .values()
+            .next()
+            .unwrap()
+            .id;
+        modern.send_state(PlayerState {
+            seq: 1,
+            vehicle: 0xC0DE,
+            seat_parent: car,
+            seat: -1,
+            health: 100,
+            flags: flags::DRIVER | flags::IN_VEHICLE,
+            ..Default::default()
+        });
+        rider.send_state(PlayerState {
+            seq: 1,
+            vehicle: 0xC0DE,
+            seat_parent: car,
+            seat: 0,
+            health: 100,
+            flags: flags::IN_VEHICLE,
+            ..Default::default()
+        });
+        until(|| handle.seat(a) == Some(Some((car, true))) && handle.seat(b) == Some(Some((car, false))));
+        modern.report_wanted(car, 3);
+        modern.spawn_object(ObjectKind::Vehicle, 0xC0DF, [0.0; 3], 0.0);
+        wait_for(&rider, |v| v.objects.len() == 2);
+        rider.report_wanted(car, 0);
+        let shared = wait_for(&rider, |v| v.shared_wanted.is_some());
+        assert_eq!(shared.shared_wanted.map(|(o, from, n, _)| (o, from, n)), Some((car, a, 3)));
+
+        // The default server takes SHARED_WANTED up for everyone.
+        let (_rt, _on, on_addr) = serve();
+        let c = Client::connect(&on_addr, "on", Identity::generate().unwrap()).unwrap();
         assert_ne!(wait_for(&c, |v| v.id.is_some()).mod_bits & world::SHARED_WANTED, 0);
     }
 
@@ -2730,7 +3062,7 @@ mod tests {
         let downloads = new.downloads.clone().unwrap();
         until(|| downloads.status(false).is_some_and(|s| s.contains("CODE")));
         let asked = downloads.status(false).unwrap();
-        assert!(asked.contains("game files, not scripts"), "{asked}");
+        assert!(asked.contains("files for its resources, not scripts"), "{asked}");
         let code = asked.rsplit("CODE ").next().unwrap().to_owned();
         assert!(downloads.answer("download", "not the code").is_err());
         downloads.answer("download", &code).unwrap();
@@ -2744,6 +3076,47 @@ mod tests {
         assert!(staged[0].file.starts_with(&cache));
         assert!(downloads.take_staged().is_empty(), "handed over once");
         drop((old, new));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sounds_go_only_to_a_game_that_takes_them() {
+        let dir = std::env::temp_dir().join(format!("sixm-stream-safe-{}", std::process::id()));
+        let res = dir.join("res");
+        std::fs::create_dir_all(res.join("stream").join("music")).unwrap();
+        let sound = streams::sound::tests::tone(2, 0.4);
+        std::fs::write(res.join("stream").join("blips.ztd"), little_ztd()).unwrap();
+        // A model file left in `stream/` (models go in the manifest's list): it stays on the
+        // server, and the rest is offered as before.
+        std::fs::write(res.join("stream").join("kiosk.s6mo"), b"S6MO\x01\x00\x01\x00").unwrap();
+        std::fs::write(res.join("stream").join("music").join("intro.opus"), &sound).unwrap();
+        let (_rt, server, addr) = serve();
+        let store = server.handle().streams();
+        let files = store.scan("shop", &res, true, false).unwrap();
+        store.publish(store.preflight("shop", files).unwrap()).unwrap();
+        let take = |c: &Client| {
+            let downloads = c.downloads.clone().unwrap();
+            until(|| downloads.status(false).is_some_and(|s| s.contains("CODE")));
+            let code = downloads.status(false).unwrap().rsplit("CODE ").next().unwrap().to_owned();
+            downloads.answer("download", &code).unwrap();
+            until(|| downloads.status(false).is_some_and(|s| s.contains("verified")));
+            let mut got: Vec<_> = downloads.take_staged().into_iter().map(|s| (s.path, std::fs::read(s.file).unwrap())).collect();
+            got.sort();
+            got
+        };
+        // A game from before: the texture alone, and in.
+        let older = Client::connect_streaming_textures(&addr, "older", Identity::generate().unwrap(), dir.join("older")).unwrap();
+        assert!(wait_for(&older, |v| v.id.is_some()).id.is_some());
+        assert_eq!(wait_for(&older, |v| v.id.is_some()).mod_bits & world::STREAM_SOUNDS, 0);
+        assert_eq!(take(&older), vec![("blips.ztd".to_owned(), little_ztd())]);
+        // A game that takes sounds: the texture and the sound, whole.
+        let newer = Client::connect_streaming(&addr, "newer", Identity::generate().unwrap(), None, None, false, dir.join("newer")).unwrap();
+        assert_ne!(wait_for(&newer, |v| v.id.is_some()).mod_bits & world::STREAM_SOUNDS, 0);
+        assert_eq!(take(&newer), vec![
+            ("blips.ztd".to_owned(), little_ztd()),
+            ("music/intro.opus".to_owned(), sound.clone()),
+        ]);
+        drop((older, newer));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2772,7 +3145,7 @@ mod tests {
             let result = store.scan("paint", &dir, true, false).and_then(|files| store.preflight("paint", files)).and_then(|p| store.publish(p));
             std::fs::remove_file(dir.join("stream").join(name)).unwrap();
             result.map(|()| {
-                let offer = store.offer(true);
+                let offer = store.offer(true, streams::Takes::ALL);
                 store.remove("paint");
                 offer.map_or(0, |o| serde_json::from_str::<Vec<serde_json::Value>>(&o.json).unwrap().len())
             })
@@ -2785,6 +3158,15 @@ mod tests {
         assert_eq!(offered("a.zdr", &little_ztd()), Ok(0), "a model stays on the server");
         assert_eq!(offered("a.yft", &[0, 255, 254]), Ok(0), "so do the cars of a resource made for another server");
         assert_eq!(offered("a.rpf", &little_ztd()), Ok(0), "an archive is never sent");
+        assert_eq!(offered("a.awc", &[1, 2, 3]), Ok(0), "nor a sound of the game's");
+        // A model file stays on the server, whatever is in it: models go in the manifest's list.
+        assert_eq!(offered("a.s6mo", b"S6MO\x01\x00\x01\x00"), Ok(0), "a model file stays on the server");
+        assert_eq!(offered("a.s6mo", &little_ztd()), Ok(0));
+        // FasterMP's own sounds are offered, whole and good, or the resource does not start.
+        let sound = streams::sound::tests::tone(1, 0.2);
+        assert_eq!(offered("a.opus", &sound), Ok(1));
+        assert!(offered("a.opus", &sound[..sound.len() - 1]).is_err(), "a sound cut short");
+        assert!(offered("a.opus", b"OggS but not really").is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2792,7 +3174,11 @@ mod tests {
     fn a_resource_can_turn_wanted_off_for_those_who_join_from_then() {
         let (_rt, server, addr) = serve();
         let join = |n| Client::connect(&addr, n, Identity::generate().unwrap()).unwrap();
-        let wanted = |c: &Client| wait_for(c, |v| v.id.is_some()).mod_bits & world::SHARED_WANTED != 0;
+        let wanted = |c: &Client| {
+            let view = wait_for(c, |v| v.id.is_some() && v.world.is_some());
+            assert_ne!(view.mod_bits & world::WANTED, 0);
+            view.world.unwrap().0.effective_wanted()
+        };
         assert!(wanted(&join("before")));
         server.handle().set_resource_wanted(false);
         let c = join("during");
@@ -2800,6 +3186,137 @@ mod tests {
         assert_ne!(c.view().mod_bits & world::COMPACT_STATE, 0, "the other features stay");
         server.handle().set_resource_wanted(true);
         assert!(wanted(&join("after")));
+    }
+
+    #[test]
+    fn gesture_requires_the_invited_peer_and_stays_private() {
+        use proto::{Gesture::Kiss, GestureAction::*, GestureNotice::*};
+        let (_rt, _server, addr) = serve();
+        let join = |name| Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+        let (a, b, spectator) = (join("one"), join("two"), join("three"));
+        let (aid, bid, sid) = (id_of(&a), id_of(&b), id_of(&spectator));
+        for (i,c) in [&a,&b,&spectator].into_iter().enumerate() {
+            c.send_state(PlayerState { seq: 1, health: 100, pos: [i as f32 * 0.4,0.,0.], ..Default::default() });
+        }
+        until(|| a.view().states.contains_key(&bid) && b.view().states.contains_key(&aid)
+            && a.view().states.contains_key(&sid));
+        let wait = |client: &Client, other, expected| until(|| client.events().iter().any(|e|
+            matches!(e, Event::Gesture { from, token: 7, notice, .. } if *from == other && *notice == expected)));
+        a.gesture(bid, 7, Invite(Kiss));
+        wait(&b, aid, Offered(Kiss));
+        spectator.gesture(aid, 7, Accept);
+        a.gesture(bid, 7, Accept);
+        b.gesture(aid, 8, Accept);
+        b.ping(aid);
+        until(|| b.events().iter().any(|e| matches!(e, Event::Pong { .. })));
+        assert!(!a.events().iter().any(|e| matches!(e, Event::Gesture { .. })));
+        b.gesture(aid, 7, Accept);
+        wait(&a, bid, Prepare(Kiss));
+        wait(&b, aid, Prepare(Kiss));
+        // The guest can be in reach before the asker sees the last step.
+        // A duplicate, a bystander or a stale token cannot supply the other half.
+        spectator.gesture(bid, 7, Ready);
+        a.gesture(bid, 8, Ready);
+        b.gesture(aid, 7, Ready);
+        b.gesture(aid, 7, Ready);
+        b.ping(aid);
+        until(|| {
+            let events = b.events();
+            assert!(!events.iter().any(|e| matches!(e, Event::Gesture { notice: Started(_), .. })));
+            events.iter().any(|e| matches!(e, Event::Pong { .. }))
+        });
+        a.gesture(bid, 7, Ready);
+        wait(&a, bid, Started(Kiss));
+        wait(&b, aid, Started(Kiss));
+        b.gesture(aid, 7, Stop);
+        wait(&a, bid, Ended);
+        wait(&b, aid, Ended);
+        b.gesture(aid, 7, Invite(Kiss));
+        wait(&a, bid, Offered(Kiss));
+        a.gesture(bid, 7, Accept);
+        wait(&a, bid, Prepare(Kiss));
+        wait(&b, aid, Prepare(Kiss));
+        b.gesture(aid, 7, Ready);
+        a.died(None, 0);
+        wait(&b, aid, Ended);
+        assert!(!spectator.events().iter().any(|e| matches!(e, Event::Gesture { .. })));
+    }
+
+    #[test]
+    fn gesture_invite_to_a_peer_without_support_ends_only_for_the_sender() {
+        use proto::{Gesture::HoldHands, GestureAction::Invite, GestureNotice::Ended};
+        let (_rt, _server, addr) = serve();
+        let player = Client::connect(&addr, "player", Identity::generate().unwrap()).unwrap();
+        let bot = Client::connect_bot(&addr, "bot", Identity::generate().unwrap()).unwrap();
+        let (me, other) = (id_of(&player), id_of(&bot));
+        assert_eq!(bot.view().mod_bits & (world::GESTURES | world::GESTURE_READY), 0);
+        assert_ne!(bot.view().mod_bits & world::EMPTY_WORLD, 0);
+        for c in [&player, &bot] {
+            c.send_state(PlayerState { seq: 1, health: 100, ..Default::default() });
+        }
+        until(|| player.view().states.contains_key(&other) && bot.view().states.contains_key(&me));
+        player.gesture(other, 7, Invite(HoldHands));
+        until(|| player.events().iter().any(|e| matches!(e,
+            Event::Gesture { from, token: 7, notice: Ended, .. } if *from == other
+        )));
+        assert!(!bot.events().iter().any(|e| matches!(e, Event::Gesture { .. })));
+    }
+
+    #[test]
+    fn gesture_acceptance_still_starts_immediately_for_an_older_partner() {
+        use proto::{Gesture::Kiss, GestureAction::*, GestureNotice::*};
+        let (_rt, _server, addr) = serve();
+        let a = Client::connect(&addr, "one", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect_without_gesture_ready(&addr, "two", Identity::generate().unwrap()).unwrap();
+        let (aid, bid) = (id_of(&a), id_of(&b));
+        assert_ne!(a.view().mod_bits & world::GESTURE_READY, 0);
+        assert_eq!(b.view().mod_bits & world::GESTURE_READY, 0);
+        for (c, x) in [(&a, 0.), (&b, 0.5)] {
+            c.send_state(PlayerState { seq: 1, health: 100, pos: [x, 0., 0.], ..Default::default() });
+        }
+        until(|| a.view().states.contains_key(&bid) && b.view().states.contains_key(&aid));
+        let wait = |client: &Client, expected| until(|| client.events().iter().any(|e|
+            matches!(e, Event::Gesture { token: 7, notice, .. } if *notice == expected)));
+        for (sender, guest, id, other) in [(&a, &b, aid, bid), (&b, &a, bid, aid)] {
+            sender.gesture(other, 7, Invite(Kiss));
+            wait(guest, Offered(Kiss));
+            guest.gesture(id, 7, Accept);
+            wait(sender, Started(Kiss));
+            wait(guest, Started(Kiss));
+            guest.gesture(id, 7, Stop);
+            wait(sender, Ended);
+            wait(guest, Ended);
+        }
+    }
+
+    #[test]
+    fn gesture_stops_when_players_separate_and_cannot_restart_at_a_distance() {
+        use proto::{Gesture::HoldHands, GestureAction::*, GestureNotice::*};
+        let (_rt, _server, addr) = serve();
+        let a = Client::connect(&addr, "one", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "two", Identity::generate().unwrap()).unwrap();
+        let (aid, bid) = (id_of(&a), id_of(&b));
+        let at = |seq, x| PlayerState { seq, health: 100, pos: [x, 0., 0.], ..Default::default() };
+        a.send_state(at(1, 0.));
+        b.send_state(at(1, 0.7));
+        until(|| a.view().states.contains_key(&bid) && b.view().states.contains_key(&aid));
+        let wait = |client: &Client, token, expected| until(|| client.events().iter().any(|e|
+            matches!(e, Event::Gesture { token: t, notice, .. } if *t == token && *notice == expected)));
+        a.gesture(bid, 1, Invite(HoldHands));
+        wait(&b, 1, Offered(HoldHands));
+        b.gesture(aid, 1, Accept);
+        wait(&a, 1, Prepare(HoldHands));
+        wait(&b, 1, Prepare(HoldHands));
+        a.gesture(bid, 1, Ready);
+        b.gesture(aid, 1, Ready);
+        wait(&a, 1, Started(HoldHands));
+        wait(&b, 1, Started(HoldHands));
+        b.send_state(at(2, 4.));
+        wait(&a, 1, Ended);
+        wait(&b, 1, Ended);
+        b.gesture(aid, 2, Invite(HoldHands));
+        wait(&b, 2, Ended);
+        assert!(!a.events().iter().any(|e| matches!(e, Event::Gesture { .. })));
     }
 
     #[test]
@@ -3204,6 +3721,42 @@ mod tests {
         let v=wait_for(&b,|v|v.objects.values().any(|o|o.tag==crate::proto::PARKED_TAG|3));
         assert_eq!(v.objects.len(),2);
         assert!(!v.objects.values().any(|o|o.tag==crate::proto::PARKED_TAG|1));
+    }
+
+    #[test]
+    fn resources_see_traffic_drivers_and_parked_cars_apart() {
+        let (_rt, server, addr) = serve();
+        let a = Client::connect(&addr, "owner", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "observer", Identity::generate().unwrap()).unwrap();
+        let aid = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        a.share(ObjectKind::Vehicle, 99, [1.0, 2.0, 3.0], 0.0, crate::proto::PARKED_TAG | 1);
+        a.share(ObjectKind::Ped, 0x1111, [10.0, 0.0, 0.0], 0.0, 2);
+        let v = wait_for(&b, |v| v.objects.len() == 2);
+        let npc = v.objects.values().find(|o| o.kind == ObjectKind::Ped).unwrap().id;
+        let view = |id| server.handle().objects().into_iter().find(|o| o.id == id).unwrap();
+        // Nothing said yet: not known to drive.
+        let before = view(npc);
+        assert!(before.ambient && !before.parked && !before.driving && before.quiet.is_none());
+        assert_eq!((before.owner, before.riders), (aid, 0));
+        let parked = v.objects.values().find(|o| o.kind == ObjectKind::Vehicle).unwrap().id;
+        let car = view(parked);
+        assert!(car.ambient && car.parked && !car.driving);
+        // At the wheel of a car: moving traffic, where it says it is.
+        let at_wheel = PlayerState { seq: 1, vehicle: 0x5555, seat: -1, flags: flags::DRIVER | flags::IN_VEHICLE, pos: [40.0, 0.0, 0.0], ..Default::default() };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !view(npc).driving {
+            assert!(Instant::now() < deadline, "the driver's state never arrived");
+            a.send_object_state(npc, at_wheel.clone());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let after = view(npc);
+        assert_eq!(after.pos, [40.0, 0.0, 0.0]);
+        assert!(after.quiet.is_some_and(|s| s < 5.0));
+        // A car a player made is nobody's traffic.
+        let mine = server.handle().spawn_car(aid, 0x77, 5.0);
+        if let Some(mine) = mine {
+            assert!(!view(mine).ambient && !view(mine).parked);
+        }
     }
 
     #[test]
@@ -3853,6 +4406,1069 @@ mod tests {
         assert_eq!(zone, Some(0));
     }
 
+    #[derive(Default)]
+    struct WantedRecorder(std::sync::Mutex<Vec<String>>);
+
+    impl server::Scripts for WantedRecorder {
+        fn joined(&self, _: &PlayerInfo) {}
+        fn left(&self, _: &PlayerInfo, _: &'static str) {}
+        fn event(&self, _: u32, _: String, _: Vec<serde_json::Value>) {}
+        fn command(&self, _: u32, line: String) {
+            self.0.lock().unwrap().push(format!("cmd {line}"));
+        }
+        fn wanted_changed(&self, player: &PlayerInfo, level: u8, previous: u8) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("wanted {} {level}<-{previous}", player.id));
+        }
+        fn busted(&self, player: &PlayerInfo, pos: [f32; 3], wanted: u8) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("busted {} {pos:?} {wanted}", player.id));
+        }
+        fn ped_killed(
+            &self,
+            player: &PlayerInfo,
+            model: u64,
+            weapon: u64,
+            pos: [f32; 3],
+            is_law: bool,
+        ) {
+            self.0.lock().unwrap().push(format!(
+                "ped {} {model} {weapon} {pos:?} {is_law}",
+                player.id
+            ));
+        }
+    }
+
+    #[test]
+    fn wanted_off_clamps_or_ignores_reports_while_default_enables_wanted() {
+        let (_rt_def, def_server, def_addr) = serve();
+        let def_client =
+            Client::connect(&def_addr, "default", Identity::generate().unwrap()).unwrap();
+        let def_w = wait_for(&def_client, |v| v.world.is_some())
+            .world
+            .unwrap()
+            .0;
+        assert!(def_w.effective_wanted());
+        assert_eq!(def_w.effective_max_wanted(), MAX_WANTED_LEVEL);
+        drop((def_client, def_server));
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = server::ServerOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            max_players: 8,
+            wanted: false,
+            ..Default::default()
+        };
+        let server = rt.block_on(server::start(options, |_| {})).unwrap();
+        let rec = std::sync::Arc::new(WantedRecorder::default());
+        server.set_scripts(rec.clone());
+        let handle = server.handle();
+
+        let a = Client::connect(
+            &server.addr.to_string(),
+            "alice",
+            Identity::generate().unwrap(),
+        )
+        .unwrap();
+        let id = id_of(&a);
+        let w = wait_for(&a, |v| v.world.is_some()).world.unwrap().0;
+        assert!(!w.effective_wanted());
+        assert_eq!(w.effective_max_wanted(), 0);
+        assert_eq!(handle.wanted_level(id), Some(0));
+        assert_eq!(handle.wanted_level(999), None);
+        assert!(!handle.set_wanted(id, 2));
+
+        a.send_state(PlayerState {
+            seq: 1,
+            pos: [1.0, 2.0, 3.0],
+            ..PlayerState::default()
+        });
+        until(|| handle.player(id).is_some_and(|p| p.1.is_some()));
+
+        a.wanted_changed(3);
+        a.busted([1.0, 2.0, 3.0], 2);
+        a.ped_killed(0x42, 0x99, [1.0, 2.0, 3.0], true);
+        a.command("barrier");
+        until(|| rec.0.lock().unwrap().iter().any(|s| s == "cmd barrier"));
+        assert_eq!(*rec.0.lock().unwrap(), vec!["cmd barrier".to_owned()]);
+        assert_eq!(handle.wanted_level(id), Some(0));
+
+        assert!(handle.clear_wanted(id));
+        assert_eq!(
+            event(&a, |e| matches!(e, Event::WantedClear)),
+            Some(Event::WantedClear)
+        );
+        assert!(handle.set_wanted(id, 0));
+        assert_eq!(
+            event(&a, |e| matches!(e, Event::WantedClear)),
+            Some(Event::WantedClear)
+        );
+        drop((a, server));
+    }
+
+    #[test]
+    fn wanted_ai_enabled_clamps_notifies_scripts_and_delivers_commands() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = server::ServerOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            max_players: 8,
+            world: World {
+                wanted: Some(true),
+                max_wanted: Some(3),
+                ..World::default()
+            },
+            ..Default::default()
+        };
+        let server = rt.block_on(server::start(options, |_| {})).unwrap();
+        let rec = std::sync::Arc::new(WantedRecorder::default());
+        server.set_scripts(rec.clone());
+        let handle = server.handle();
+
+        let a = Client::connect(
+            &server.addr.to_string(),
+            "alice",
+            Identity::generate().unwrap(),
+        )
+        .unwrap();
+        let id = id_of(&a);
+        let w = wait_for(&a, |v| v.world.is_some()).world.unwrap().0;
+        assert!(w.effective_wanted());
+        assert_eq!(w.effective_max_wanted(), 3);
+
+        a.send_state(PlayerState {
+            seq: 1,
+            pos: [10.0, 20.0, 30.0],
+            ..PlayerState::default()
+        });
+        until(|| handle.player(id).is_some_and(|p| p.1.is_some()));
+
+        // WantedChanged clamps to max_wanted (3) and fires only on actual changes.
+        a.wanted_changed(5);
+        a.wanted_changed(4);
+        a.wanted_changed(3);
+        a.wanted_changed(1);
+        a.wanted_changed(0);
+
+        // Busted validates active stars and finite/in-reach pos, clamps to zone max_wanted,
+        // resets wanted_level to 0, and enforces cooldown.
+        a.wanted_changed(3);
+        a.busted([200_000.0, 0.0, 0.0], 3);
+        a.busted([f32::NAN, 0.0, 0.0], 3);
+        a.busted([10.0, 20.0, 30.0], 9);
+        a.wanted_changed(2);
+        a.busted([11.0, 22.0, 33.0], 2);
+
+        // PedKilled validates non-zero model and finite/in-reach pos.
+        a.ped_killed(0, 7, [1.0, 2.0, 3.0], true);
+        a.ped_killed(99, 7, [150_000.0, 0.0, 0.0], false);
+        a.ped_killed(99, 7, [f32::INFINITY, 0.0, 0.0], false);
+        a.ped_killed(0x42, 0x99, [5.0, -6.0, 7.0], true);
+
+        a.command("barrier1");
+        until(|| rec.0.lock().unwrap().iter().any(|s| s == "cmd barrier1"));
+        assert_eq!(
+            *rec.0.lock().unwrap(),
+            vec![
+                format!("wanted {id} 3<-0"),
+                format!("wanted {id} 1<-3"),
+                format!("wanted {id} 0<-1"),
+                format!("wanted {id} 3<-0"),
+                format!("busted {id} [10.0, 20.0, 30.0] 3"),
+                format!("wanted {id} 0<-3"),
+                format!("wanted {id} 2<-0"),
+                format!("ped {id} 66 153 [5.0, -6.0, 7.0] true"),
+                "cmd barrier1".to_owned(),
+            ],
+        );
+        assert_eq!(handle.wanted_level(id), Some(2));
+
+        // After the 2 s busted cooldown, a subsequent Busted report is accepted and resets stars.
+        std::thread::sleep(Duration::from_millis(2100));
+        a.busted([1.0, 2.0, 3.0], 2);
+        a.command("barrier2");
+        until(|| rec.0.lock().unwrap().iter().any(|s| s == "cmd barrier2"));
+        assert!(
+            rec.0
+                .lock()
+                .unwrap()
+                .contains(&format!("busted {id} [1.0, 2.0, 3.0] 2"))
+        );
+        assert!(
+            rec.0
+                .lock()
+                .unwrap()
+                .contains(&format!("wanted {id} 0<-2"))
+        );
+        assert_eq!(handle.wanted_level(id), Some(0));
+
+        // Server-initiated set_wanted (clamped to max_wanted) and clear_wanted do not
+        // optimistically mutate server wanted_level until the client confirms via WantedChanged.
+        assert!(handle.set_wanted(id, 5));
+        assert_eq!(handle.wanted_level(id), Some(0));
+        assert_eq!(
+            event(&a, |e| matches!(e, Event::WantedSet(_))),
+            Some(Event::WantedSet(3))
+        );
+        a.wanted_changed(3);
+        until(|| handle.wanted_level(id) == Some(3));
+        assert!(handle.clear_wanted(id));
+        assert_eq!(handle.wanted_level(id), Some(3));
+        assert_eq!(
+            event(&a, |e| matches!(e, Event::WantedClear)),
+            Some(Event::WantedClear)
+        );
+        a.wanted_changed(0);
+        until(|| handle.wanted_level(id) == Some(0));
+        drop((a, server));
+    }
+
+    #[test]
+    fn throttled_wanted_zero_after_rejected_busted_flushes_on_refill() {
+        let (_rt, server, addr) = serve();
+        let rec = std::sync::Arc::new(WantedRecorder::default());
+        server.set_scripts(rec.clone());
+        let handle = server.handle();
+
+        let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
+        let id = id_of(&a);
+
+        // Exhaust the 10-message wanted_limit burst, ending on 2 stars.
+        for i in 0..10 {
+            a.wanted_changed(if i % 2 == 0 { 1 } else { 2 });
+        }
+        // Immediately follow with a rejected Busted (no position reported yet)
+        // plus a throttled differing transition (3 then 0): the latest level (0)
+        // stays pending and flushes once the allowance refills.
+        a.busted([100.0, 200.0, 300.0], 2);
+        a.wanted_changed(3);
+        a.wanted_changed(0);
+
+        until(|| {
+            handle.wanted_level(id) == Some(0)
+                && rec
+                    .0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e == &format!("wanted {id} 0<-2"))
+        });
+        let seen = rec.0.lock().unwrap().clone();
+        assert!(
+            !seen.iter().any(|e| e.starts_with(&format!("busted {id}"))),
+            "rejected bust must not fire script callback: {seen:?}"
+        );
+        drop((a, server));
+    }
+
+    #[test]
+    fn zone_wanted_overrides_and_world_updates_sync_and_clear() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = server::ServerOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            max_players: 8,
+            world: World {
+                wanted: Some(true),
+                max_wanted: Some(4),
+                ..World::default()
+            },
+            ..Default::default()
+        };
+        let server = rt.block_on(server::start(options, |_| {})).unwrap();
+        let handle = server.handle();
+        let addr = server.addr.to_string();
+
+        let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "bob", Identity::generate().unwrap()).unwrap();
+        let (ia, ib) = (id_of(&a), id_of(&b));
+        until(|| handle.set_zone(ia, 7));
+
+        assert!(handle.set_wanted(ia, 3));
+        assert!(handle.set_wanted(ib, 3));
+        assert_eq!(
+            event(&a, |e| matches!(e, Event::WantedSet(_))),
+            Some(Event::WantedSet(3))
+        );
+        assert_eq!(
+            event(&b, |e| matches!(e, Event::WantedSet(_))),
+            Some(Event::WantedSet(3))
+        );
+        a.wanted_changed(3);
+        b.wanted_changed(3);
+        until(|| handle.wanted_level(ia) == Some(3) && handle.wanted_level(ib) == Some(3));
+        assert_eq!(handle.zone_wanted(7), None);
+
+        // Disabling wanted in zone 7 updates zone 7 only and sends WantedClear.
+        handle.set_zone_wanted(7, Some(false));
+        assert_eq!(handle.zone_wanted(7), Some(false));
+        assert_eq!(handle.wanted_level(ia), Some(0));
+        assert_eq!(handle.wanted_level(ib), Some(3));
+        let va = wait_for(&a, |v| v.world.is_some_and(|(w, _)| !w.effective_wanted()));
+        assert!(!va.world.unwrap().0.effective_wanted());
+        assert_eq!(va.world.unwrap().0.effective_max_wanted(), 0);
+        assert_eq!(
+            event(&a, |e| matches!(e, Event::WantedClear)),
+            Some(Event::WantedClear)
+        );
+        assert!(!handle.set_wanted(ia, 2));
+        assert!(b.view().world.unwrap().0.effective_wanted());
+
+        // Moving b into zone 7 also updates its World and clears its wanted level.
+        until(|| handle.set_zone(ib, 7));
+        assert_eq!(handle.wanted_level(ib), Some(0));
+        let vb = wait_for(&b, |v| v.world.is_some_and(|(w, _)| !w.effective_wanted()));
+        assert!(!vb.world.unwrap().0.effective_wanted());
+        assert_eq!(
+            event(&b, |e| matches!(e, Event::WantedClear)),
+            Some(Event::WantedClear)
+        );
+
+        // Clearing the zone override restores inheritance of global wanted = true.
+        handle.set_zone_wanted(7, None);
+        assert_eq!(handle.zone_wanted(7), None);
+        for c in [&a, &b] {
+            let v = wait_for(c, |v| v.world.is_some_and(|(w, _)| w.effective_wanted()));
+            assert_eq!(v.world.unwrap().0.effective_max_wanted(), 4);
+        }
+        assert!(handle.set_wanted(ia, 4));
+        assert_eq!(
+            event(&a, |e| matches!(e, Event::WantedSet(_))),
+            Some(Event::WantedSet(4))
+        );
+        a.wanted_changed(4);
+        until(|| handle.wanted_level(ia) == Some(4));
+
+        // Global set_world lowering max_wanted clamps server state; disabling clears and notifies.
+        handle.set_world(|w| w.max_wanted = Some(2));
+        assert_eq!(handle.wanted_level(ia), Some(2));
+        handle.set_world(|w| w.wanted = Some(false));
+        assert_eq!(handle.wanted_level(ia), Some(0));
+        assert_eq!(
+            event(&a, |e| matches!(e, Event::WantedClear)),
+            Some(Event::WantedClear)
+        );
+        drop((a, b, server));
+    }
+
+    #[test]
+    fn legacy_client_without_wanted_bit_never_receives_wanted_messages() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = server::ServerOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            max_players: 8,
+            world: World {
+                wanted: Some(true),
+                max_wanted: Some(3),
+                ..World::default()
+            },
+            ..Default::default()
+        };
+        let server = rt.block_on(server::start(options, |_| {})).unwrap();
+        let handle = server.handle();
+        let addr = server.addr.to_string();
+
+        let old_none =
+            Client::connect_with_mod_bits(&addr, "old-none", Identity::generate().unwrap(), None)
+                .unwrap();
+        let old_b193 = Client::connect_with_mod_bits(
+            &addr,
+            "old-b193",
+            Identity::generate().unwrap(),
+            Some(world::COMPACT_POSE | world::COMPACT_STATE | world::SHARED_WANTED),
+        )
+        .unwrap();
+
+        for c in [&old_none, &old_b193] {
+            let id = id_of(c);
+            let v = wait_for(c, |v| v.world.is_some());
+            assert!(v.world.unwrap().0.effective_wanted());
+            assert_eq!(v.mod_bits & world::WANTED, 0);
+            assert!(!handle.set_wanted(id, 2));
+            assert!(!handle.set_wanted(id, 0));
+            assert!(!handle.clear_wanted(id));
+            assert_eq!(handle.wanted_level(id), Some(0));
+        }
+
+        // Trigger every server path that would emit WantedClear for WANTED-capable peers.
+        handle.set_zone_wanted(0, Some(false));
+        let id_none = id_of(&old_none);
+        until(|| handle.set_zone(id_none, 4));
+        handle.set_world(|w| w.wanted = Some(false));
+
+        for c in [&old_none, &old_b193] {
+            let mut seen = Vec::new();
+            c.command("barrier");
+            until(|| {
+                seen.extend(c.events());
+                seen.iter()
+                    .any(|e| matches!(e, Event::Notice(t) if t == "this server runs no resources"))
+            });
+            assert!(
+                !seen
+                    .iter()
+                    .any(|e| matches!(e, Event::WantedSet(_) | Event::WantedClear)),
+                "legacy client received wanted message: {seen:?}",
+            );
+            assert!(c.joined());
+        }
+        drop((old_none, old_b193, server));
+    }
+
+    #[test]
+    fn modern_client_drops_wanted_messages_against_legacy_server() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (config, _, _) = tls::server_config(None, false).unwrap();
+        let endpoint = rt
+            .block_on(async { quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()) })
+            .unwrap();
+        let at = endpoint.local_addr().unwrap();
+        rt.spawn(async move {
+            let conn = endpoint.accept().await.unwrap().await.unwrap();
+            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+            assert!(matches!(
+                proto::read_msg::<proto::ClientMsg>(&mut recv).await,
+                Ok(Some(proto::ClientMsg::Hello { .. })),
+            ));
+            let challenge = proto::ServerMsg::Challenge {
+                nonce: tls::hex(&[7; 32]),
+                fluxer_required: None,
+                catalogue: None,
+            };
+            proto::write_msg(&mut send, &challenge).await.unwrap();
+            assert!(matches!(
+                proto::read_msg::<proto::ClientMsg>(&mut recv).await,
+                Ok(Some(proto::ClientMsg::Proof { .. })),
+            ));
+            let welcome = proto::ServerMsg::Welcome {
+                id: 1,
+                players: Vec::new(),
+                world: World::default(),
+                objects: Vec::new(),
+                resources: Vec::new(),
+                street_session: None,
+                vehicle_looks: Some(true),
+                mod_v1: Some(world::COMPACT_POSE | world::COMPACT_STATE | world::SHARED_WANTED),
+                things: None,
+                same_build: None,
+                console: None,
+                discord: None,
+            };
+            proto::write_msg(&mut send, &welcome).await.unwrap();
+            let next = proto::read_msg::<proto::ClientMsg>(&mut recv)
+                .await
+                .unwrap();
+            assert_eq!(
+                next,
+                Some(proto::ClientMsg::Command {
+                    line: "barrier".into()
+                })
+            );
+            let notice = proto::ServerMsg::Notice { text: "ok".into() };
+            proto::write_msg(&mut send, &notice).await.unwrap();
+            conn.closed().await;
+        });
+
+        let c = Client::connect(&at.to_string(), "modern", Identity::generate().unwrap()).unwrap();
+        let v = wait_for(&c, |v| v.id.is_some());
+        assert_eq!(v.mod_bits & world::WANTED, 0);
+        assert_ne!(v.mod_bits & world::SHARED_WANTED, 0);
+        c.wanted_changed(3);
+        c.busted([1.0, 2.0, 3.0], 3);
+        c.ped_killed(7, 9, [1.0, 2.0, 3.0], true);
+        c.command("barrier");
+        assert_eq!(
+            event(&c, |e| matches!(e, Event::Notice(t) if t == "ok")),
+            Some(Event::Notice("ok".into())),
+        );
+        drop(c);
+    }
+
+    #[test]
+    fn shared_wanted_supports_six_stars_respects_max_wanted_and_quiet_zones() {
+        let (_rt, server, addr) = serve();
+        let h = server.handle();
+        let driver = Client::connect(&addr, "driver", Identity::generate().unwrap()).unwrap();
+        let rider = Client::connect(&addr, "rider", Identity::generate().unwrap()).unwrap();
+        let a = wait_for(&driver, |v| v.players.len() == 1).id.unwrap();
+        let b = id_of(&rider);
+        driver.spawn_object(ObjectKind::Vehicle, 99, [0.0; 3], 0.0);
+        let car = *wait_for(&rider, |v| v.objects.len() == 1)
+            .objects
+            .keys()
+            .next()
+            .unwrap();
+        let driving = PlayerState {
+            seq: 1,
+            health: 100,
+            seat: -1,
+            vehicle: 99,
+            seat_parent: car,
+            flags: flags::DRIVER | flags::IN_VEHICLE,
+            ..Default::default()
+        };
+        driver.send_state(driving);
+        rider.send_state(PlayerState {
+            seat: 0,
+            flags: flags::IN_VEHICLE,
+            ..driving
+        });
+        until(|| h.seat(a) == Some(Some((car, true))) && h.seat(b) == Some(Some((car, false))));
+
+        // Omitting World::max_wanted preserves full 6-star shared rides (MAX_WANTED_LEVEL == 6).
+        driver.report_wanted(car, 6);
+        driver.spawn_object(ObjectKind::Vehicle, 100, [0.0; 3], 0.0);
+        wait_for(&rider, |v| v.objects.len() == 2);
+        rider.report_wanted(car, 0);
+        let v = wait_for(&rider, |v| v.shared_wanted.is_some());
+        assert_eq!(
+            v.shared_wanted.map(|(o, from, n, _)| (o, from, n)),
+            Some((car, a, 6)),
+        );
+
+        // Lowering World::max_wanted clamps shared stars to the new cap.
+        h.set_world(|w| w.max_wanted = Some(4));
+        wait_for(&rider, |v| {
+            v.world.is_some_and(|(w, _)| w.effective_max_wanted() == 4)
+        });
+        // Reset ride peak to 0, then report 6 again: passenger receives 4.
+        driver.report_wanted(car, 0);
+        driver.spawn_object(ObjectKind::Vehicle, 104, [0.0; 3], 0.0);
+        wait_for(&rider, |v| v.objects.len() == 3);
+        rider.report_wanted(car, 0);
+        rider.report_wanted(car, 6);
+        rider.spawn_object(ObjectKind::Vehicle, 103, [0.0; 3], 0.0);
+        wait_for(&driver, |v| v.objects.len() == 4);
+        driver.report_wanted(car, 0);
+        let dv = wait_for(&driver, |v| v.shared_wanted.is_some());
+        assert_eq!(
+            dv.shared_wanted.map(|(o, from, n, _)| (o, from, n)),
+            Some((car, b, 4)),
+        );
+
+        // Turning zone 0 quiet stops shared stars too.
+        h.set_zone_ambient(0, false);
+        wait_for(&rider, |v| {
+            v.world.is_some_and(|(w, _)| !w.effective_wanted())
+        });
+        rider.report_wanted(car, 4);
+        rider.spawn_object(ObjectKind::Vehicle, 101, [0.0; 3], 0.0);
+        wait_for(&driver, |v| v.objects.len() == 5);
+        driver.report_wanted(car, 0);
+        driver.spawn_object(ObjectKind::Vehicle, 102, [0.0; 3], 0.0);
+        wait_for(&rider, |v| v.objects.len() == 6);
+        assert_eq!(
+            driver.view().shared_wanted.map(|(o, from, n, _)| (o, from, n)),
+            Some((car, b, 4)),
+        );
+        drop((driver, rider, server));
+    }
+
+    #[test]
+    fn wanted_busted_and_ped_killed_enforce_server_authority() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = server::ServerOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            max_players: 8,
+            world: World {
+                wanted: Some(true),
+                max_wanted: Some(3),
+                ..World::default()
+            },
+            ..Default::default()
+        };
+        let server = rt.block_on(server::start(options, |_| {})).unwrap();
+        let rec = std::sync::Arc::new(WantedRecorder::default());
+        server.set_scripts(rec.clone());
+        let handle = server.handle();
+
+        let a = Client::connect(
+            &server.addr.to_string(),
+            "wanted-client",
+            Identity::generate().unwrap(),
+        )
+        .unwrap();
+        let id = id_of(&a);
+        wait_for(&a, |v| v.world.is_some());
+
+        // Before the client reports any PlayerState (p.pos == None), both Busted and PedKilled
+        // are rejected even when wanted_level > 0.
+        a.wanted_changed(3);
+        a.busted([0.0, 0.0, 0.0], 3);
+        a.ped_killed(0x42, 0x99, [0.0, 0.0, 0.0], true);
+        a.command("no_pos");
+        until(|| rec.0.lock().unwrap().iter().any(|s| s == "cmd no_pos"));
+        assert_eq!(
+            *rec.0.lock().unwrap(),
+            vec![format!("wanted {id} 3<-0"), "cmd no_pos".to_owned()],
+        );
+        assert_eq!(handle.wanted_level(id), Some(3));
+
+        // Report a position at the origin, then verify reach bounds (>50 m / >150 m) and wanted==0.
+        a.send_state(PlayerState {
+            seq: 1,
+            pos: [0.0, 0.0, 0.0],
+            ..PlayerState::default()
+        });
+        until(|| {
+            handle
+                .player(id)
+                .is_some_and(|p| p.1 == Some([0.0, 0.0, 0.0]))
+        });
+        rec.0.lock().unwrap().clear();
+
+        a.busted([50.5, 0.0, 0.0], 3);
+        a.busted([5.0, 0.0, 0.0], 0);
+        a.ped_killed(0x42, 0x99, [150.5, 0.0, 0.0], false);
+        a.command("out_of_reach");
+        until(|| {
+            rec.0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s == "cmd out_of_reach")
+        });
+        assert_eq!(*rec.0.lock().unwrap(), vec!["cmd out_of_reach".to_owned()]);
+        assert_eq!(handle.wanted_level(id), Some(3));
+
+        // Valid Busted followed by the client's normal WantedChanged(0) edge:
+        // Busted fires once, wanted_changed(0<-2) fires once (trailing 0 is a no-op).
+        rec.0.lock().unwrap().clear();
+        a.wanted_changed(2);
+        a.busted([49.0, 0.0, 0.0], 5);
+        a.wanted_changed(0);
+        a.ped_killed(0x42, 0x99, [149.0, 0.0, 0.0], true);
+        a.command("valid_clamped");
+        until(|| {
+            rec.0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s == "cmd valid_clamped")
+        });
+        assert_eq!(
+            *rec.0.lock().unwrap(),
+            vec![
+                format!("wanted {id} 2<-3"),
+                format!("busted {id} [49.0, 0.0, 0.0] 2"),
+                format!("wanted {id} 0<-2"),
+                format!("ped {id} 66 153 [149.0, 0.0, 0.0] true"),
+                "cmd valid_clamped".to_owned(),
+            ],
+        );
+        assert_eq!(handle.wanted_level(id), Some(0));
+
+        // Cooldown-rejected Busted followed by the normal WantedChanged(0) edge must NOT
+        // leave the server's wanted_level stale: no busted event, wanted_level clears to 0.
+        rec.0.lock().unwrap().clear();
+        a.wanted_changed(2);
+        a.busted([0.0, 0.0, 0.0], 2);
+        a.wanted_changed(0);
+        a.command("rejected_cooldown");
+        until(|| {
+            rec.0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s == "cmd rejected_cooldown")
+        });
+        assert_eq!(
+            *rec.0.lock().unwrap(),
+            vec![
+                format!("wanted {id} 2<-0"),
+                format!("wanted {id} 0<-2"),
+                "cmd rejected_cooldown".to_owned(),
+            ],
+        );
+        assert_eq!(handle.wanted_level(id), Some(0));
+
+        // Position-rejected Busted followed by WantedChanged(0) likewise clears server state.
+        rec.0.lock().unwrap().clear();
+        a.wanted_changed(3);
+        a.busted([80.0, 0.0, 0.0], 3);
+        a.wanted_changed(0);
+        a.command("rejected_pos");
+        until(|| {
+            rec.0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s == "cmd rejected_pos")
+        });
+        assert_eq!(
+            *rec.0.lock().unwrap(),
+            vec![
+                format!("wanted {id} 3<-0"),
+                format!("wanted {id} 0<-3"),
+                "cmd rejected_pos".to_owned(),
+            ],
+        );
+        assert_eq!(handle.wanted_level(id), Some(0));
+
+        // Even after the 2 s cooldown, Busted is rejected while wanted_level == 0; raising stars
+        // lets a valid bust clamp to zone_max_wanted (3) and reset wanted_level to 0.
+        std::thread::sleep(Duration::from_millis(2100));
+        rec.0.lock().unwrap().clear();
+        a.busted([0.0, 0.0, 0.0], 2);
+        a.command("zero_stars");
+        until(|| rec.0.lock().unwrap().iter().any(|s| s == "cmd zero_stars"));
+        assert_eq!(*rec.0.lock().unwrap(), vec!["cmd zero_stars".to_owned()]);
+
+        rec.0.lock().unwrap().clear();
+        assert!(handle.set_wanted(id, 5));
+        assert_eq!(handle.wanted_level(id), Some(0));
+        a.wanted_changed(5);
+        until(|| handle.wanted_level(id) == Some(3));
+        a.busted([0.0, 0.0, 0.0], 5);
+        a.command("zone_cap");
+        until(|| rec.0.lock().unwrap().iter().any(|s| s == "cmd zone_cap"));
+        assert_eq!(
+            *rec.0.lock().unwrap(),
+            vec![
+                format!("wanted {id} 3<-0"),
+                format!("busted {id} [0.0, 0.0, 0.0] 3"),
+                format!("wanted {id} 0<-3"),
+                "cmd zone_cap".to_owned(),
+            ],
+        );
+        assert_eq!(handle.wanted_level(id), Some(0));
+        drop((a, server));
+
+        // When wanted = true but max_wanted = 0, both Busted and PedKilled are rejected.
+        let zero_opts = server::ServerOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            max_players: 8,
+            world: World {
+                wanted: Some(true),
+                max_wanted: Some(0),
+                ..World::default()
+            },
+            ..Default::default()
+        };
+        let zero_server = rt.block_on(server::start(zero_opts, |_| {})).unwrap();
+        let zero_rec = std::sync::Arc::new(WantedRecorder::default());
+        zero_server.set_scripts(zero_rec.clone());
+        let zero_handle = zero_server.handle();
+
+        let z = Client::connect(
+            &zero_server.addr.to_string(),
+            "wanted-client",
+            Identity::generate().unwrap(),
+        )
+        .unwrap();
+        let zid = id_of(&z);
+        let zw = wait_for(&z, |v| v.world.is_some()).world.unwrap().0;
+        assert!(zw.effective_wanted());
+        assert_eq!(zw.effective_max_wanted(), 0);
+        z.send_state(PlayerState {
+            seq: 1,
+            pos: [0.0, 0.0, 0.0],
+            ..PlayerState::default()
+        });
+        until(|| zero_handle.player(zid).is_some_and(|p| p.1.is_some()));
+
+        assert!(!zero_handle.set_wanted(zid, 2));
+        z.wanted_changed(2);
+        z.busted([0.0, 0.0, 0.0], 2);
+        z.ped_killed(0x42, 0x99, [0.0, 0.0, 0.0], true);
+        z.command("max_zero");
+        until(|| {
+            zero_rec
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s == "cmd max_zero")
+        });
+        assert_eq!(*zero_rec.0.lock().unwrap(), vec!["cmd max_zero".to_owned()]);
+        drop((z, zero_server));
+    }
+
+    #[test]
+    fn quiet_zone_disables_wanted_unless_explicitly_opted_in() {
+        let (_rt, server, addr) = serve();
+        let rec = std::sync::Arc::new(WantedRecorder::default());
+        server.set_scripts(rec.clone());
+        let handle = server.handle();
+
+        let a = Client::connect(&addr, "wanted-client", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "other-zone", Identity::generate().unwrap()).unwrap();
+        let (ia, ib) = (id_of(&a), id_of(&b));
+        until(|| handle.set_zone(ia, 7));
+        a.send_state(PlayerState {
+            seq: 1,
+            pos: [0.0, 0.0, 0.0],
+            ..PlayerState::default()
+        });
+        until(|| handle.player(ia).is_some_and(|p| p.1.is_some()));
+
+        assert!(handle.set_wanted(ia, 3));
+        assert!(handle.set_wanted(ib, 3));
+        assert_eq!(
+            event(&a, |e| matches!(e, Event::WantedSet(_))),
+            Some(Event::WantedSet(3))
+        );
+        assert_eq!(
+            event(&b, |e| matches!(e, Event::WantedSet(_))),
+            Some(Event::WantedSet(3))
+        );
+        a.wanted_changed(3);
+        b.wanted_changed(3);
+        until(|| handle.wanted_level(ia) == Some(3) && handle.wanted_level(ib) == Some(3));
+
+        // Making zone 7 quiet disables wanted there, clears stars, and leaves zone 0 intact.
+        handle.set_zone_ambient(7, false);
+        assert_eq!(handle.wanted_level(ia), Some(0));
+        assert_eq!(handle.wanted_level(ib), Some(3));
+        let va = wait_for(&a, |v| v.world.is_some_and(|(w, _)| !w.effective_wanted()));
+        assert_eq!(va.world.unwrap().0.effective_max_wanted(), 0);
+        assert_eq!(
+            event(&a, |e| matches!(e, Event::WantedClear)),
+            Some(Event::WantedClear)
+        );
+        assert!(b.view().world.unwrap().0.effective_wanted());
+        assert!(!handle.set_wanted(ia, 2));
+
+        rec.0.lock().unwrap().clear();
+        a.wanted_changed(3);
+        a.busted([0.0, 0.0, 0.0], 2);
+        a.ped_killed(0x42, 0x99, [0.0, 0.0, 0.0], true);
+        a.command("quiet_off");
+        until(|| rec.0.lock().unwrap().iter().any(|s| s == "cmd quiet_off"));
+        assert_eq!(*rec.0.lock().unwrap(), vec!["cmd quiet_off".to_owned()]);
+        assert_eq!(handle.wanted_level(ia), Some(0));
+
+        // Explicit opt-in re-enables wanted even while zone 7 remains quiet.
+        handle.set_zone_wanted(7, Some(true));
+        let va = wait_for(&a, |v| v.world.is_some_and(|(w, _)| w.effective_wanted()));
+        assert_eq!(va.world.unwrap().0.effective_max_wanted(), MAX_WANTED_LEVEL);
+        assert!(handle.set_wanted(ia, 2));
+        assert_eq!(
+            event(&a, |e| matches!(e, Event::WantedSet(_))),
+            Some(Event::WantedSet(2))
+        );
+        a.wanted_changed(2);
+        until(|| handle.wanted_level(ia) == Some(2));
+
+        rec.0.lock().unwrap().clear();
+        a.wanted_changed(3);
+        a.ped_killed(0x42, 0x99, [1.0, 0.0, 0.0], true);
+        a.busted([1.0, 0.0, 0.0], 3);
+        a.command("quiet_optin");
+        until(|| rec.0.lock().unwrap().iter().any(|s| s == "cmd quiet_optin"));
+        assert_eq!(
+            *rec.0.lock().unwrap(),
+            vec![
+                format!("wanted {ia} 3<-2"),
+                format!("ped {ia} 66 153 [1.0, 0.0, 0.0] true"),
+                format!("busted {ia} [1.0, 0.0, 0.0] 3"),
+                format!("wanted {ia} 0<-3"),
+                "cmd quiet_optin".to_owned(),
+            ],
+        );
+        assert_eq!(handle.wanted_level(ia), Some(0));
+
+        // Toggling ambient while explicitly opted in preserves stars.
+        assert!(handle.set_wanted(ia, 2));
+        a.wanted_changed(2);
+        until(|| handle.wanted_level(ia) == Some(2));
+        handle.set_zone_ambient(7, true);
+        handle.set_zone_ambient(7, false);
+        assert_eq!(handle.wanted_level(ia), Some(2));
+
+        // Dropping the explicit override falls back to quiet-zone disabled and clears stars.
+        handle.set_zone_wanted(7, None);
+        assert_eq!(handle.wanted_level(ia), Some(0));
+        wait_for(&a, |v| v.world.is_some_and(|(w, _)| !w.effective_wanted()));
+        assert_eq!(
+            event(&a, |e| matches!(e, Event::WantedClear)),
+            Some(Event::WantedClear)
+        );
+
+        // Re-enabling ambient restores inherited wanted = true.
+        handle.set_zone_ambient(7, true);
+        wait_for(&a, |v| v.world.is_some_and(|(w, _)| w.effective_wanted()));
+        assert!(handle.set_wanted(ia, 1));
+        a.wanted_changed(1);
+        until(|| handle.wanted_level(ia) == Some(1));
+        drop((a, b, server));
+    }
+
+    #[test]
+    fn quiet_start_zone_keeps_shared_wanted_once_players_enter_a_wanted_zone() {
+        let (_rt, server, addr) = serve();
+        let handle = server.handle();
+        let holder = std::sync::Arc::new(());
+        assert!(handle.set_join_zone(&holder, 10, false));
+        handle.set_zone_wanted(10, Some(false));
+
+        let driver = Client::connect(&addr, "lobby-driver", Identity::generate().unwrap()).unwrap();
+        let rider = Client::connect(&addr, "lobby-rider", Identity::generate().unwrap()).unwrap();
+        let (a, b) = (id_of(&driver), id_of(&rider));
+        let vd = wait_for(&driver, |v| v.world.is_some());
+        assert!(!vd.world.unwrap().0.effective_wanted());
+        assert_ne!(vd.mod_bits & world::SHARED_WANTED, 0);
+
+        // Move both players out of the quiet lobby into zone 0 (wanted enabled).
+        until(|| handle.set_zone(a, 0) && handle.set_zone(b, 0));
+        wait_for(&driver, |v| v.world.is_some_and(|(w, _)| w.effective_wanted()));
+        wait_for(&rider, |v| v.world.is_some_and(|(w, _)| w.effective_wanted()));
+
+        driver.spawn_object(ObjectKind::Vehicle, 0xC0DE, [0.0; 3], 0.0);
+        let car = wait_for(&rider, |v| !v.objects.is_empty())
+            .objects
+            .values()
+            .next()
+            .unwrap()
+            .id;
+        driver.send_state(PlayerState {
+            seq: 1,
+            vehicle: 0xC0DE,
+            seat_parent: car,
+            seat: -1,
+            health: 100,
+            flags: flags::DRIVER | flags::IN_VEHICLE,
+            ..Default::default()
+        });
+        rider.send_state(PlayerState {
+            seq: 1,
+            vehicle: 0xC0DE,
+            seat_parent: car,
+            seat: 0,
+            health: 100,
+            flags: flags::IN_VEHICLE,
+            ..Default::default()
+        });
+        until(|| handle.seat(a) == Some(Some((car, true))) && handle.seat(b) == Some(Some((car, false))));
+
+        driver.report_wanted(car, 4);
+        driver.spawn_object(ObjectKind::Vehicle, 0xC0DF, [0.0; 3], 0.0);
+        wait_for(&rider, |v| v.objects.len() == 2);
+        rider.report_wanted(car, 0);
+        let shared = wait_for(&rider, |v| v.shared_wanted.is_some());
+        assert_eq!(
+            shared.shared_wanted.map(|(o, from, n, _)| (o, from, n)),
+            Some((car, a, 4))
+        );
+        drop((driver, rider, server));
+    }
+
+    #[test]
+    fn script_wanted_rate_limit_and_zone_wanted_deduplication() {
+        let (_rt, server, addr) = serve();
+        let handle = server.handle();
+        let a = Client::connect(&addr, "wanted-client", Identity::generate().unwrap()).unwrap();
+        let id = id_of(&a);
+        wait_for(&a, |v| v.world.is_some());
+
+        let barrier = |c: &Client| {
+            let mut seen = Vec::new();
+            c.command("barrier");
+            until(|| {
+                seen.extend(c.events());
+                seen.iter()
+                    .any(|e| matches!(e, Event::Notice(t) if t == "this server runs no resources"))
+            });
+            seen
+        };
+
+        // Rapid set_wanted / clear_wanted calls succeed up to the 10/1 s burst, then throttle.
+        for i in 0..10u8 {
+            if i % 2 == 0 {
+                assert!(
+                    handle.set_wanted(id, (i % MAX_WANTED_LEVEL) + 1),
+                    "call {i}"
+                );
+            } else {
+                assert!(handle.clear_wanted(id), "call {i}");
+            }
+        }
+        assert_eq!(handle.wanted_level(id), Some(0));
+        assert!(!handle.set_wanted(id, 4), "11th call throttled");
+        assert!(
+            !handle.clear_wanted(id),
+            "clear_wanted shares the same allowance"
+        );
+        assert_eq!(handle.wanted_level(id), Some(0));
+
+        // After one refill interval (>100 ms), calls succeed again.
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(handle.set_wanted(id, 3));
+        assert_eq!(handle.wanted_level(id), Some(0));
+
+        // Drain earlier events before testing set_zone_wanted deduplication.
+        let drained = barrier(&a);
+        assert!(
+            drained.contains(&Event::WantedSet(3)),
+            "refilled set_wanted did not reach client: {drained:?}"
+        );
+
+        // Unchanged None is a no-op (no World or WantedClear broadcast).
+        handle.set_zone_wanted(0, None);
+        let seen = barrier(&a);
+        assert!(
+            !seen
+                .iter()
+                .any(|e| matches!(e, Event::World(_) | Event::WantedClear)),
+            "unchanged None sent redundant messages: {seen:?}",
+        );
+
+        // Transitioning to Some(false) sends one World update and one WantedClear.
+        handle.set_zone_wanted(0, Some(false));
+        let seen = barrier(&a);
+        assert_eq!(
+            seen.iter().filter(|e| matches!(e, Event::World(_))).count(),
+            1,
+            "{seen:?}"
+        );
+        assert_eq!(
+            seen.iter()
+                .filter(|e| matches!(e, Event::WantedClear))
+                .count(),
+            1,
+            "{seen:?}"
+        );
+
+        // Repeating Some(false) is a no-op.
+        handle.set_zone_wanted(0, Some(false));
+        let seen = barrier(&a);
+        assert!(
+            !seen
+                .iter()
+                .any(|e| matches!(e, Event::World(_) | Event::WantedClear)),
+            "unchanged Some(false) sent redundant messages: {seen:?}",
+        );
+
+        // Transitioning to Some(true) sends one World update and no WantedClear; repeating is a no-op.
+        handle.set_zone_wanted(0, Some(true));
+        let seen = barrier(&a);
+        assert_eq!(
+            seen.iter().filter(|e| matches!(e, Event::World(_))).count(),
+            1,
+            "{seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|e| matches!(e, Event::WantedClear)),
+            "{seen:?}"
+        );
+
+        handle.set_zone_wanted(0, Some(true));
+        let seen = barrier(&a);
+        assert!(
+            !seen
+                .iter()
+                .any(|e| matches!(e, Event::World(_) | Event::WantedClear)),
+            "unchanged Some(true) sent redundant messages: {seen:?}",
+        );
+        drop((a, server));
+    }
+
     #[test]
     fn anticheat_kicks_god_mode_and_can_be_disabled() {
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -4040,5 +5656,4 @@ mod tests {
 
         drop((attacker, cheater, legit, armoured, protected, admin, god_log, god2, server));
     }
-
 }

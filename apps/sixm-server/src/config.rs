@@ -96,6 +96,8 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("stats/server.luau", include_str!("../resources/stats/server.luau")),
     ("traffic/resource.toml", include_str!("../resources/traffic/resource.toml")),
     ("traffic/server.luau", include_str!("../resources/traffic/server.luau")),
+    ("traffic-cleanup/resource.toml", include_str!("../resources/traffic-cleanup/resource.toml")),
+    ("traffic-cleanup/server.luau", include_str!("../resources/traffic-cleanup/server.luau")),
     ("waypoint/resource.toml", include_str!("../resources/waypoint/resource.toml")),
     ("waypoint/server.luau", include_str!("../resources/waypoint/server.luau")),
     ("waypoint/client.luau", include_str!("../resources/waypoint/client.luau")),
@@ -142,6 +144,18 @@ const ADMINS_HEADER: &str = "\
 pub enum OldBuilds {
     Warn,
     Refuse,
+}
+
+fn deserialize_max_wanted<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    let value = i64::deserialize(d)?;
+    if (0..=i64::from(larp_net::MAX_WANTED_LEVEL)).contains(&value) {
+        Ok(Some(value as u8))
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "max_wanted: expected an integer from 0 to {}",
+            larp_net::MAX_WANTED_LEVEL,
+        )))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -209,12 +223,15 @@ pub struct Config {
     ambient: Option<bool>,
     empty_world: Option<bool>,
     nameplates: Option<bool>,
+    cops: Option<bool>,
     empty_world_parts: Option<EmptyWorldParts>,
     wanted: Option<bool>,
     idle_heartbeat: Option<bool>,
     compact_voice: Option<bool>,
     traffic: Option<larp_net::proto::Density>,
     people: Option<larp_net::proto::Density>,
+    #[serde(default, deserialize_with = "deserialize_max_wanted")]
+    max_wanted: Option<u8>,
     first_join: Option<bool>,
     welcome: Option<String>,
     name_filter: Option<bool>,
@@ -241,6 +258,17 @@ pub struct Config {
     /// "admin" or "off"; all by default).
     #[serde(default)]
     console: larp_net::proto::ConsoleAccess,
+    /// `[discord]`: the server's own Discord application, if any.
+    #[serde(default)]
+    discord: DiscordConfig,
+}
+
+/// `[discord]`: `app`, the server's Discord application ID, lets its client
+/// scripts set what players' Discord shows (`discord.presence`).
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct DiscordConfig {
+    app: Option<String>,
 }
 
 /// `[slots]`: the slots a full server keeps apart.
@@ -468,6 +496,19 @@ impl Config {
         self.console
     }
 
+    /// `[discord] app` checked: a Discord application ID (digits) or none.
+    pub fn discord(&self) -> Result<Option<u64>, String> {
+        let Some(app) = self.discord.app.as_deref().map(str::trim) else {
+            return Ok(None);
+        };
+        match app.parse::<u64>() {
+            Ok(id) if id != 0 && app.bytes().all(|b| b.is_ascii_digit()) => Ok(Some(id)),
+            _ => Err(format!(
+                "[discord] app: the application ID from Discord's developer portal (digits), not \"{app}\""
+            )),
+        }
+    }
+
     /// `[admin_tag]` checked: a colour it can't read or a word that is
     /// empty, too long or has control characters stops the start.
     pub fn admin_tag(&self) -> Result<AdminTag, String> {
@@ -634,6 +675,7 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
     }
     take!(introduce);
     take!(key);
+    take!(max_wanted);
     if let Some(w) = c.weather
         && !flag("weather")
     {
@@ -650,6 +692,11 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
         && !flag("no_nameplates")
     {
         args.no_nameplates = !v;
+    }
+    if let Some(v) = c.cops
+        && !flag("no_cops")
+    {
+        args.no_cops = !v;
     }
     if let Some(w) = c.wanted
         && !flag("no_wanted")
@@ -953,6 +1000,25 @@ mod tests {
     }
 
     #[test]
+    fn a_discord_app_is_digits_or_stops_the_start() {
+        let read = |t: &str| toml::from_str::<Config>(t).unwrap().discord();
+        assert_eq!(read(""), Ok(None));
+        let app = "[discord]\napp = \" 1374503052933075015 \"\n";
+        assert_eq!(read(app), Ok(Some(1374503052933075015)));
+        for bad in [
+            "\"\"",
+            "\"0\"",
+            "\"+12\"",
+            "\"12a\"",
+            "\"99999999999999999999\"",
+        ] {
+            let said = read(&format!("[discord]\napp = {bad}\n")).unwrap_err();
+            assert!(said.contains("[discord] app"), "{bad}");
+        }
+        assert!(toml::from_str::<Config>("[discord]\nname = \"x\"\n").is_err());
+    }
+
+    #[test]
     fn the_admin_tag_defaults_to_a_red_admin_and_bad_values_stop_the_start() {
         let none: Config = toml::from_str("").unwrap();
         let tag = none.admin_tag().unwrap();
@@ -1139,6 +1205,65 @@ mod tests {
     }
 
     #[test]
+    fn max_wanted_settings_and_overrides() {
+        let (defaults, _) = parse(&["sixm-server"]);
+        assert!(!defaults.no_wanted);
+        assert_eq!(defaults.max_wanted, larp_net::MAX_WANTED_LEVEL);
+
+        let (mut a, m) = parse(&["sixm-server"]);
+        apply(&mut a, &m, toml::from_str(TEMPLATE).unwrap());
+        assert!(!a.no_wanted);
+        assert_eq!(a.max_wanted, larp_net::MAX_WANTED_LEVEL);
+
+        let (mut a, m) = parse(&["sixm-server"]);
+        apply(
+            &mut a,
+            &m,
+            toml::from_str("wanted = true\nmax_wanted = 3\n").unwrap(),
+        );
+        assert!(!a.no_wanted);
+        assert_eq!(a.max_wanted, 3);
+
+        for ok in [0u8, larp_net::MAX_WANTED_LEVEL] {
+            let (mut a, m) = parse(&["sixm-server"]);
+            apply(
+                &mut a,
+                &m,
+                toml::from_str(&format!("max_wanted = {ok}\n")).unwrap(),
+            );
+            assert_eq!(a.max_wanted, ok);
+        }
+
+        let (mut a, m) = parse(&["sixm-server", "--no-wanted", "--max-wanted", "2"]);
+        apply(
+            &mut a,
+            &m,
+            toml::from_str("wanted = true\nmax_wanted = 4\n").unwrap(),
+        );
+        assert!(a.no_wanted);
+        assert_eq!(a.max_wanted, 2);
+
+        for bad in ["7", "-1", "256", "2.5", "true", "'high'"] {
+            assert!(
+                toml::from_str::<Config>(&format!("max_wanted = {bad}")).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(
+            toml::from_str::<Config>("max_wanted = 7")
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("0 to 6")
+        );
+        assert!(
+            Args::command()
+                .try_get_matches_from(["sixm-server", "--max-wanted", "7"])
+                .is_err()
+        );
+    }
+
+    #[test]
     fn the_icon_comes_from_the_file_unless_a_flag_says() {
         let c = || toml::from_str::<Config>("[list]\nicon = \"icon.png\"\n").unwrap();
         let (mut a, m) = parse(&["sixm-server"]);
@@ -1212,6 +1337,22 @@ mod tests {
         assert!(no_names(&server, "nameplates = false"));
         assert!(no_names(&["sixm-server", "--no-nameplates"], "nameplates = true"), "the flag wins");
         assert!(toml::from_str::<Config>("nameplates = 1").is_err());
+    }
+
+    #[test]
+    fn street_police_stay_unless_the_file_or_a_flag_says_off() {
+        let no_cops = |line: &[&str], text: &str| {
+            let (mut a, m) = parse(line);
+            apply(&mut a, &m, toml::from_str(text).unwrap());
+            a.no_cops
+        };
+        let server = ["sixm-server"];
+        assert!(!no_cops(&server, ""));
+        assert!(!no_cops(&server, TEMPLATE), "the template leaves the game's police on");
+        assert!(!no_cops(&server, "cops = true"));
+        assert!(no_cops(&server, "cops = false"));
+        assert!(no_cops(&["sixm-server", "--no-cops"], "cops = true"), "the flag wins");
+        assert!(toml::from_str::<Config>("cops = 1").is_err());
     }
 
     #[test]

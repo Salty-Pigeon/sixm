@@ -1,5 +1,5 @@
-description = "Optional voice: proximity (whisper, normal, shout) or global, channels for gamemodes and a range map"
-version = "1.8"
+description = "Optional voice: proximity (whisper, normal, shout) or global, channels for gamemodes and a listener HUD"
+version = "1.9"
 autostart = true
 server_scripts = ["server.luau"]
 client_scripts = ["client.luau"]

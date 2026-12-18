@@ -339,8 +339,8 @@ pub mod clock {
     pub const GET_POSIX_TIME: u64 = 0x587b1baa6fcc752b;
     /// `void PAUSE_CLOCK(bool paused, Any p1)`
     ///
-    /// title+0x3CD53C0. Holds: the minutes read the same 4 s later. sixm stops the clock and sets it to the
-    /// server's every second.
+    /// title+0x3CD53C0. Holds: the minutes read the same 4 s later. FasterMP stops the clock and sets it to
+    /// the server's every second.
     pub const PAUSE_CLOCK: u64 = 0x6d40c881b2e5a6f3;
     /// `void SET_CLOCK_DATE(int p0, int p1, int p2)`
     pub const SET_CLOCK_DATE: u64 = 0xa9d6be1dfd52cf6d;
@@ -774,7 +774,7 @@ pub mod entity {
     pub const SET_ENTITY_PROOFS: u64 = 0x9076f4470511f663;
     /// `void SET_ENTITY_ROTATION(Entity entity, Vector3 rotation, int rotationOrder, bool p5)`
     ///
-    /// title+0x3C14D00. Radians, like GET_ENTITY_ROTATION; the vector takes two slots. sixm's
+    /// title+0x3C14D00. Radians, like GET_ENTITY_ROTATION; the vector takes two slots. FasterMP's
     /// world::set_rotation takes degrees and converts.
     pub const SET_ENTITY_ROTATION: u64 = 0x0121bbe16337ceb2;
     /// `void SET_ENTITY_SHOULD_FREEZE_WAITING_ON_COLLISION(Entity p0, bool p1)`
@@ -922,6 +922,12 @@ pub mod fire {
     /// `void ADD_EXPLOSION_WITH_USER_VFX(Vector3 p0, int p1, int p2, float p3, int p4, bool p5, float p6)`
     pub const ADD_EXPLOSION_WITH_USER_VFX: u64 = 0xc5985661ac45da60;
     /// `void ADD_EXPLOSION(Vector3 p0, int p1, float p2, bool p3, bool p4, float p5)`
+    ///
+    /// Finding from SixMP's research (Kane & Kai, CC BY 4.0): thrown-weapons.md. Reported tags in build
+    /// 1.0.2.1: 0 grenade, 1 sticky bomb, 2 molotov, 53 flashbang. Not locally verified; there is no
+    /// confirmed damage-free replay mode.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const ADD_EXPLOSION: u64 = 0x6256dacf8290a709;
     /// `void ADD_OWNED_EXPLOSION(Vector3 p0, Vector3 p1, int p2, float p3, int p4, int p5, float p6)`
     pub const ADD_OWNED_EXPLOSION: u64 = 0x9b2b2fe927b56e85;
@@ -1777,19 +1783,19 @@ pub mod network {
     /// `Any NETWORK_CAN_BAIL()`
     ///
     /// STUB in this build (IDA: the handler calls no worker): returns false. The console build has no
-    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so FasterMP
     /// replicates on its own (crates/larp-net).
     pub const NETWORK_CAN_BAIL: u64 = 0x7b86339ea7f31bbc;
     /// `Any NETWORK_CHECK_ACCESS_AND_ALERT_IF_FAIL()`
     ///
     /// STUB in this build (IDA: the handler calls no worker): returns false. The console build has no
-    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so FasterMP
     /// replicates on its own (crates/larp-net).
     pub const NETWORK_CHECK_ACCESS_AND_ALERT_IF_FAIL: u64 = 0x8b21e109d57eed56;
     /// `Any NETWORK_GET_ENTITY_IS_NETWORKED(Any p0, Any p1)`
     ///
     /// STUB in this build (IDA: the handler calls no worker): returns false. The console build has no
-    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so FasterMP
     /// replicates on its own (crates/larp-net).
     pub const NETWORK_GET_ENTITY_IS_NETWORKED: u64 = 0xb8623387387d86a6;
     /// `void NETWORK_GET_LOCAL_HANDLE(Any p0)`
@@ -1797,21 +1803,21 @@ pub mod network {
     /// `Any NETWORK_GET_PLAYER_FROM_GAMER_HANDLE(Any p0)`
     ///
     /// STUB in this build (IDA: the handler calls no worker): returns 255 (no player). The console build
-    /// has no net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
-    /// replicates on its own (crates/larp-net).
+    /// has no net-object layer: entity replication, ownership and migration natives are all stubs, so
+    /// FasterMP replicates on its own (crates/larp-net).
     pub const NETWORK_GET_PLAYER_FROM_GAMER_HANDLE: u64 = 0x0a5f5b6231a09763;
     /// `bool NETWORK_GET_PLAYER_INDEX_FROM_PED(Entity p0)`
     pub const NETWORK_GET_PLAYER_INDEX_FROM_PED: u64 = 0xda9efd8793f1d1fe;
     /// `Any NETWORK_GET_THIS_SCRIPT_IS_NETWORK_SCRIPT()`
     ///
     /// STUB in this build (IDA: the handler calls no worker): returns false. The console build has no
-    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so FasterMP
     /// replicates on its own (crates/larp-net).
     pub const NETWORK_GET_THIS_SCRIPT_IS_NETWORK_SCRIPT: u64 = 0x9616aca1d6ef9966;
     /// `void NETWORK_HANDLE_FROM_FRIEND(Any p0, Any p1)`
     ///
     /// STUB in this build (IDA: the handler calls no worker): does nothing. The console build has no
-    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so FasterMP
     /// replicates on its own (crates/larp-net).
     pub const NETWORK_HANDLE_FROM_FRIEND: u64 = 0x281e882d2ba347e8;
     /// `void NETWORK_HANDLE_FROM_MEMBER_ID(Any p0, Any p1)`
@@ -1827,7 +1833,7 @@ pub mod network {
     /// `Any NETWORK_HAS_CONTROL_OF_NETWORK_ID(Any p0, Any p1)`
     ///
     /// STUB in this build (IDA: the handler calls no worker): returns true. The console build has no
-    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so FasterMP
     /// replicates on its own (crates/larp-net).
     pub const NETWORK_HAS_CONTROL_OF_NETWORK_ID: u64 = 0x1fdeae79b2c9f8f0;
     /// `bool NETWORK_IS_HANDLE_VALID(Any p0)`
@@ -1835,7 +1841,7 @@ pub mod network {
     /// `Any NETWORK_IS_HOST_OF_THIS_SCRIPT()`
     ///
     /// STUB in this build (IDA: the handler calls no worker): returns true. The console build has no
-    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so FasterMP
     /// replicates on its own (crates/larp-net).
     pub const NETWORK_IS_HOST_OF_THIS_SCRIPT: u64 = 0x19f9e54a7c32665e;
     /// `bool NETWORK_IS_PLAYER_ACTIVE(bool p0)`
@@ -1847,14 +1853,14 @@ pub mod network {
     /// `void NETWORK_REQUEST_CONTROL_OF_NETWORK_ID(Any p0, Any p1)`
     ///
     /// STUB in this build (IDA: the handler calls no worker): does nothing. The console build has no
-    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so FasterMP
     /// replicates on its own (crates/larp-net).
     pub const NETWORK_REQUEST_CONTROL_OF_NETWORK_ID: u64 = 0xd050042f598f4c99;
     /// `void NETWORK_RESURRECT_LOCAL_PLAYER(Vector3 pos, float heading, int p2, Any unused, Vector3 p4, bool p5)`
     ///
     /// title+0x4C15360 -> title+0x4C1DAD0. Works in free roam (no network needed): brings the dead local
     /// player back at pos, heading in RADIANS. Slot 4 is not read; p5 picks flags 73 (true) or 77 (false).
-    /// sixm: world::resurrect.
+    /// FasterMP: world::resurrect.
     pub const NETWORK_RESURRECT_LOCAL_PLAYER: u64 = 0x557c530415dc3b61;
     /// `void NETWORK_SET_SCRIPT_READY_FOR_EVENTS(bool p0)`
     pub const NETWORK_SET_SCRIPT_READY_FOR_EVENTS: u64 = 0xc7a904df8538adef;
@@ -1871,26 +1877,26 @@ pub mod network {
     /// `void NETWORK_UNREGISTER_NETWORKED_ENTITY(Any p0, Any p1)`
     ///
     /// STUB in this build (IDA: the handler calls no worker): does nothing. The console build has no
-    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so FasterMP
     /// replicates on its own (crates/larp-net).
     pub const NETWORK_UNREGISTER_NETWORKED_ENTITY: u64 = 0x446fc7298c97197c;
     /// `void REMOVE_ALL_STICKY_BOMBS_FROM_ENTITY(Any p0, Any p1)`
     ///
     /// STUB in this build (IDA: the handler calls no worker): does nothing. The console build has no
-    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so FasterMP
     /// replicates on its own (crates/larp-net).
     pub const REMOVE_ALL_STICKY_BOMBS_FROM_ENTITY: u64 = 0x47d536f28eaeca0b;
     /// `void SET_NETWORK_ID_EXISTS_ON_ALL_MACHINES(Any p0, Any p1, Any p2)`
     ///
     /// STUB in this build (IDA: the handler calls no worker): does nothing. The console build has no
-    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so FasterMP
     /// replicates on its own (crates/larp-net).
     pub const SET_NETWORK_ID_EXISTS_ON_ALL_MACHINES: u64 = 0x77059c371fa17e57;
     /// `Any _NETWORK_GET_PLAYER_OWNER_OF_NETWORK_ID(Any p0, Any p1)`
     ///
     /// STUB in this build (IDA: the handler calls no worker): returns 255 (no player). The console build
-    /// has no net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
-    /// replicates on its own (crates/larp-net).
+    /// has no net-object layer: entity replication, ownership and migration natives are all stubs, so
+    /// FasterMP replicates on its own (crates/larp-net).
     pub const _NETWORK_GET_PLAYER_OWNER_OF_NETWORK_ID: u64 = 0xbc36a7c1593f878b;
     /// `void _NETWORK_RESURRECT_LOCAL_PLAYER_2(Any p0, Any p1, Any p2, Any p3, Any p4, Any p5, Any p6, Any p7, Any p8, Any p9, Any p10, Any p11)`
     pub const _NETWORK_RESURRECT_LOCAL_PLAYER_2: u64 = 0x38a1a230beab4827;
@@ -2175,7 +2181,7 @@ pub mod ped {
     /// `bool GET_CLOSEST_PED(Vector3 pos, float radius, bool p3, bool p4, Guid* out_ped, int p6, int p7, int p8, int p9)`
     ///
     /// title+0x4BCA8C0. Whether a ped is within radius of pos; its guid (two slots) written to out_ped.
-    /// sixm calls it (pos, r, true, true, &out, 0, 0, 0, 0); the player counts.
+    /// FasterMP calls it (pos, r, true, true, &out, 0, 0, 0, 0); the player counts.
     pub const GET_CLOSEST_PED: u64 = 0x58807e9b3cc54789;
     /// `float GET_COMBAT_FLOAT(Ped p0, int p1)`
     pub const GET_COMBAT_FLOAT: u64 = 0xfaf7f6f5ad20075e;
@@ -2211,7 +2217,13 @@ pub mod ped {
     ///
     /// title+0x4BCBFF0. -1 for an unknown tag (31086 is unknown).
     pub const GET_PED_BONE_INDEX: u64 = 0x41a551cec0bd72f7;
-    /// `Any GET_PED_CAUSE_OF_DEATH(Ped p0)`
+    /// `Any GET_PED_CAUSE_OF_DEATH(Ped ped)`
+    ///
+    /// title+0x4bcc0f0 (catalog slots v -> q, real handler). Community DB name; expected to return the
+    /// weapon or damage hash that killed ped (64-bit slot). Used by world::ped_cause_of_death; not yet
+    /// live-tested.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const GET_PED_CAUSE_OF_DEATH: u64 = 0x4d2d23a6e9001bd5;
     /// `int GET_PED_COMBAT_MOVEMENT(Ped p0)`
     pub const GET_PED_COMBAT_MOVEMENT: u64 = 0x03514c0a2156dbed;
@@ -2239,7 +2251,7 @@ pub mod ped {
     pub const GET_PED_MONEY: u64 = 0x45784518c096eba4;
     /// `void GET_PED_NEARBY_PEDS(Ped ped, uint64_t* out_array, int ignore_type)`
     ///
-    /// title+0x4BCB640, worker title+0x4BEAD50. Live: sixm's npcs.rs uses it. Writes a script array's
+    /// title+0x4BCB640, worker title+0x4BEAD50. Live: FasterMP's npcs.rs uses it. Writes a script array's
     /// address to out_array: +8 the count (u32), +10h each entry's size (16), entries from +28h, each a
     /// ped's 16-byte guid. ignore_type is a ped type to leave out; -1 leaves none out.
     pub const GET_PED_NEARBY_PEDS: u64 = 0x8173b594dc070a03;
@@ -2247,11 +2259,22 @@ pub mod ped {
     pub const GET_PED_NEARBY_VEHICLES: u64 = 0x05def27d30079634;
     /// `int GET_PED_PARACHUTE_STATE(Ped p0)`
     pub const GET_PED_PARACHUTE_STATE: u64 = 0x833686498630267d;
-    /// `int GET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH(Ped p0)`
+    /// `int GET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH(Ped ped)`
+    ///
+    /// title+0x4bcd640 (catalog slots v -> q, real handler). Community DB name; expected to return ped's
+    /// default relationship group hash (low 32 bits of the return slot). Used by world::rel_group_default;
+    /// not yet live-tested.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const GET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH: u64 = 0xe84e1c71bd022f0f;
     /// `int GET_PED_RELATIONSHIP_GROUP_HASH(Ped p0)`
     pub const GET_PED_RELATIONSHIP_GROUP_HASH: u64 = 0x9d26a0fb82422fb7;
-    /// `Ped GET_PED_SOURCE_OF_DEATH(Ped p0)`
+    /// `Entity GET_PED_SOURCE_OF_DEATH(Ped ped)`
+    ///
+    /// title+0x4bcd860 (catalog slots v -> v, real handler). Community DB name; expected to return the
+    /// killer entity guid (16 bytes) for ped. Used by world::ped_source_of_death; not yet live-tested.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const GET_PED_SOURCE_OF_DEATH: u64 = 0x147b8d736c3749b2;
     /// `Any GET_PED_TIME_OF_DEATH(Ped p0)`
     pub const GET_PED_TIME_OF_DEATH: u64 = 0xcee51675e1677e84;
@@ -2988,7 +3011,12 @@ pub mod player {
     pub const GET_PLAYER_WANTED_LEVEL: u64 = 0xf6740262543acd06;
     /// `int GET_WANTED_LEVEL_THRESHOLD(int p0)`
     pub const GET_WANTED_LEVEL_THRESHOLD: u64 = 0x708270f8e4e5c4ca;
-    /// `bool IS_PLAYER_BEING_ARRESTED(Entity p0, int p1)`
+    /// `bool IS_PLAYER_BEING_ARRESTED(Ped ped, bool p1)`
+    ///
+    /// title+0x3e8bb00 (catalog slots q q i -> q, real handler). Community DB name; takes the 128-bit
+    /// player ped guid (two slots) and a flag (world::being_arrested passes false). Not yet live-tested.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const IS_PLAYER_BEING_ARRESTED: u64 = 0x9c3a7c8b37e7c516;
     /// `bool IS_PLAYER_DEAD(bool p0)`
     pub const IS_PLAYER_DEAD: u64 = 0x98670c68d163c034;
@@ -3012,7 +3040,12 @@ pub mod player {
     pub const PLAYER_PED_ID: u64 = 0x6471f11ff69d8a77;
     /// `void REPORT_POLICE_SPOTTED_PLAYER(Entity p0, int p1)`
     pub const REPORT_POLICE_SPOTTED_PLAYER: u64 = 0x05963394343308c0;
-    /// `void RESET_PLAYER_ARREST_STATE(Entity p0)`
+    /// `void RESET_PLAYER_ARREST_STATE(Ped ped)`
+    ///
+    /// title+0x3e8f900 (catalog slots q q -> void, real handler). Community DB name; takes the 128-bit
+    /// player ped guid (two slots). Used by world::reset_arrest_state; not yet live-tested.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const RESET_PLAYER_ARREST_STATE: u64 = 0x3ce0e8afed6e86ce;
     /// `void RESET_PLAYER_INPUT_GAIT(bool p0)`
     pub const RESET_PLAYER_INPUT_GAIT: u64 = 0x4d8b7d649e5d1135;
@@ -3068,7 +3101,13 @@ pub mod player {
     pub const _MODIFY_PLAYER_UI_PROMPT: u64 = 0x0f91be31f8ae2b9e;
     /// `void _SET_AI_PLAYER_DEFENSE_MODIFIER_AGAINST_AI(bool p0, float p1)`
     pub const _SET_AI_PLAYER_DEFENSE_MODIFIER_AGAINST_AI: u64 = 0x6c50d96d6ebf8e00;
-    /// `void _SET_DISABLE_PLAYER_WANTED_LEVEL(Entity p0, int p1)`
+    /// `void _SET_DISABLE_PLAYER_WANTED_LEVEL(Ped ped, int disable)`
+    ///
+    /// title+0x3e91860 (catalog slots q q i -> void, real handler). Community DB name; takes the 128-bit
+    /// player ped guid (two slots) and an int flag (1 to disable, 0 to restore). Called alongside
+    /// SET_POLICE_IGNORE_PLAYER in wanted.rs and combat.rs; not independently live-tested.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const _SET_DISABLE_PLAYER_WANTED_LEVEL: u64 = 0xc6e004e4798b2ec7;
     /// `void _SET_MAX_WANTED_LEVEL_2(int p0)`
     pub const _SET_MAX_WANTED_LEVEL_2: u64 = 0xea51341d15921f32;
@@ -3386,10 +3425,12 @@ pub mod task {
     /// `void PLAY_ENTITY_SCRIPTED_ANIM(Entity entity, Any block)`
     ///
     /// Live 2026-12-14 on the own ped (and on copies since 2026-12-12): block is 0x200 bytes, dictionary
-    /// joaat u32 at +8, clip joaat u32 at +12, 1.0f at +0x18 and +0x1C, duration in ms u32 at +0x28
-    /// (0xFFFFFFFF: until stopped, a one-shot then holds its last frame), flags u32 at +0x38 (0x4000 plays;
-    /// 0x400 keeps it from playing). Always the whole body: no bit of +0x38 and no field 0x10..0x7C tried
-    /// lets the ped walk meanwhile. Keep the block alive while it plays.
+    /// joaat u32 at +8, clip joaat u32 at +12, playback speed f32 at +0x14 (0: the first frame is held, as
+    /// everything before 2026-12-17 did; 2.0 is twice as fast), 1.0f at +0x18 and +0x1C, duration in ms u32
+    /// at +0x28 (0xFFFFFFFF: none), flags u32 at +0x38 (1: starts again at its end, else it ends there; 2:
+    /// holds its last frame; 0x400 keeps it from playing; 0x4000: no difference seen). Always the whole
+    /// body: no bit of +0x38 and no field 0x10..0x7C tried lets the ped walk meanwhile. Keep the block
+    /// alive while it plays.
     pub const PLAY_ENTITY_SCRIPTED_ANIM: u64 = 0xb818030e885e113a;
     /// `void REMOVE_COVER_POINT(int p0)`
     pub const REMOVE_COVER_POINT: u64 = 0xc276e8ea51d7836d;
@@ -3546,8 +3587,8 @@ pub mod task {
     /// `void TASK_JUMP(Ped ped)`
     ///
     /// title+0x44C6EF0. The ped alone (no unused bools as in other games). IS_PED_JUMPING is true right
-    /// after. A go-to task given while airborne cuts the jump short: sixm's puppets hold normal steering in
-    /// takeoff::AirTracker until landing (or the 1.8 s air timeout).
+    /// after. A go-to task given while airborne cuts the jump short: FasterMP's puppets hold normal
+    /// steering in takeoff::AirTracker until landing (or the 1.8 s air timeout).
     pub const TASK_JUMP: u64 = 0xfb1f984ef51bf79e;
     /// `void TASK_KNOCKED_OUT(Entity p0, int p1, bool p2)`
     pub const TASK_KNOCKED_OUT: u64 = 0xf5b6a5d706fbd80f;
@@ -3871,7 +3912,8 @@ pub mod vehicle {
     pub const EXPLODE_VEHICLE: u64 = 0x13a896288a231261;
     /// `Vehicle GET_CLOSEST_VEHICLE(Vector3 pos, float radius, uint64_t model, int flags)`
     ///
-    /// The guid of the nearest vehicle of model (0: any) within radius, zero if none; sixm passes flags 70.
+    /// The guid of the nearest vehicle of model (0: any) within radius, zero if none; FasterMP passes flags
+    /// 70.
     pub const GET_CLOSEST_VEHICLE: u64 = 0xc9bae7e4ad0ba2fc;
     /// `Vehicle GET_DRIVER_OF_VEHICLE(Vehicle p0)`
     pub const GET_DRIVER_OF_VEHICLE: u64 = 0x9c8175d8d69c4a3e;
@@ -4148,8 +4190,8 @@ pub mod vehicle {
     /// +20h position x,y,z, +30h heading in radians, bools from +38h), then slot 12 (u64) and 13 (u32).
     /// Checks the model's type is 5 (vehicle). Asynchronous like CREATE_PED (found after with
     /// GET_CLOSEST_VEHICLE by place and model), and refused the same way for a script class that may not
-    /// own entities. sixm builds the struct as: +0 model, +18h 0xffffffff00000000, +20h pos, +30h heading
-    /// (radians), +38h 0xffffffff00010000.
+    /// own entities. FasterMP builds the struct as: +0 model, +18h 0xffffffff00000000, +20h pos, +30h
+    /// heading (radians), +38h 0xffffffff00010000.
     pub const CREATE_VEHICLE: u64 = 0xe964952958def7b3;
     /// `float _GET_VEHICLE_DOOR_ANGLE_RATIO(Vehicle vehicle, int door)`
     ///
@@ -4220,15 +4262,15 @@ pub mod vehicle {
     /// not a preset: 0x70612be3 (joaat bison1800_police_spec) read back preset 0x7e01062a and gave another
     /// stock look. title+0x4A7E950 -> worker +0x4ABD8E0 (IDA on 1.0.2.1). Reads a vehicle guid and a 32-bit
     /// preset hash, then sets the mod component's kit (+0x2E0) and preset (+0x2E4), removes the items the
-    /// preset lacks and fits its items. sixm does not call it: no catalog check for a preset hash is known
-    /// yet, so remote looks never drive it.
+    /// preset lacks and fits its items. FasterMP does not call it: no catalog check for a preset hash is
+    /// known yet, so remote looks never drive it.
     pub const _APPLY_VEHICLE_PRESET_BY_HASH: u64 = 0x6641a3e95c5a9bcf;
     /// `void _ADD_MOD_ITEM_TO_VEHICLE(Vehicle vehicle, uint32_t item)`
     ///
     /// title+0x4A7E390 -> worker +0x4ABE000. Reads a vehicle guid and a fitted item key and queues the item
     /// on the vehicle's mod component, in place of the item in its slot. Returns nothing: only a read of
     /// the fitted items shows whether it took. Live 1.0.2.1 (docs/vehicle-paint-sync.md): one paint item on
-    /// a stopped, empty car with a matching kit read back changed. sixm checks each item's slot in the
+    /// a stopped, empty car with a matching kit read back changed. FasterMP checks each item's slot in the
     /// local catalog first and writes only to stopped, empty cars. Live build 192: car.fit fitted a
     /// 156-item police '19 Buffalo build on the driver's own stopped car with the driver in it, and the
     /// look changed at once.
@@ -4285,7 +4327,7 @@ pub mod vehicle {
     ///
     /// title+0x4a96d60. Whether the car's key lock is on: bit 12 or bit 13 of one flag word (see
     /// _SET_VEHICLE_NEEDS_KEYS and _SET_VEHICLE_NEVER_UNLOCKS). The name is a community guess for this
-    /// hash. Not yet called through SixM's car.key_locked in the game.
+    /// hash. Not yet called through FasterMP's car.key_locked in the game.
     ///
     /// **Not live-tested**: named and laid out from IDA only.
     pub const _VEHICLE_IS_KEY_LOCKED: u64 = 0x4ed3fb8c7eaa94af;
@@ -4293,15 +4335,15 @@ pub mod vehicle {
     ///
     /// title+0x4a93ea0. Sets bit 13 of the car's key lock flag word. A modern car with it set shows the
     /// game's key offer and will not start; the game clears it on a car that has run. The name is a
-    /// community guess for this hash. Not yet called through SixM's car.unlock_keys and car.lock_keys in
-    /// the game.
+    /// community guess for this hash. Not yet called through FasterMP's car.unlock_keys and car.lock_keys
+    /// in the game.
     ///
     /// **Not live-tested**: named and laid out from IDA only.
     pub const _SET_VEHICLE_NEEDS_KEYS: u64 = 0xe0ef4ffb6a7c23c7;
     /// `void _SET_VEHICLE_NEVER_UNLOCKS(Vehicle vehicle, bool toggle)`
     ///
     /// title+0x4a93f00. Sets bit 12 of the car's key lock flag word. With it set the lock holds on a car
-    /// that has run. The name is a community guess for this hash. Not yet called through SixM's
+    /// that has run. The name is a community guess for this hash. Not yet called through FasterMP's
     /// car.unlock_keys and car.lock_keys in the game.
     ///
     /// **Not live-tested**: named and laid out from IDA only.

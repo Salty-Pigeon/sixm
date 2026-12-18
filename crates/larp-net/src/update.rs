@@ -614,7 +614,7 @@ fn signed_exactly(manifest: &[u8], signature: &str, key: &str, build: u32) -> Re
 /// signed manifest that names `build` is taken, whatever the tags say.
 pub fn exact(from: &str, key: &str, build: u32, extras: Extras) -> Result<Vec<u8>, Failure> {
     if build < crate::same_build::OLDEST {
-        return Err(error(format!("build {build} is older than SixM goes back to (build {})", crate::same_build::OLDEST)));
+        return Err(error(format!("build {build} is older than FasterMP goes back to (build {})", crate::same_build::OLDEST)));
     }
     exact_within(from, key, build, extras, Limits { text: TEXT_WITHIN, quiet: QUIET })
 }
@@ -1333,7 +1333,7 @@ mod tests {
         assert!(get(195).unwrap_err().message.contains("no release with build 195"), "older than anything kept");
         // Never further back than the floor, whoever asks.
         let floor = crate::same_build::OLDEST;
-        assert!(exact(&from, &public, floor - 1, Extras::default()).unwrap_err().message.contains("older than SixM goes back to"));
+        assert!(exact(&from, &public, floor - 1, Extras::default()).unwrap_err().message.contains("older than FasterMP goes back to"));
         // A source that is not laid out by tag has no older builds to give.
         assert!(get(200).is_ok());
         let plain = release(&key, 201, b"b201", b"b201");

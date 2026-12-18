@@ -1,6 +1,8 @@
-# SixM documentation
+# FasterMP documentation
 
-Pick what you want to do. SixM is independent and is not affiliated with Rockstar Games, Take-Two Interactive or FiveM.
+FasterMP was previously called SixM. File names and commands keep the old name (`sixm.dll`, `sixm-server`, `mod sixm ...`).
+
+Pick what you want to do. FasterMP is independent and is not affiliated with Rockstar Games, Take-Two Interactive or FiveM.
 
 ## Play
 
@@ -20,7 +22,7 @@ Pick what you want to do. SixM is independent and is not affiliated with Rocksta
 
 ## Make mods
 
-- [First resource](modding/README.md): Write and run a SixM resource.
+- [First resource](modding/README.md): Write and run a FasterMP resource.
 - [Script reference](modding/reference.md): Resource manifests, APIs, events and compatibility.
 - [Recipes](modding/recipes.md): Small complete resources you can adapt.
 - [Map files](modding/maps.md): The format for placed objects; checked and sent, not shown in the game yet.
@@ -32,7 +34,7 @@ Pick what you want to do. SixM is independent and is not affiliated with Rocksta
 - [Native mod API](../crates/larp-mod-api/README.md): Rust, C and C++ API entry points.
 - [Native reference](../crates/larp-mod-api/natives/reference/README.md): Generated title-native catalogue.
 
-## Work on SixM
+## Work on FasterMP
 
 - [Contributing](../CONTRIBUTING.md): Repository workflow and contribution expectations.
 - [Architecture](dev/architecture.md): Components, threads and how updates reach another client.

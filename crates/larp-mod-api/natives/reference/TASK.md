@@ -174,7 +174,7 @@
 | E890D75D3AD79003 | IS_PED_RUNNING | bool IS_PED_RUNNING(Entity p0) | db | title+0x44c1430 |
 | D3F03E97A81BA832 | IS_PED_SPRINTING | bool IS_PED_SPRINTING(Entity p0) | db | title+0x44c14b0 |
 | D21B81F61BA480DD | IS_PED_STRAFING | bool IS_PED_STRAFING(Entity p0) | db | title+0x44c1530 |
-| B818030E885E113A | PLAY_ENTITY_SCRIPTED_ANIM | void PLAY_ENTITY_SCRIPTED_ANIM(Entity entity, Any block) | ours | Live 2026-12-14 on the own ped (and on copies since 2026-12-12): block is 0x200 bytes, dictionary joaat u32 at +8, clip joaat u32 at +12, 1.0f at +0x18 and +0x1C, duration in ms u32 at +0x28 (0xFFFFFFFF: until stopped, a one-shot then holds its last frame), flags u32 at +0x38 (0x4000 plays; 0x400 keeps it from playing). Always the whole body: no bit of +0x38 and no field 0x10..0x7C tried lets the ped walk meanwhile. Keep the block alive while it plays. |
+| B818030E885E113A | PLAY_ENTITY_SCRIPTED_ANIM | void PLAY_ENTITY_SCRIPTED_ANIM(Entity entity, Any block) | ours | Live 2026-12-14 on the own ped (and on copies since 2026-12-12): block is 0x200 bytes, dictionary joaat u32 at +8, clip joaat u32 at +12, playback speed f32 at +0x14 (0: the first frame is held, as everything before 2026-12-17 did; 2.0 is twice as fast), 1.0f at +0x18 and +0x1C, duration in ms u32 at +0x28 (0xFFFFFFFF: none), flags u32 at +0x38 (1: starts again at its end, else it ends there; 2: holds its last frame; 0x400 keeps it from playing; 0x4000: no difference seen). Always the whole body: no bit of +0x38 and no field 0x10..0x7C tried lets the ped walk meanwhile. Keep the block alive while it plays. |
 | C3D88B09FDB62E69 |  | slots `q` -> `q` |  | title+0x44c1670 |
 | E03ED5F3CF89BE78 |  | slots `q` -> `q` |  | title+0x44c1730 |
 | 9E6D7DBA958A3325 |  | slots `q` -> `q` |  | title+0x44c17f0 |
@@ -309,7 +309,7 @@
 | F2D80404A37AEBAB | TASK_INVESTIGATE | void TASK_INVESTIGATE(Entity p0, Entity p1, Any p2, int p3) | db | title+0x44c6d90 |
 | 1787362C8E3DD9D5 |  | slots `v q` -> `-` |  | title+0x44c6e00 |
 | EC828DAB6EF7CEFC | _TASK_JUMP_2 | void _TASK_JUMP_2(Entity p0, Entity p1, Entity p2) | db | title+0x44c6e60 |
-| FB1F984EF51BF79E | TASK_JUMP | void TASK_JUMP(Ped ped) | ours | title+0x44C6EF0. The ped alone (no unused bools as in other games). IS_PED_JUMPING is true right after. A go-to task given while airborne cuts the jump short: sixm's puppets hold normal steering in takeoff::AirTracker until landing (or the 1.8 s air timeout). |
+| FB1F984EF51BF79E | TASK_JUMP | void TASK_JUMP(Ped ped) | ours | title+0x44C6EF0. The ped alone (no unused bools as in other games). IS_PED_JUMPING is true right after. A go-to task given while airborne cuts the jump short: FasterMP's puppets hold normal steering in takeoff::AirTracker until landing (or the 1.8 s air timeout). |
 | 3CE6C12574E0209C | _TASK_KNOCKED_OUT_SET_TUNING | void _TASK_KNOCKED_OUT_SET_TUNING(Entity p0, float p1) | db | title+0x44c6f50 |
 | 1E908484004ADF5C | _TASK_KNOCKED_OUT_SET_DURATION | void _TASK_KNOCKED_OUT_SET_DURATION(Entity p0, int p1) | db | title+0x44c6fb0 |
 | F5B6A5D706FBD80F | TASK_KNOCKED_OUT | void TASK_KNOCKED_OUT(Entity p0, int p1, bool p2) | db | title+0x44c7010 |

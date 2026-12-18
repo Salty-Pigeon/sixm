@@ -192,6 +192,9 @@ impl Density {
     pub fn value(self) -> f64 { self.0 }
 }
 
+/// Highest wanted level supported by the game and protocol (`0..=6`).
+pub const MAX_WANTED_LEVEL: u8 = 6;
+
 /// The world every player shares, set by the server: the time of day (its
 /// clock runs on, `ms_per_minute` real milliseconds a game minute), the
 /// weather and whether the game's own people and traffic are about.
@@ -221,6 +224,16 @@ pub struct World {
     /// Other players' names, health and armour over their heads: `Some(false)` hides them in every game that reads this (older games still show them). `None` leaves each player's own setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nameplates: Option<bool>,
+    /// Whether the game's wanted system and police AI may run (`None` on older
+    /// servers: on when [`crate::world::SHARED_WANTED`] is negotiated, off otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wanted: Option<bool>,
+    /// Highest wanted level allowed while `wanted` is enabled (`0..=MAX_WANTED_LEVEL`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_wanted: Option<u8>,
+    /// The game's own police on the streets in free roam: `Some(false)` asks every game that reads this to make no new ones (older games still do). `None` leaves each game's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cops: Option<bool>,
 }
 
 fn is_false(value: &bool) -> bool { !value }
@@ -265,11 +278,64 @@ impl World {
 
 impl Default for World {
     fn default() -> Self {
-        World { hour: 12, minute: 0, second: 0, ms_per_minute: 2000, weather: 0, ambient: true, empty_world: false, empty_parts: None, weather_segment: None, traffic: None, people: None, nameplates: None }
+        World {
+            hour: 12,
+            minute: 0,
+            second: 0,
+            ms_per_minute: 2000,
+            weather: 0,
+            ambient: true,
+            empty_world: false,
+            empty_parts: None,
+            weather_segment: None,
+            traffic: None,
+            people: None,
+            nameplates: None,
+            wanted: None,
+            max_wanted: None,
+            cops: None,
+        }
     }
 }
 
 impl World {
+    /// Whether the wanted system and police AI are enabled for this world
+    /// (treating an omitted field as disabled).
+    pub fn effective_wanted(&self) -> bool {
+        self.wanted.unwrap_or(false)
+    }
+
+    /// Whether wanted levels are enabled for this world given negotiated
+    /// `mod_bits`: an explicit `World::wanted` value always wins; otherwise
+    /// Build 193 servers that negotiated [`crate::world::SHARED_WANTED`] enable
+    /// police while older servers keep them off.
+    pub fn effective_wanted_with(&self, mod_bits: u32) -> bool {
+        self.wanted
+            .unwrap_or(mod_bits & crate::world::SHARED_WANTED != 0)
+    }
+
+    /// Highest wanted level allowed for this world (`0` when wanted is disabled).
+    pub fn effective_max_wanted(&self) -> u8 {
+        if !self.effective_wanted() {
+            0
+        } else {
+            self.max_wanted
+                .unwrap_or(MAX_WANTED_LEVEL)
+                .min(MAX_WANTED_LEVEL)
+        }
+    }
+
+    /// Highest wanted level allowed for this world given negotiated `mod_bits`.
+    pub fn effective_max_wanted_with(&self, mod_bits: u32) -> u8 {
+        if !self.effective_wanted_with(mod_bits) {
+            0
+        } else {
+            self.max_wanted
+                .unwrap_or(MAX_WANTED_LEVEL)
+                .min(MAX_WANTED_LEVEL)
+        }
+    }
+
     /// The time of day in game seconds since midnight.
     pub fn day_seconds(&self) -> u32 {
         u32::from(self.hour) * 3600 + u32::from(self.minute) * 60 + u32::from(self.second)
@@ -780,7 +846,6 @@ impl NetObject {
     }
 }
 
-
 /// Optional appearance keys keyed to a full model ID; never an engine memory image.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LookVariants {
@@ -810,6 +875,18 @@ impl LookVariants {
         Some(self)
     }
 }
+
+/// Both participants play their own half through normal pose sync.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Gesture { Kiss, HoldHands }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GestureAction { Invite(Gesture), Accept, Stop, Ready }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GestureNotice { Offered(Gesture), Started(Gesture), Ended, Prepare(Gesture) }
+
+pub const GESTURE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Hand cosmetics only. Headwear and radio keep their own paths.
 /// Bounds are wire limits, not evidence of a valid object or rig.
@@ -853,6 +930,7 @@ pub struct ThingMotion { pub id:u64, pub rev:u64, pub seq:u32, pub pos:[f32;3] }
 pub enum ClientMsg {
     /// SHARED_WANTED only. Our own stars in the shared vehicle we occupy.
     Wanted { object: u32, level: u8 },
+    Gesture { other: u32, token: u64, action: GestureAction },
     Things { action: ThingAction },
     /// First thing sent: who this is (name, public key hex) and the version.
     Hello {
@@ -940,6 +1018,22 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code: Option<u32>,
     },
+    /// Our player's wanted level changed (gated by [`crate::world::WANTED`]).
+    WantedChanged {
+        level: u8,
+    },
+    /// Our player was busted by law enforcement (gated by [`crate::world::WANTED`]).
+    Busted {
+        pos: [f32; 3],
+        wanted: u8,
+    },
+    /// Our player killed an NPC ped (gated by [`crate::world::WANTED`]).
+    PedKilled {
+        model: u64,
+        weapon: u64,
+        pos: [f32; 3],
+        is_law: bool,
+    },
     /// Leaving, back in a moment as the same key (sixm reloading): the
     /// server holds the id for [`crate::server::AWAY_HOLD`] before telling
     /// anyone this player left.
@@ -955,6 +1049,7 @@ pub enum ServerMsg {
     PatrolParked { officer: u32, car: u32 },
     /// SHARED_WANTED only. A higher level from another confirmed occupant.
     Wanted { object: u32, from: u32, level: u8 },
+    Gesture { from: u32, token: u64, notice: GestureNotice },
     Thing { item: SmallThing },
     ThingGone { id: u64, rev: u64 },
     ModPage { page: crate::world::Page },
@@ -991,6 +1086,11 @@ pub enum ServerMsg {
         /// ([`crate::same_build`]). A game stays on it while it plays here.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         same_build: Option<u32>,
+        /// The server's own Discord application (`[discord] app` in its
+        /// server.toml): its scripts may then set what the player's Discord
+        /// shows ([`crate::client::View::discord`]). None: the stock words.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discord: Option<u64>,
     },
     StreetDenied { request:u32 },
     Refused { reason: String },
@@ -1043,6 +1143,12 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         adjacent: Vec<u32>,
     },
+    /// Set the player's wanted level (gated by [`crate::world::WANTED`]).
+    WantedSet {
+        level: u8,
+    },
+    /// Clear the player's wanted level (gated by [`crate::world::WANTED`]).
+    WantedClear,
 }
 
 /// Real driver control inputs read from a road/bike vehicle's control
@@ -1498,6 +1604,17 @@ const VOICE: u8 = 5;
 /// under its own tag, client to server only. The server relays it as tag 5.
 /// A server that does not know the tag drops it.
 const VOICE_RADIO: u8 = 8;
+/// A voice frame sent while the player holds their second Radio key: tag 5's
+/// layout under its own tag, as [`VOICE_RADIO`] is. Client to server only, and
+/// only where both sides offered [`crate::world::RADIO2_VOICE`]; the server
+/// relays it as tag 5. A server that does not know the tag drops it.
+const VOICE_RADIO2: u8 = 10;
+/// Which Radio key a voice frame was sent with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceKey {
+    Radio,
+    Radio2,
+}
 pub const MAX_VOICE: usize = 400;
 pub const LEGACY_VOICE_LEN: usize = 161;
 pub const LEGACY_VOICE_MARKER: u8 = 0x61;
@@ -1538,12 +1655,22 @@ pub fn encode_voice_radio(from: u32, seq: u32, frame: &[u8]) -> Vec<u8> {
     b
 }
 
-/// `(radio, seq, frame)` of a voice datagram a client sent: `radio` if it was
-/// sent with the Radio key held. What [`decode_voice`] reads is never radio.
-pub fn decode_voice_marked(b: &[u8]) -> Option<(bool, u32, &[u8])> {
-    let radio = *b.first()? == VOICE_RADIO;
-    voice_tagged(b, if radio { VOICE_RADIO } else { VOICE })
-        .map(|(_, seq, frame)| (radio, seq, frame))
+/// A frame of voice sent while the second Radio key is held (see [`VOICE_RADIO2`]).
+pub fn encode_voice_radio2(from: u32, seq: u32, frame: &[u8]) -> Vec<u8> {
+    let mut b = encode_voice(from, seq, frame);
+    b[0] = VOICE_RADIO2;
+    b
+}
+
+/// `(key, seq, frame)` of a voice datagram a client sent: `key` is the Radio key
+/// it was sent with, none for a plain frame. What [`decode_voice`] reads is never radio.
+pub fn decode_voice_marked(b: &[u8]) -> Option<(Option<VoiceKey>, u32, &[u8])> {
+    let (key, tag) = match *b.first()? {
+        VOICE_RADIO => (Some(VoiceKey::Radio), VOICE_RADIO),
+        VOICE_RADIO2 => (Some(VoiceKey::Radio2), VOICE_RADIO2),
+        _ => (None, VOICE),
+    };
+    voice_tagged(b, tag).map(|(_, seq, frame)| (key, seq, frame))
 }
 
 /// `(from, seq, frame)` of a voice datagram.
@@ -2031,8 +2158,11 @@ mod tests {
         // The same layout under another tag.
         assert_eq!(plain[1..], radio[1..]);
         assert_ne!(plain[0], radio[0]);
-        assert_eq!(decode_voice_marked(&plain), Some((false, 9, &frame[..])));
-        assert_eq!(decode_voice_marked(&radio), Some((true, 9, &frame[..])));
+        assert_eq!(decode_voice_marked(&plain), Some((None, 9, &frame[..])));
+        assert_eq!(
+            decode_voice_marked(&radio),
+            Some((Some(VoiceKey::Radio), 9, &frame[..]))
+        );
         // What the server relays, and what a listener reads, is tag 5 whatever was sent: never the radio tag.
         assert_eq!(decode_voice(&plain), Some((0, 9, &frame[..])));
         assert!(decode_voice(&radio).is_none());
@@ -2046,6 +2176,39 @@ mod tests {
         assert!(decode_voice_marked(&encode_voice_radio(0, 1, &[0; MAX_VOICE + 1])).is_none());
         assert!(decode_voice_marked(&encode_voice_radio(0, 1, &[0; MAX_VOICE])).is_some());
         assert!(decode_voice_marked(&[]).is_none());
+    }
+
+    #[test]
+    fn a_voice_frame_sent_with_the_second_radio_key_has_a_tag_of_its_own() {
+        let frame = [0x61, 128, 7];
+        let (radio, radio2) = (
+            encode_voice_radio(0, 9, &frame),
+            encode_voice_radio2(0, 9, &frame),
+        );
+        // Tag 5's layout under a tag that is neither the plain one nor the first key's.
+        assert_eq!(radio[1..], radio2[1..]);
+        assert!(radio2[0] != radio[0] && radio2[0] != encode_voice(0, 9, &frame)[0]);
+        assert_eq!(
+            decode_voice_marked(&radio2),
+            Some((Some(VoiceKey::Radio2), 9, &frame[..]))
+        );
+        // The first key's frame is still read as the first key's.
+        assert_eq!(
+            decode_voice_marked(&radio),
+            Some((Some(VoiceKey::Radio), 9, &frame[..]))
+        );
+        // What a listener reads is tag 5 whatever was sent: never this tag.
+        assert!(decode_voice(&radio2).is_none());
+        // A server from before the tag drops it: no datagram decoder it has reads it.
+        assert!(Datagram::decode(&radio2).is_none());
+        assert!(decode_pose(&radio2).is_none());
+        assert!(decode_object_pose(&radio2).is_none());
+        assert!(decode_radio(&radio2).is_none());
+        assert!(decode_station_audio(&radio2).is_none());
+        // Bounded as a plain frame is, and truncation is rejected.
+        assert!(decode_voice_marked(&radio2[..8]).is_none());
+        assert!(decode_voice_marked(&encode_voice_radio2(0, 1, &[0; MAX_VOICE + 1])).is_none());
+        assert!(decode_voice_marked(&encode_voice_radio2(0, 1, &[0; MAX_VOICE])).is_some());
     }
 
     #[test]
@@ -2920,7 +3083,7 @@ mod vehicle_paint_tests {
             objects: vec![o.clone()],
             resources: Vec::new(),
             street_session: None,
-            vehicle_looks: Some(true), mod_v1: Some(1), things: None, same_build: None,
+            vehicle_looks: Some(true), mod_v1: Some(1), things: None, same_build: None, discord: None,
         };
         #[derive(Deserialize)]
         #[serde(tag = "t", rename_all = "snake_case")]
@@ -2950,6 +3113,7 @@ mod vehicle_paint_tests {
             mod_v1: None,
             things: None,
             same_build,
+            discord: None,
         };
         let plain = serde_json::to_string(&welcome(None)).unwrap();
         assert!(!plain.contains("same_build"), "{plain}");
@@ -3158,6 +3322,22 @@ mod weather_compat {
         let ServerMsg::Welcome { world, .. } = serde_json::from_str(welcome).unwrap() else { panic!("not a welcome") };
         assert_eq!(world.nameplates, Some(false));
     }
+
+    #[test]
+    fn street_police_are_one_optional_field_both_ways() {
+        let old = r#"{"hour":9,"minute":1,"second":2,"ms_per_minute":0,"weather":2,"ambient":true}"#;
+        let mut w: World = serde_json::from_str(old).unwrap();
+        assert_eq!(w.cops, None, "an older server says nothing");
+        assert!(serde_json::to_value(w).unwrap().get("cops").is_none(), "nothing new is sent unless set");
+        w.cops = Some(false);
+        let v = serde_json::to_value(w).unwrap();
+        assert_eq!(v["cops"], false);
+        assert_eq!(serde_json::from_value::<World>(v.clone()).unwrap(), w);
+        #[derive(Deserialize)]
+        struct Legacy { hour: u8, ambient: bool }
+        let l: Legacy = serde_json::from_value(v).unwrap();
+        assert_eq!((l.hour, l.ambient), (9, true), "an older game skips it");
+    }
 }
 
 /// Who may use a family of the F9 console's tools on a server: `[console]`
@@ -3191,7 +3371,7 @@ pub struct ConsoleAccess {
     pub cars: Access,
     /// `spawn`, `clone`, `walker`, `find`, `walk`, `stop`, `obey`, `health`, `del`.
     pub people: Access,
-    /// SixM's own `tp` (a resource's `/tp` keeps its own rules), `spawnpoint`.
+    /// FasterMP's own `tp` (a resource's `/tp` keeps its own rules), `spawnpoint`.
     pub moves: Access,
     /// `eval`, `execute`, `nui press`.
     pub code: Access,
@@ -3241,4 +3421,128 @@ fn console_access_is_open_by_default_and_admin_only_when_set() {
     assert!(serde_json::from_str::<ConsoleAccess>(r#"{"car":"admin"}"#).is_err(), "a misspelt family is an error");
     assert!(serde_json::from_str::<ConsoleAccess>(r#"{"cars":"admins"}"#).is_err());
     fn toml_like(s: &str) -> ConsoleAccess { serde_json::from_str(s).unwrap() }
+}
+
+#[cfg(test)]
+mod wanted_compat {
+    use super::*;
+
+    #[test]
+    fn world_wanted_fields_are_optional_and_backward_compatible() {
+        #[derive(Deserialize)]
+        struct OldWorld {
+            hour: u8,
+            minute: u8,
+            second: u8,
+            ms_per_minute: u32,
+            weather: u32,
+            ambient: bool,
+        }
+
+        // Old World JSON without wanted/max_wanted leaves both None.
+        let old =
+            r#"{"hour":12,"minute":0,"second":0,"ms_per_minute":2000,"weather":0,"ambient":true}"#;
+        let parsed: World = serde_json::from_str(old).unwrap();
+        assert_eq!(parsed.wanted, None);
+        assert_eq!(parsed.max_wanted, None);
+        assert!(!parsed.effective_wanted());
+        assert_eq!(parsed.effective_max_wanted(), 0);
+        // With Build 193's SHARED_WANTED negotiated and no explicit World.wanted, police are enabled.
+        assert!(parsed.effective_wanted_with(crate::world::SHARED_WANTED));
+        assert_eq!(
+            parsed.effective_max_wanted_with(crate::world::SHARED_WANTED),
+            MAX_WANTED_LEVEL
+        );
+        // Without SHARED_WANTED (Build 192 or wanted = false), police stay off.
+        assert!(!parsed.effective_wanted_with(0));
+        assert_eq!(parsed.effective_max_wanted_with(0), 0);
+
+        // Default World omits wanted and max_wanted (identical wire output to Build 192/193).
+        let default_wire = serde_json::to_string(&World::default()).unwrap();
+        assert_eq!(default_wire, old);
+        assert!(!default_wire.contains("wanted"));
+        assert!(!default_wire.contains("max_wanted"));
+
+        // Enabled World roundtrips and older structs ignore the extra fields.
+        let enabled = World {
+            wanted: Some(true),
+            max_wanted: Some(3),
+            ..World::default()
+        };
+        assert!(enabled.effective_wanted());
+        assert_eq!(enabled.effective_max_wanted(), 3);
+        let wire = serde_json::to_string(&enabled).unwrap();
+        assert_eq!(serde_json::from_str::<World>(&wire).unwrap(), enabled);
+        let legacy: OldWorld = serde_json::from_str(&wire).unwrap();
+        assert_eq!(
+            (
+                legacy.hour,
+                legacy.minute,
+                legacy.second,
+                legacy.ms_per_minute,
+                legacy.weather,
+                legacy.ambient,
+            ),
+            (12, 0, 0, 2000, 0, true),
+        );
+
+        // Effective max_wanted clamping and explicit disabled override semantics
+        // (even if SHARED_WANTED was negotiated at welcome time).
+        let default_cap = World {
+            wanted: Some(true),
+            max_wanted: None,
+            ..World::default()
+        };
+        assert_eq!(default_cap.effective_max_wanted(), MAX_WANTED_LEVEL);
+        let over_cap = World {
+            wanted: Some(true),
+            max_wanted: Some(9),
+            ..World::default()
+        };
+        assert_eq!(over_cap.effective_max_wanted(), MAX_WANTED_LEVEL);
+        let zero_cap = World {
+            wanted: Some(true),
+            max_wanted: Some(0),
+            ..World::default()
+        };
+        assert_eq!(zero_cap.effective_max_wanted(), 0);
+        let disabled = World {
+            wanted: Some(false),
+            max_wanted: Some(4),
+            ..World::default()
+        };
+        assert_eq!(disabled.effective_max_wanted(), 0);
+        assert!(!disabled.effective_wanted_with(crate::world::SHARED_WANTED));
+        assert_eq!(
+            disabled.effective_max_wanted_with(crate::world::SHARED_WANTED),
+            0
+        );
+    }
+
+    #[test]
+    fn wanted_messages_round_trip() {
+        let client_msgs = [
+            ClientMsg::WantedChanged { level: 3 },
+            ClientMsg::Busted {
+                pos: [10.5, -20.25, 3.0],
+                wanted: 4,
+            },
+            ClientMsg::PedKilled {
+                model: 0x1234_5678_9abc_def0,
+                weapon: 0xdead_beef,
+                pos: [1.0, 2.0, 3.0],
+                is_law: true,
+            },
+        ];
+        for msg in client_msgs {
+            let json = serde_json::to_string(&msg).unwrap();
+            assert_eq!(serde_json::from_str::<ClientMsg>(&json).unwrap(), msg);
+        }
+
+        let server_msgs = [ServerMsg::WantedSet { level: 5 }, ServerMsg::WantedClear];
+        for msg in server_msgs {
+            let json = serde_json::to_string(&msg).unwrap();
+            assert_eq!(serde_json::from_str::<ServerMsg>(&json).unwrap(), msg);
+        }
+    }
 }

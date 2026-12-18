@@ -65,6 +65,8 @@ function general(){
     $('genFluxerNote').textContent=f?.failed?'Sign-in failed: '+f.failed:'Some servers need it. Only servers you join with Fluxer get your account.';
   }
   $('genTags').checked=!!g.nameplates;
+  $('genChatFilter').checked=!!g.chatFilter;
+  $('genGestureAsks').checked=g.gestureAsks!==false;
   const [min,max,step,def]=g.ranges||[10,500,10,120],range=$('genRange');
   Object.assign(range,{min,max,step});
   if(document.activeElement!==range)range.value=g.range;
@@ -72,6 +74,7 @@ function general(){
   $('genRangeHint').textContent='How far away names show. Default '+def+' m.';
   $('genAutojoin').checked=!!g.autojoin;$('genPings').checked=!!g.pings;
   $('genDiscordRow').hidden=g.discord==null;$('genDiscord').checked=!!g.discord;
+  $('genDiscordServersRow').hidden=g.discordServers==null;$('genDiscordServers').checked=!!g.discordServers;
   const story=askMode??!!g.story;
   $('genOnline').setAttribute('aria-pressed',String(!story));$('genStory').setAttribute('aria-pressed',String(story));
   $('genModeAsk').hidden=askMode==null||askMode===!!g.story;
@@ -93,7 +96,7 @@ function chooseMode(story){
   if(askMode!=null)$('genModeNo').focus();
 }
 function text(message){status.textContent=message;}
-const generalFields=['genRename','genTags','genRange','genAutojoin','genDiscord','genOnline','genStory','genUpdates','genCheck','genCommunity','genClassic'];
+const generalFields=['genRename','genTags','genRange','genChatFilter','genGestureAsks','genAutojoin','genDiscord','genDiscordServers','genOnline','genStory','genUpdates','genCheck','genCommunity','genClassic'];
 function buttons(){ for(const id of generalFields)$(id).disabled=pending||!model?.general;
   $('genRange').disabled ||= !$('genTags').checked;$('genCheck').disabled ||= !$('genUpdates').checked;
   $('genOnline').disabled ||= !!model?.general?.switching;$('genStory').disabled ||= !!model?.general?.switching;
@@ -162,7 +165,7 @@ async function assign(row,field,value){
   if(reply){showTalk();text(reply.note||'Saved.');}
 }
 function takeRows(reply){for(const now of reply.rows||[]){const r=draft.find(x=>x.id===now.id);if(r){r.key=now.key;r.pad=now.pad;r.wheel=now.wheel;}}}
-// Waits for a press on a wheel or joystick for `row`: SixM hears it, binds
+// Waits for a press on a wheel or joystick for `row`: FasterMP hears it, binds
 // and saves it, and is asked every so often whether it has.
 async function wheelListen(row){
   listen(null);
@@ -199,7 +202,7 @@ async function request(route,data={}){
     if(same!==epoch||!model)return false;
     if(!reply?.ok){text(reply?.error||'Could not apply changes.');return false;}
     return reply;
-  }catch(_){if(same===epoch)text('Could not reach SixM. Try again.');return false;}
+  }catch(_){if(same===epoch)text('Could not reach FasterMP. Try again.');return false;}
   finally{if(same===epoch){pending=false;buttons();}}
 }
 $('bindReset').onclick=async()=>{
@@ -215,7 +218,7 @@ $('bindCancel').onclick=close;$('settingsClose').onclick=close;
 for(const key of SECTIONS)$(key+'Tab').onclick=()=>selectSection(key);
 $('genRename').onclick=()=>void request('rename');
 $('genCommunity').onclick=()=>void say('fluxer-community');
-for(const [id,route] of [['genTags','nameplates'],['genAutojoin','autojoin'],['genPings','pings'],['genDiscord','discord'],['genUpdates','updates']])
+for(const [id,route] of [['genTags','nameplates'],['genChatFilter','chat-filter'],['genGestureAsks','gesture-asks'],['genAutojoin','autojoin'],['genPings','pings'],['genDiscord','discord'],['genDiscordServers','discord-servers'],['genUpdates','updates']])
   $(id).onchange=()=>void say(route,{on:$(id).checked});
 $('genRange').oninput=()=>{$('genRangeOut').textContent=$('genRange').value+' m';};
 $('genRange').onchange=()=>void say('nameplate-range',{metres:Number($('genRange').value)});
