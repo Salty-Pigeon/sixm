@@ -14,7 +14,7 @@
       "blocks": [
         { "ul": [
           "Your account name. It is shown publicly beside your listings, reviews, requests and applications.",
-          "Your email address. We use it to sign you in, reset your password, and send receipts and notices about your purchases, sales, jobs and disputes. It is not shown to other users.",
+          "Your email address. We use it to sign you in, reset your password, and send receipts and notices about your purchases, sales, jobs and disputes. It is not shown to other users on the site.",
           "Your password, stored only as a hash. We cannot read it.",
           "Your purchases and sales: what was bought, when, the amount, and the payment reference from Stripe. We need these to give you your downloads, pay creators and handle refunds.",
           "What you upload and write: listings, files, pictures, reviews, requests, applications, job deliveries, dispute messages and reports.",
@@ -51,6 +51,7 @@
           "A content delivery network and proxy that sits in front of the site. Your requests, including your IP address, pass through it, and it may keep copies of free addon files to serve them faster. [CDN PROVIDER]",
           "File scanning services. Files uploaded for listing may be sent to an outside scanning service, which may share them with its security partners. Files are sent without your name or email. [SCANNING PROVIDER]"
         ] },
+        { "p": "When you buy a paid addon from a creator, the payment is made to that creator's Stripe account. The creator can see in Stripe what Stripe shows a merchant about a payment, for example your name and email as typed at checkout, and your card's country and last four digits. We still never see your card number." },
         { "p": "Some of these services store information outside Australia. [COUNTRIES TO BE CONFIRMED]" },
         { "p": "We may also disclose information when the law requires it, or when it is needed to deal with fraud or a payment dispute at a bank." }
       ]

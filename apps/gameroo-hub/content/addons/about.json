@@ -37,11 +37,11 @@
       "blocks": [
         { "p": "Payments are made by card in US dollars on Stripe's checkout page. {name} never sees card numbers." },
         { "ul": [
-          "For an addon, the creator's part goes to their own Stripe account as soon as you pay. There is no automatic refund window. If something is wrong with an addon, report it and [contact support](#/help/contact).",
+          "For an addon, you pay the creator directly, on the creator's own Stripe account. The creator is the seller, and a refund is between you and the creator. If something is wrong with an addon, report it and [contact support](#/help/contact).",
           "For a job, {name} holds the payment until the client releases it, or until {release_days} days after the work is delivered.",
           "If there is a dispute on a job, the payment stays held until it is settled."
         ] },
-        { "p": "The creator keeps {keep}% and {name} keeps {fee}%. Addons and jobs by {name} staff are {name}'s own, so those payments stay with {name}." },
+        { "p": "{name} keeps {fee}% and the creator keeps {keep}%. On an addon sale, Stripe's fees also come out of the creator's part. Addons and jobs by {name} staff are {name}'s own, so those payments go to {name}." },
         { "p": "More on this is in [Refunds and disputes](#/help/refunds)." }
       ]
     },

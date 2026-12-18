@@ -26,7 +26,7 @@
           "Illegal content. Nothing that is against the law where {name} operates or where you live.",
           "Payment outside the site. Do not use a listing, a review, an application or a dispute to ask for payment by another route, or put a paywall, licence key sale or donation demand inside an addon sold or given away here."
         ] },
-        { "note": "Paying outside the site also removes your protection. Refunds, held job payments and staff decisions only cover payments made here." }
+        { "note": "Paying outside the site also removes your protection. Held job payments, staff decisions and help from support only cover payments made here." }
       ]
     },
     {
@@ -56,7 +56,7 @@
           "Staff can remove a listing. It can no longer be seen, bought or downloaded, including by people who already had it. The creator gets an email with the reason.",
           "Staff decide job disputes that the two sides can't settle. Their decision is final."
         ] },
-        { "p": "If you bought an addon that turns out to break the rules, report it and [contact support](#/help/contact). Staff can refund a payment by hand, also after the addon has been removed. More is in [Refunds and disputes](#/help/refunds)." },
+        { "p": "If you bought an addon that turns out to break the rules, report it and [contact support](#/help/contact). A refund on a creator's addon comes from the creator, and staff pass your request on, also after the addon has been removed. More is in [Refunds and disputes](#/help/refunds)." },
         { "p": "A creator who thinks a decision was a mistake can [contact support](#/help/contact). Staff can put a removed listing back." }
       ]
     },

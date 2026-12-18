@@ -6,7 +6,7 @@
       "h": "The short version",
       "blocks": [
         { "ul": [
-          "Addons have no automatic refund window. If an addon you bought is faulty, harmful or not as described, report it and contact support.",
+          "Addons have no refund button on the site. A refund on a creator's addon is between you and the creator. If an addon you bought is faulty, harmful or not as described, report it and contact support.",
           "You can open a dispute on a paid job from the time you pay until its payment is released.",
           "The creator answers a dispute first, with an offer, within {answer_days} days. If they make no offer, you are refunded in full.",
           "If you and the creator cannot agree, staff decide. Their decision is final.",
@@ -17,13 +17,14 @@
     {
       "h": "A problem with an addon you bought",
       "blocks": [
-        { "p": "When you buy an addon, the creator's part is sent to them at once. Nothing is held, so there is no refund window and no refund request on the site." },
+        { "p": "When you buy an addon from a creator, you pay the creator directly, on the creator's own Stripe account. The creator is the seller. The site has no refund button and no refund window. A refund is between you and the creator." },
         { "p": "If the addon is faulty, harmful or not as described:" },
         { "ol": [
           "Open the addon's page and press Report this addon. Say what is wrong with it.",
           "See [Contact support](#/help/contact) and email us what happened."
         ] },
-        { "p": "Staff look at it. They can remove the addon and can refund a payment by hand." },
+        { "p": "Staff pass it to the creator, who can refund you from their own Stripe account. Staff can remove an addon that breaks the rules. They cannot take money back out of a creator's Stripe account on their own." },
+        { "p": "If you are refunded in full, the addon is removed from your account. After a part refund you keep it. For an addon listed by {name} staff, the payment went to {name}, and support handles the refund." },
         { "p": "The Your payment box, at the right of the addon's page, shows the amount you paid and its status." }
       ]
     },
@@ -107,7 +108,7 @@
           "Any open dispute about it is closed.",
           "Staff are shown the payment and look at it."
         ] },
-        { "p": "An addon payment has already gone to the creator when it is charged back, so staff look at it by hand." },
+        { "p": "If an addon payment is charged back, your bank takes the money back from the creator's Stripe account, and the creator deals with it in Stripe. You lose the addon." },
         { "p": "If a job payment is charged back after it was released to the creator, staff look at it by hand." }
       ]
     },

@@ -6,10 +6,12 @@
 //!   account; paid ones are bought through Stripe Checkout.
 //! - **Requests**: someone asks for an addon and names a budget; creators
 //!   apply with a price; the asker accepts one, which makes a **job**.
-//! - **Money**: a payment goes to the hub's Stripe account. An addon's is
-//!   released to its creator at once; a job's is held until the client
-//!   releases it, or [`RELEASE_DAYS`] after delivery. The hub keeps
-//!   `fee_percent` of what is released.
+//! - **Money**: an addon is paid for on its creator's own Stripe account
+//!   ([`Rules::direct`]), and the hub takes `fee_percent` as Stripe's
+//!   application fee: the creator is the seller, and refunds are theirs. A
+//!   staff member's addon, and every job, is paid to the hub's Stripe
+//!   account. A job's payment is held until the client releases it, or
+//!   [`RELEASE_DAYS`] after delivery, and the hub keeps `fee_percent`.
 //! - **Disputes**: a client (before release) opens one. The other side has [`ANSWER_DAYS`] to offer a
 //!   refund (0-100%); silence refunds everything. The opener accepts the
 //!   offer or asks staff, whose decision is final.
@@ -63,6 +65,14 @@ CREATE TABLE mk_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, addon_id INTEGER 
 /// Addon payments are no longer held: the ones still waiting are due now.
 pub const SCHEMA_INSTANT: &str = "UPDATE mk_purchases SET release_at = created WHERE state = 'paid';";
 
+/// Addons are paid for on the creator's own Stripe account. The accounts
+/// made before this can't take payments, so creators set up again.
+pub const SCHEMA_DIRECT: &str = "
+ALTER TABLE mk_creators ADD COLUMN sells INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE mk_purchases ADD COLUMN account TEXT;
+UPDATE mk_creators SET stripe_account = NULL, ready = 0;
+";
+
 pub const SCHEMA_UPLOADS: &str = "
 CREATE TABLE mk_scans (sha256 TEXT PRIMARY KEY, state TEXT NOT NULL, malicious INTEGER NOT NULL DEFAULT 0, suspicious INTEGER NOT NULL DEFAULT 0, harmless INTEGER NOT NULL DEFAULT 0, undetected INTEGER NOT NULL DEFAULT 0,
     sent INTEGER, checked INTEGER NOT NULL);
@@ -102,6 +112,8 @@ pub struct Rules {
     pub fee_percent: i64,
     /// Whether anything may cost money.
     pub paid: bool,
+    /// Whether a creator's addons are paid for on their own Stripe account.
+    pub direct: bool,
     /// The biggest file a creator may upload, in bytes (staff: any size).
     pub max_bytes: u64,
     /// Bytes free on the disk the files are kept on, when that can be told.
@@ -113,7 +125,7 @@ pub struct Rules {
 impl Rules {
     /// Rules with room for anything: for tests.
     pub fn open(fee_percent: i64, paid: bool) -> Rules {
-        Rules { fee_percent, paid, max_bytes: 1 << 40, free: None, reserve_bytes: 0 }
+        Rules { fee_percent, paid, direct: false, max_bytes: 1 << 40, free: None, reserve_bytes: 0 }
     }
 }
 
@@ -153,6 +165,10 @@ pub struct Checkout {
     pub id: i64,
     pub amount: i64,
     pub title: String,
+    /// The creator's Stripe account, when the payment is made on it.
+    pub account: Option<String>,
+    /// Cents of it the hub takes as its fee, then.
+    pub fee: i64,
 }
 
 /// What a change did, and what is still to do outside the store.
@@ -325,7 +341,7 @@ impl Db {
 
     /// The creator's row: `{stripe_account, ready, bio}`.
     pub fn mk_creator(&self, user: i64) -> Result<Value, Fail> {
-        Ok(self.mk_one("SELECT stripe_account, ready, bio FROM mk_creators WHERE user_id = ?1", [user])?.unwrap_or_else(|| json!({ "stripe_account": null, "ready": 0, "bio": "" })))
+        Ok(self.mk_one("SELECT stripe_account, ready, sells, bio FROM mk_creators WHERE user_id = ?1", [user])?.unwrap_or_else(|| json!({ "stripe_account": null, "ready": 0, "sells": 0, "bio": "" })))
     }
 
     fn mk_creator_row(&self, user: i64, at: u64) -> Result<(), Fail> {
@@ -334,11 +350,27 @@ impl Db {
 
     pub fn mk_set_account(&self, user: i64, account: &str, at: u64) -> Result<(), Fail> {
         self.mk_creator_row(user, at)?;
-        self.mk_run("UPDATE mk_creators SET stripe_account = ?2, ready = 0, updated = ?3 WHERE user_id = ?1", params![user, account, at as i64]).map(drop)
+        self.mk_run("UPDATE mk_creators SET stripe_account = ?2, ready = 0, sells = 0, updated = ?3 WHERE user_id = ?1", params![user, account, at as i64]).map(drop)
     }
 
     pub fn mk_set_ready(&self, user: i64, ready: bool, at: u64) -> Result<(), Fail> {
         self.mk_run("UPDATE mk_creators SET ready = ?2, updated = ?3 WHERE user_id = ?1", params![user, ready as i64, at as i64]).map(drop)
+    }
+
+    pub fn mk_set_sells(&self, user: i64, sells: bool, at: u64) -> Result<(), Fail> {
+        self.mk_run("UPDATE mk_creators SET sells = ?2, updated = ?3 WHERE user_id = ?1", params![user, sells as i64, at as i64]).map(drop)
+    }
+
+    /// Stripe's word on one of the creators' accounts: whether it can be
+    /// paid (`ready`) and can take payments (`sells`).
+    pub fn mk_account_status(&self, account: &str, ready: bool, sells: bool, at: u64) -> Result<bool, Fail> {
+        Ok(self.mk_run("UPDATE mk_creators SET ready = ?2, sells = ?3, updated = ?4 WHERE stripe_account = ?1 AND (ready != ?2 OR sells != ?3)", params![account, ready as i64, sells as i64, at as i64])? > 0)
+    }
+
+    /// Whether `user` may charge for addons.
+    fn mk_can_sell(&self, user: i64, rules: &Rules) -> Result<bool, Fail> {
+        let c = self.mk_creator(user)?;
+        Ok(n(&c, if rules.direct { "sells" } else { "ready" }) > 0)
     }
 
     /// What the hub keeps of a payment to `seller`. A staff member's addons
@@ -494,7 +526,7 @@ impl Db {
                     "id": uid,
                     "name": me.display_name,
                     "staff": is_staff,
-                    "creator": { "account": !c["stripe_account"].is_null(), "ready": n(&c, "ready") > 0, "bio": s(&c, "bio"), "pending": pending, "paid_out": paid_out },
+                    "creator": { "account": !c["stripe_account"].is_null(), "ready": n(&c, "ready") > 0, "sells": n(&c, "sells") > 0, "bio": s(&c, "bio"), "pending": pending, "paid_out": paid_out },
                     "addons": self.mk_all(&format!("SELECT l.*, (SELECT COUNT(*) FROM mk_versions v WHERE v.addon_id = l.id AND v.state = 'pending') AS pending FROM ({ADDON_LIST}) l WHERE l.creator = ?1 ORDER BY l.id DESC"), [uid])?,
                     "purchases": self.mk_all(
                         "SELECT b.id, b.addon_id, b.amount, b.refunded, b.state, b.created, b.release_at, a.title FROM mk_purchases b LEFT JOIN mk_addons a ON a.id = b.addon_id WHERE b.user_id = ?1 ORDER BY b.id DESC LIMIT 500",
@@ -571,7 +603,7 @@ impl Db {
             "addon.save" => {
                 let (title, summary, description) = (text(v, "title", 3, 80)?, text(v, "summary", 10, 160)?, text(v, "description", 0, 8000)?);
                 let (cat, cost) = (category(v)?, price(v, "price", MAX_ADDON_PRICE, rules)?);
-                if cost > 0 && !staff(me) && !self.mk_ready(me.id)? {
+                if cost > 0 && !staff(me) && !self.mk_can_sell(me.id, rules)? {
                     return Err(Fail::new(400, Some("price"), "Set up payouts first (Account, Payouts), then you can charge for addons."));
                 }
                 if id == 0 {
@@ -617,7 +649,18 @@ impl Db {
                     if !rules.paid {
                         return Err(no(409, "Payments aren't open yet."));
                     }
-                    return Ok(Done { checkout: Some(Checkout { kind: "addon", id, amount: cost, title: s(&a, "title").to_owned() }), ..Done::default() });
+                    let seller = n(&a, "user_id");
+                    let percent = self.mk_fee(seller, rules)?;
+                    let (mut account, mut fee) = (None, 0);
+                    if rules.direct && percent < 100 {
+                        let c = self.mk_creator(seller)?;
+                        if n(&c, "sells") == 0 || s(&c, "stripe_account").is_empty() {
+                            return Err(no(409, "This creator can't take payments right now."));
+                        }
+                        account = Some(s(&c, "stripe_account").to_owned());
+                        fee = split(cost, 0, percent).1;
+                    }
+                    return Ok(Done { checkout: Some(Checkout { kind: "addon", id, amount: cost, title: s(&a, "title").to_owned(), account, fee }), ..Done::default() });
                 }
                 self.mk_run(
                     "INSERT INTO mk_purchases (addon_id, user_id, seller_id, amount, fee_percent, state, created, release_at, updated) VALUES (?1, ?2, ?3, 0, 0, 'released', ?4, ?4, ?4)",
@@ -762,7 +805,7 @@ impl Db {
                 let job = self.mk_id();
                 let mut done = Done { reply: json!({ "ok": true, "job": job }), ..Done::default() };
                 if cost > 0 {
-                    done.checkout = Some(Checkout { kind: "job", id: job, amount: cost, title: s(&p, "title").to_owned() });
+                    done.checkout = Some(Checkout { kind: "job", id: job, amount: cost, title: s(&p, "title").to_owned(), account: None, fee: 0 });
                 } else {
                     self.mk_run("UPDATE mk_applications SET state = 'declined' WHERE request_id = ?1 AND state = 'sent'", [n(&p, "request_id")])?;
                     done.notes.push(Note { to: n(&p, "user_id"), subject: format!("You got the job: \"{}\"", s(&p, "title")), text: format!("{} accepted your application for \"{}\". You can start: deliver it from the job's page (Account, Jobs).", me.display_name, s(&p, "title")) });
@@ -774,7 +817,7 @@ impl Db {
                 if n(&j, "client_id") != me.id || s(&j, "state") != "unpaid" {
                     return Err(no(409, "This job isn't waiting for your payment."));
                 }
-                Ok(Done { checkout: Some(Checkout { kind: "job", id, amount: n(&j, "amount"), title: s(&j, "title").to_owned() }), ..Done::default() })
+                Ok(Done { checkout: Some(Checkout { kind: "job", id, amount: n(&j, "amount"), title: s(&j, "title").to_owned(), account: None, fee: 0 }), ..Done::default() })
             }
             "job.cancel" => {
                 let j = self.mk_job(id)?;
@@ -1226,11 +1269,16 @@ impl Db {
 
     // ---- money ----
 
-    /// A checkout that Stripe says was paid, once per `checkout`.
+    /// A checkout that Stripe says was paid, once per `checkout`. `account`
+    /// is the creator's Stripe account, when it was paid there.
     #[allow(clippy::too_many_arguments)]
-    pub fn mk_paid(&self, kind: &str, id: i64, user: i64, amount: i64, checkout: &str, payment: &str, rules: &Rules, at: u64) -> Result<Vec<Note>, Fail> {
+    pub fn mk_paid(&self, kind: &str, id: i64, user: i64, amount: i64, checkout: &str, payment: &str, account: Option<&str>, rules: &Rules, at: u64) -> Result<Vec<Note>, Fail> {
         let now = at as i64;
         if kind == "job" {
+            if account.is_some() {
+                eprintln!("market: job {id} was paid on a creator's account ({checkout}): jobs aren't, so it is left alone");
+                return Ok(Vec::new());
+            }
             let j = self.mk_job(id)?;
             if n(&j, "amount") != amount || n(&j, "client_id") != user {
                 eprintln!("market: job {id} was paid {amount} by account {user} ({checkout}), which isn't its price or its client: refund it by hand");
@@ -1250,9 +1298,19 @@ impl Db {
         }
         let a = self.mk_addon(id)?;
         let fee = self.mk_fee(n(&a, "user_id"), rules)?;
+        // Anyone with a Stripe account under the hub's can make a checkout
+        // there that names any addon: only its own creator's account counts.
+        if let Some(account) = account
+            && (fee >= 100 || s(&self.mk_creator(n(&a, "user_id"))?, "stripe_account") != account)
+        {
+            eprintln!("market: checkout {checkout} for addon {id} was paid on {account}, which isn't its creator's account: nothing is given for it");
+            return Ok(Vec::new());
+        }
+        // Paid on the creator's account, it is theirs already: nothing to settle.
+        let state = if account.is_some() { "released" } else { "paid" };
         let fresh = self.mk_run(
-            "INSERT OR IGNORE INTO mk_purchases (addon_id, user_id, seller_id, amount, fee_percent, checkout, payment, state, created, release_at, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'paid', ?8, ?9, ?8)",
-            params![id, user, n(&a, "user_id"), amount, fee, checkout, payment, now, at as i64],
+            "INSERT OR IGNORE INTO mk_purchases (addon_id, user_id, seller_id, amount, fee_percent, checkout, payment, state, created, release_at, updated, account) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?9, ?10)",
+            params![id, user, n(&a, "user_id"), amount, fee, checkout, payment, state, now, account],
         )?;
         if fresh == 0 {
             return Ok(Vec::new());
@@ -1260,7 +1318,7 @@ impl Db {
         self.mk_run("UPDATE mk_addons SET got = got + 1 WHERE id = ?1", [id])?;
         Ok(vec![
             Note { to: user, subject: format!("Your receipt: \"{}\"", s(&a, "title")), text: format!("You bought \"{}\" for {}. Download it from its page or from Account, Purchases.\n\nReference: {payment}", s(&a, "title"), usd(amount)) },
-            Note { to: n(&a, "user_id"), subject: format!("Sold: \"{}\"", s(&a, "title")), text: format!("Someone bought \"{}\" for {}. {}", s(&a, "title"), usd(amount), if fee >= 100 { "It is a staff listing, so the payment stays in the hub's Stripe account.".to_owned() } else { "Your part is on its way to your Stripe account.".to_owned() }) },
+            Note { to: n(&a, "user_id"), subject: format!("Sold: \"{}\"", s(&a, "title")), text: format!("Someone bought \"{}\" for {}. {}", s(&a, "title"), usd(amount), if fee >= 100 { "It is a staff listing, so the payment stays in the hub's Stripe account.".to_owned() } else if account.is_some() { format!("It was paid to your Stripe account, with the {} fee taken off.", usd(split(amount, 0, fee).1)) } else { "Your part is on its way to your Stripe account.".to_owned() }) },
         ])
     }
 
@@ -1346,13 +1404,20 @@ impl Db {
 
     /// A payment Stripe says was charged back or refunded outside the
     /// marketplace: what it was, for the log. Nothing more is paid out for it.
-    pub fn mk_taken_back(&self, payment: &str, chargeback: bool, at: u64) -> Result<Option<String>, Fail> {
+    pub fn mk_taken_back(&self, payment: &str, account: Option<&str>, chargeback: bool, at: u64) -> Result<Option<String>, Fail> {
         if payment.is_empty() {
             return Ok(None);
         }
         let state = if chargeback { "chargeback" } else { "refunded" };
+        if let Some(account) = account {
+            // On the creator's account: theirs to refund, whenever they like.
+            let Some(row) = self.mk_one("SELECT id FROM mk_purchases WHERE payment = ?1 AND account = ?2 AND state = 'released'", params![payment, account])? else { return Ok(None) };
+            let id = n(&row, "id");
+            self.mk_run("UPDATE mk_purchases SET state = ?2, refunded = amount, updated = ?3 WHERE id = ?1", params![id, state, at as i64])?;
+            return Ok(Some(format!("purchase {id} is now {state}")));
+        }
         for (kind, table, open) in [("purchase", "mk_purchases", "('paid')"), ("job", "mk_jobs", "('working', 'delivered')")] {
-            let Some(row) = self.mk_one(&format!("SELECT id, amount, state FROM {table} WHERE payment = ?1"), [payment])? else { continue };
+            let Some(row) = self.mk_one(&format!("SELECT id, amount, state FROM {table} WHERE payment = ?1{}", if kind == "purchase" { " AND account IS NULL" } else { "" }), [payment])? else { continue };
             let id = n(&row, "id");
             let changed = self.mk_run(&format!("UPDATE {table} SET state = ?2, refunded = amount, updated = ?3 WHERE id = ?1 AND state IN {open}"), params![id, state, at as i64])?;
             if changed > 0 {
@@ -1370,7 +1435,7 @@ impl Db {
 mod tests {
     use super::*;
 
-    const RULES: Rules = Rules { fee_percent: 10, paid: true, max_bytes: 1 << 40, free: None, reserve_bytes: 0 };
+    const RULES: Rules = Rules { fee_percent: 10, paid: true, direct: false, max_bytes: 1 << 40, free: None, reserve_bytes: 0 };
 
     fn db(name: &str) -> (Db, Vec<User>) {
         let dir = std::env::temp_dir().join(format!("gameroo-market-test-{name}-{}", std::process::id()));
@@ -1446,8 +1511,8 @@ mod tests {
         let id = addon(&db, &u, 1000);
         let c = act(&db, &u[1], "addon.get", json!({ "id": id }), 20).unwrap().checkout.unwrap();
         assert_eq!((c.kind, c.id, c.amount), ("addon", id, 1000));
-        assert_eq!(db.mk_paid("addon", id, u[1].id, 1000, "cs_1", "pi_1", &RULES, 100).unwrap().len(), 2);
-        assert!(db.mk_paid("addon", id, u[1].id, 1000, "cs_1", "pi_1", &RULES, 101).unwrap().is_empty(), "told twice, taken once");
+        assert_eq!(db.mk_paid("addon", id, u[1].id, 1000, "cs_1", "pi_1", None, &RULES, 100).unwrap().len(), 2);
+        assert!(db.mk_paid("addon", id, u[1].id, 1000, "cs_1", "pi_1", None, &RULES, 101).unwrap().is_empty(), "told twice, taken once");
         assert!(db.mk_file(&u[1], "addon", id).is_ok());
         assert!(db.mk_due(99).unwrap().is_empty());
         let due = db.mk_due(100).unwrap();
@@ -1468,7 +1533,7 @@ mod tests {
     fn a_refund_goes_through_a_dispute() {
         let (db, u) = db("refund");
         let id = addon(&db, &u, 1000);
-        db.mk_paid("addon", id, u[1].id, 1000, "cs_1", "pi_1", &RULES, 100).unwrap();
+        db.mk_paid("addon", id, u[1].id, 1000, "cs_1", "pi_1", None, &RULES, 100).unwrap();
         let did = n(&act(&db, &u[1], "addon.refund", json!({ "id": id, "reason": "It does not load at all." }), 200).unwrap().reply, "dispute");
         assert!(act(&db, &u[1], "addon.refund", json!({ "id": id, "reason": "It does not load at all." }), 201).is_err(), "once per payment");
         assert!(db.mk_due(100 + 30 * DAY).unwrap().is_empty(), "nothing is paid out during a dispute");
@@ -1491,7 +1556,7 @@ mod tests {
     fn silence_refunds_in_full_and_an_unanswered_offer_stands() {
         let (db, u) = db("silence");
         let id = addon(&db, &u, 1000);
-        db.mk_paid("addon", id, u[1].id, 1000, "cs_1", "pi_1", &RULES, 100).unwrap();
+        db.mk_paid("addon", id, u[1].id, 1000, "cs_1", "pi_1", None, &RULES, 100).unwrap();
         act(&db, &u[1], "addon.refund", json!({ "id": id, "reason": "It does not load at all." }), 200).unwrap();
         assert!(db.mk_timeouts(200 + ANSWER_DAYS * DAY - 1).unwrap().notes.is_empty());
         assert_eq!(db.mk_timeouts(200 + ANSWER_DAYS * DAY).unwrap().notes.len(), 2);
@@ -1525,7 +1590,7 @@ mod tests {
         let job2 = n(&act(&db, buyer, "application.accept", json!({ "id": app }), 20 + UNPAID_SECS).unwrap().reply, "job");
         assert_ne!(job, job2);
         let t = 30 + UNPAID_SECS;
-        assert_eq!(db.mk_paid("job", job2, buyer.id, 4000, "cs_j", "pi_j", &RULES, t).unwrap().len(), 2);
+        assert_eq!(db.mk_paid("job", job2, buyer.id, 4000, "cs_j", "pi_j", None, &RULES, t).unwrap().len(), 2);
         assert!(act(&db, buyer, "job.release", json!({ "id": job2 }), t).is_err(), "nothing delivered yet");
         assert!(db.mk_deliver(buyer, job2, &"b".repeat(64), 10, "taxi.zip", "", t).is_err());
         db.mk_deliver(seller, job2, &"b".repeat(64), 10, "taxi.zip", "Here it is.", t + 5).unwrap();
@@ -1554,9 +1619,9 @@ mod tests {
     fn a_chargeback_stops_the_payout() {
         let (db, u) = db("chargeback");
         let id = addon(&db, &u, 1000);
-        db.mk_paid("addon", id, u[1].id, 1000, "cs_1", "pi_1", &RULES, 100).unwrap();
-        assert!(db.mk_taken_back("pi_other", true, 150).unwrap().is_none());
-        assert!(db.mk_taken_back("pi_1", true, 150).unwrap().unwrap().contains("chargeback"));
+        db.mk_paid("addon", id, u[1].id, 1000, "cs_1", "pi_1", None, &RULES, 100).unwrap();
+        assert!(db.mk_taken_back("pi_other", None, true, 150).unwrap().is_none());
+        assert!(db.mk_taken_back("pi_1", None, true, 150).unwrap().unwrap().contains("chargeback"));
         assert!(db.mk_due(u64::MAX / 4).unwrap().is_empty());
         assert!(db.mk_file(&u[1], "addon", id).is_err());
     }
@@ -1585,7 +1650,7 @@ mod upload_tests {
         let boss = db.create_user("Warden", "warden@example.com", "x", 1).unwrap();
         db.set_role(boss.id, Role::Admin, 1).unwrap();
         let boss = db.user(boss.id).unwrap().unwrap();
-        let rules = Rules { fee_percent: 10, paid: false, max_bytes: 1000, free: Some(10_000), reserve_bytes: 5_000 };
+        let rules = Rules { fee_percent: 10, paid: false, direct: false, max_bytes: 1000, free: Some(10_000), reserve_bytes: 5_000 };
         let save = |who: &User, title: &str| n(&db.mk_tx(|| db.mk_act(who, &rules, "addon.save", &json!({ "title": title, "summary": "Ten tuned drift cars.", "description": "", "category": "vehicle", "price": 0 }), 1)).unwrap().reply, "id");
         let (one, two, three) = (save(&maker, "One pack"), save(&maker, "Two pack"), save(&boss, "Staff pack"));
         // A creator's file has a size limit; staff's has none.
@@ -1659,14 +1724,14 @@ mod staff_tests {
         let (maker, buyer, boss) = (db.create_user("Maker", "maker@example.com", "x", 1).unwrap(), db.create_user("Buyer", "buyer@example.com", "x", 1).unwrap(), db.create_user("Warden", "warden@example.com", "x", 1).unwrap());
         db.set_role(boss.id, Role::Admin, 1).unwrap();
         let boss = db.user(boss.id).unwrap().unwrap();
-        let rules = Rules { fee_percent: 20, paid: true, max_bytes: 1 << 40, free: None, reserve_bytes: 0 };
+        let rules = Rules { fee_percent: 20, paid: true, direct: false, max_bytes: 1 << 40, free: None, reserve_bytes: 0 };
         let draft = json!({ "title": "House pack", "summary": "Ten tuned drift cars.", "description": "", "category": "vehicle", "price": 1000 });
         // A creator must set up payouts to charge; staff need not.
         assert_eq!(db.mk_tx(|| db.mk_act(&maker, &rules, "addon.save", &draft, 1)).unwrap_err().field, Some("price"));
         let id = n(&db.mk_tx(|| db.mk_act(&boss, &rules, "addon.save", &draft, 1)).unwrap().reply, "id");
         let ver = db.mk_new_version(&boss, id, "1.0", "", &"a".repeat(64), 100, "house.zip", 2).unwrap();
         db.mk_tx(|| db.mk_act(&boss, &rules, "staff.version", &json!({ "id": ver, "approve": true }), 3)).unwrap();
-        let notes = db.mk_paid("addon", id, buyer.id, 1000, "cs_1", "pi_1", &rules, 10).unwrap();
+        let notes = db.mk_paid("addon", id, buyer.id, 1000, "cs_1", "pi_1", None, &rules, 10).unwrap();
         assert!(notes[1].text.contains("stays in the hub's Stripe account"), "{}", notes[1].text);
         let row = db.mk_one("SELECT id, fee_percent FROM mk_purchases WHERE addon_id = ?1", [id]).unwrap().unwrap();
         assert_eq!(n(&row, "fee_percent"), 100);
@@ -1679,7 +1744,7 @@ mod staff_tests {
         db.mk_set_account(maker.id, "acct_maker", 1).unwrap();
         db.mk_set_ready(maker.id, true, 1).unwrap();
         let theirs = n(&db.mk_tx(|| db.mk_act(&maker, &rules, "addon.save", &draft, 1)).unwrap().reply, "id");
-        db.mk_paid("addon", theirs, buyer.id, 1000, "cs_2", "pi_2", &rules, 10).unwrap();
+        db.mk_paid("addon", theirs, buyer.id, 1000, "cs_2", "pi_2", None, &rules, 10).unwrap();
         assert_eq!(n(&db.mk_one("SELECT fee_percent FROM mk_purchases WHERE addon_id = ?1", [theirs]).unwrap().unwrap(), "fee_percent"), 20);
         assert_eq!(split(1000, 0, 20), (0, 200, 800));
     }

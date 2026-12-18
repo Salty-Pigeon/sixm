@@ -51,15 +51,15 @@
           "Staff can remove a listing that breaks this agreement, the terms or the content rules. You get a note that says why.",
           "Once a version is approved, you can hide your own listing with Hide from the marketplace on its edit page under [Sell](#/sell). People who already have it can still download it."
         ] },
-        { "note": "A removed addon can no longer be downloaded, including by people who already bought it. We may refund people who bought it. See \"Refunds and disputes\" below." }
+        { "note": "A removed addon can no longer be downloaded, including by people who already bought it. Buyers may ask you for a refund. See \"Refunds and disputes\" below." }
       ]
     },
     {
       "h": "The fee",
       "blocks": [
-        { "p": "Listing is free. On each paid sale and each paid job, {name} keeps {fee}% and you keep {keep}%." },
+        { "p": "Listing is free. On each paid sale and each paid job, {name} keeps {fee}% and you keep {keep}%. On an addon sale, Stripe's processing fees also come out of your part." },
         { "ul": [
-          "The fee is taken only from money that is paid to you. Nothing is charged on any part of a job payment that is refunded.",
+          "On a job, the fee is taken only from money that is paid to you. Nothing is charged on any part of a job payment that is refunded.",
           "The fee on a sale or a job is the fee that applied when it was made. A later change does not reach back.",
           "Free addons and free jobs have no fee."
         ] },
@@ -69,10 +69,10 @@
     {
       "h": "When you are paid",
       "blocks": [
-        { "p": "The buyer's payment goes to {name}'s Stripe account." },
+        { "p": "An addon sale and a job are paid in different ways." },
         { "ul": [
-          "For an addon sale, your part is sent to your Stripe account at once. Nothing is held, and there is no refund window.",
-          "A job's payment is held until the client releases it. If the client does nothing, it is released by itself {release_days} days after your latest delivery.",
+          "For an addon sale, the buyer pays you directly, on your own Stripe account. You are the seller. Our fee is taken out of each payment automatically, and the rest is in your Stripe account at once. [SELLER OF RECORD WORDING TO BE CONFIRMED]",
+          "A job's payment goes to {name}'s Stripe account and is held until the client releases it. If the client does nothing, it is released by itself {release_days} days after your latest delivery.",
           "While a dispute on a job is open, the payment stays held until it is settled."
         ] },
         { "p": "You can see your addon sales and what has been paid to you under [Account, Sales](#/account/sales)." }
@@ -81,7 +81,7 @@
     {
       "h": "Refunds and disputes",
       "blocks": [
-        { "p": "Addon sales have no refund request on the site. If an addon is faulty, harmful or not as described, we can remove it and refund the buyer. Your part has already been paid to you, so you agree to pay back your part of any amount we refund. We may take it from later payouts. [RECOVERY OF PAID-OUT AMOUNTS AND CHARGEBACK FEES TO BE CONFIRMED]" },
+        { "p": "Addon sales have no refund button on the site. A refund is between you and the buyer, and you make it from your own Stripe account. If a buyer reports a problem to us, we pass it to you. We can remove an addon that is faulty, harmful or not as described. When you refund a payment in full, the addon is removed from the buyer's account and we give our fee for that sale back to you. A part refund changes nothing on the site, and the fee is not returned. You agree to refund a buyer where the law requires it. [SELLER'S REFUND DUTIES UNDER CONSUMER LAW TO BE CONFIRMED]" },
         { "p": "A refund on a job comes out of the held job payment. The full process is on the [Refunds and disputes](#/help/refunds) page. The main points for sellers:" },
         { "ul": [
           "When a client opens a dispute, you are told by email and you have {answer_days} days to answer under [Account, Disputes](#/account/disputes).",
@@ -97,18 +97,20 @@
       "h": "Chargebacks",
       "blocks": [
         { "p": "A chargeback is when a buyer's bank takes a payment back. If that happens to a job payment that is still held, it is frozen, nothing is paid out for it, and staff look at it." },
-        { "p": "If a payment is charged back after your part was paid out, as it always is for an addon sale, or we must refund a buyer because the law requires it, you agree to pay that amount back. We may take it from later payouts. [RECOVERY OF PAID-OUT AMOUNTS AND CHARGEBACK FEES TO BE CONFIRMED]" }
+        { "p": "If an addon payment is charged back, the buyer's bank takes it back from your Stripe account. You deal with it in Stripe, and you bear the amount and Stripe's dispute fee. The buyer loses the addon. Our fee for that sale is not automatically returned." },
+        { "p": "If a job payment is charged back after it was paid out to you, or we must refund a job client because the law requires it, you agree to pay that amount back. We may take it from later job payments. [RECOVERY OF PAID-OUT AMOUNTS AND CHARGEBACK FEES TO BE CONFIRMED]" }
       ]
     },
     {
       "h": "Payouts through Stripe",
       "blocks": [
-        { "p": "You are paid through Stripe. Before you can set a price or apply for paid work, you set up a Stripe account under [Account, Payouts](#/account/payouts). Stripe asks who you are and where to pay you. We never see your bank details." },
+        { "p": "You are paid through Stripe. Before you can set a price or apply for paid work, you set up your own Stripe account under [Account, Payouts](#/account/payouts). You choose your country, and Stripe asks who you are and where to pay you. We never see your bank details." },
         { "ul": [
           "Stripe's own terms apply to your Stripe account. You accept them with Stripe when you set it up.",
-          "Stripe decides whether your account can be paid and how fast money reaches your bank. We cannot speed that up.",
-          "If Stripe cannot pay you, for example because your account is not finished or is restricted, we cannot send your part until that is fixed. [WHAT HAPPENS TO MONEY THAT CANNOT BE PAID OUT]",
-          "Payouts are in US dollars. Stripe or your bank may convert them and charge for it."
+          "Stripe decides whether your account can take payments and how fast money reaches your bank. We cannot speed that up.",
+          "Some Stripe accounts can take card payments for addons but cannot receive job payments from us. The Payouts page says so. With such an account you can sell addons but cannot take paid jobs.",
+          "If Stripe cannot pay you, for example because your account is not finished or is restricted, we cannot send a job payment until that is fixed. [WHAT HAPPENS TO MONEY THAT CANNOT BE PAID OUT]",
+          "Buyers are charged in US dollars. If your Stripe account uses another currency, Stripe converts the money and may charge for it."
         ] }
       ]
     },

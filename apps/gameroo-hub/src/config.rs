@@ -92,6 +92,12 @@ pub struct Addons {
     /// US dollar is 1.5 of them). Payments are always in US dollars.
     #[serde(default)]
     pub rates: std::collections::BTreeMap<String, f64>,
+    /// The signing secret of the Stripe webhook for connected accounts
+    /// (`/v1/stripe/connect`). With it, a creator's addons are paid for on
+    /// their own Stripe account and the hub takes its fee from each payment.
+    /// Without it, every payment goes to the hub's account first.
+    #[serde(default)]
+    pub stripe_connect_secret: Option<String>,
     /// Where people write for help: shown on the site's contact page.
     #[serde(default)]
     pub support_email: Option<String>,
