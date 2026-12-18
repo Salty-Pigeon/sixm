@@ -146,7 +146,7 @@ pub const OFFER_DAYS: u64 = 5;
 pub const UNPAID_SECS: u64 = DAY;
 /// Prices, in US cents.
 pub const MIN_PRICE: i64 = 100;
-pub const MAX_ADDON_PRICE: i64 = 50_000;
+pub const MAX_ADDON_PRICE: i64 = 100_000;
 pub const MAX_JOB_PRICE: i64 = 500_000;
 pub const MAX_ADDONS: i64 = 20;
 pub const MAX_VERSIONS: i64 = 50;
@@ -1854,6 +1854,16 @@ mod tests {
         assert!(db.mk_taken_back("pi_1", None, true, 150).unwrap().unwrap().contains("chargeback"));
         assert!(db.mk_due(u64::MAX / 4).unwrap().is_empty());
         assert!(db.mk_file(&u[1], "addon", id).is_err());
+    }
+
+    #[test]
+    fn addon_prices_stop_at_one_thousand_us_dollars() {
+        let (db, u) = db("addon-limit");
+        let mut draft = json!({ "title": "Game pack", "summary": "Eight game modes.", "category": "gamemode", "price": 100_000 });
+        let saved = act(&db, &u[0], "addon.save", draft.clone(), 1).unwrap();
+        draft["id"] = saved.reply["id"].clone();
+        draft["price"] = json!(100_001);
+        assert_eq!(act(&db, &u[0], "addon.save", draft, 2).unwrap_err().field, Some("price"));
     }
 
     #[test]
