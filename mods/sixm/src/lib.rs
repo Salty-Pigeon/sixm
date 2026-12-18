@@ -118,6 +118,8 @@ mod microphones;
 mod ride;
 #[cfg(windows)]
 mod voice;
+#[cfg(windows)]
+mod voice_fx;
 #[cfg(not(windows))]
 mod voice {
     #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -127,6 +129,7 @@ mod voice {
         pub noise_suppression: bool,
         pub mic: u16,
         pub output: u16,
+        pub effects: bool,
     }
     pub fn badge() -> bool { false }
     pub const MIC_LEVELS: std::ops::RangeInclusive<u16> = 50..=150;
