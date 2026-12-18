@@ -152,33 +152,84 @@ function form(fields, button, send, extra, cls) {
     else if (f.type === "money") input = h("input", { id, type: "number", min: "0", step: "0.01", inputmode: "decimal", value: f.value ? (f.value / 100).toFixed(2) : "0", "aria-describedby": says });
     else if (f.type === "file") input = h("input", { id, type: "file", accept: f.accept, "aria-describedby": says });
     else input = h("input", { id, type: f.type || "text", value: f.value == null ? "" : f.value, autocomplete: f.auto || "off", "aria-describedby": says });
+    input.name = f.k;
+    if (f.placeholder) input.placeholder = f.placeholder;
+    if (f.need || f.min) input.required = true;
     inputs[f.k] = [input, f];
-    errs[f.k] = h("div", { class: "err", id: id + "-e", hidden: true });
-    return [h("label", { for: id }, f.label), input, f.hint && h("p", { class: "hint", id: id + "-h" }, f.hint), errs[f.k]];
+    const error = errs[f.k] = h("div", { class: "err", id: id + "-e", hidden: true, role: "alert" });
+    const count = f.max && h("span", { class: "counter" });
+    function update() {
+      error.hidden = true;
+      input.removeAttribute("aria-invalid");
+      if (count) {
+        const n = [...input.value.trim()].length;
+        count.textContent = n + " / " + f.max;
+        count.classList.toggle("over", n > f.max);
+      }
+    }
+    update();
+    input.addEventListener("input", update);
+    const label = h("label", { for: id }, f.label);
+    const reveal = f.type === "password" && h("button", { type: "button", class: "link reveal", "aria-controls": id, on: { click: () => {
+      input.type = input.type === "password" ? "text" : "password";
+      reveal.textContent = input.type === "password" ? "Show password" : "Hide password";
+    } } }, "Show password");
+    return h("div", { class: "field" + (f.half ? " half" : "") },
+      h("div", { class: "caption" }, label, count, reveal), input,
+      f.hint && h("p", { class: "hint", id: id + "-h" }, f.hint), error);
   });
-  const b = h("button", { type: "submit", class: cls || "" }, button);
+  function invalid(key, message) {
+    const input = inputs[key][0];
+    errs[key].textContent = message;
+    errs[key].hidden = false;
+    input.setAttribute("aria-invalid", "true");
+    return input;
+  }
+  const b = h("button", { type: "submit", class: cls || "", "aria-live": "polite" }, button);
   const el = h("form", { novalidate: true, on: { submit: async ev => {
     ev.preventDefault();
+    if (b.disabled) return;
     general.hidden = true;
-    for (const e of Object.values(errs)) e.hidden = true;
     const v = {};
+    let first;
     for (const [k, [input, f]] of Object.entries(inputs)) {
+      errs[k].hidden = true;
+      input.removeAttribute("aria-invalid");
       if (f.type === "file") v[k] = input.files[0] || null;
-      else if (f.type === "money") v[k] = Math.round(parseFloat(input.value || "0") * 100) || 0;
+      else if (f.type === "money") v[k] = Math.round(input.valueAsNumber * 100);
       else if (f.type === "number" || f.int) v[k] = parseInt(input.value, 10) || 0;
       else v[k] = input.value;
-      if (f.need && !v[k]) { errs[k].textContent = f.need; errs[k].hidden = false; input.focus(); return; }
+      let message;
+      const length = typeof v[k] === "string" ? [...v[k].trim()].length : 0;
+      if (f.need && !v[k]) message = f.need;
+      else if (f.type === "email" && input.validity.typeMismatch) message = "Enter a valid email address.";
+      else if (f.min && length < f.min) message = "Enter at least " + f.min + " characters.";
+      else if (f.max && length > f.max) message = "Use at most " + f.max + " characters.";
+      else if (f.type === "money" && (!Number.isFinite(v[k]) || !input.validity.valid)) message = "Enter a non-negative amount with up to two decimal places.";
+      else if (f.check) message = f.check(v[k]);
+      if (message) { invalid(k, message); first ||= input; }
     }
+    if (first) { first.focus(); return; }
     b.disabled = true;
+    el.setAttribute("aria-busy", "true");
+    // Keep the submit button visible to assistive technology as progress changes.
+    const lock = el.closest(".editor") ? [...el.querySelectorAll("input:enabled, select:enabled, textarea:enabled, button:enabled")] : [];
+    for (const control of lock) control.disabled = true;
+    b.textContent = "Working...";
     try { await send(v, t => { b.textContent = t; }); }
     catch (e) {
+      for (const control of lock) control.disabled = false;
       if (e.status === 401) return signedOut();
-      const at = e.field && errs[e.field] ? errs[e.field] : general;
-      at.textContent = e.message; at.hidden = false;
-      if (e.field && inputs[e.field]) inputs[e.field][0].focus();
+      if (Object.hasOwn(inputs, e.field)) invalid(e.field, e.message).focus();
+      else { general.textContent = e.message; general.hidden = false; }
     }
-    finally { b.disabled = false; b.textContent = button; }
-  } } }, rows, general, h("div", { class: "row" }, b, extra));
+    finally {
+      for (const control of lock) control.disabled = false;
+      b.disabled = false;
+      b.textContent = button;
+      el.removeAttribute("aria-busy");
+    }
+  } } }, rows, general, h("div", { class: "row actions" }, b, extra));
   return el;
 }
 // A button that does `f` and shows what went wrong beside it. `ask`: checked first.
@@ -214,8 +265,8 @@ function table(heads, rows, none) {
   if (!rows.length) return typeof none === "string" ? h("div", { class: "empty plain" }, none) : none;
   return h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, heads.map(x => h("th", { scope: "col" }, x || h("span", { class: "sr" }, "Actions"))))), h("tbody", {}, rows.map(r => h("tr", {}, r.map((c, i) => h("td", { "data-th": heads[i] || null }, c)))))));
 }
-function addonCard(a) {
-  return h("a", { class: "card", href: "#/addon/" + a.id },
+function addonCard(a, preview = false) {
+  return h(preview ? "article" : "a", { class: "card", href: preview ? null : "#/addon/" + a.id },
     h("div", { class: "pic c-" + a.category }, a.cover ? img(a.cover) : h("span", { class: "blank" }, icon(a.category, 44)),
       h("span", { class: "pill" + (a.price ? "" : " free") }, !a.price ? "Free" : rough(a.price) ? usd(a.price) + " · ≈ " + rough(a.price) : usd(a.price))),
     h("div", { class: "in" }, h("div", { class: "eyebrow" }, kind(a.category)), h("h3", {}, a.title), h("p", { class: "sum" }, a.summary),
@@ -255,7 +306,7 @@ PAGES[""] = async function () {
     list.removeAttribute("aria-busy");
     const n = r.addons.length;
     found.textContent = FILTER.q ? many(n, "result") + " for \"" + FILTER.q + "\"" : FILTER.category ? kind(FILTER.category, true) + " (" + n + ")" : on ? many(n, "addon") : "All addons (" + n + ")";
-    if (n) list.replaceChildren(...r.addons.map(addonCard));
+    if (n) list.replaceChildren(...r.addons.map(a => addonCard(a)));
     else if (on) list.replaceChildren(empty("search", "Nothing found", null, h("div", { class: "row", style: "justify-content:center" }, h("button", { type: "button", class: "ghost", on: { click: () => clear.click() } }, "Clear filters"), h("a", { class: "btn", href: "#/new-request" }, "Ask for an addon"))));
     else list.replaceChildren(empty("box", "No addons yet", null, h("a", { class: "btn", href: "#/edit/new" }, "List an addon")));
   }
@@ -369,7 +420,7 @@ PAGES.creator = async function (id) {
   const c = await get("creator", { id });
   return [h("div", { class: "who", style: "margin-bottom:8px" }, h("span", { class: "ava big", "aria-hidden": "true" }, (c.name || "?")[0].toUpperCase()), h("div", {}, h("h1", { class: "tight" }, c.name), h("p", { class: "dim tight" }, many(c.addons.length, "addon"), " · ", c.jobs_done, c.jobs_done === 1 ? " job done" : " jobs done"))),
     c.bio ? h("p", { class: "pre lead", style: "margin-top:16px" }, c.bio) : null,
-    h("h2", {}, "Addons"), c.addons.length ? h("div", { class: "grid" }, c.addons.map(addonCard)) : h("p", { class: "dim" }, "None yet."),
+    h("h2", {}, "Addons"), c.addons.length ? h("div", { class: "grid" }, c.addons.map(a => addonCard(a))) : h("p", { class: "dim" }, "None yet."),
     h("h2", {}, "Job reviews"), c.job_reviews.length ? c.job_reviews.map(x => h("div", { class: "box" }, h("div", { class: "row" }, h("b", {}, x.by), stars(x.rating), h("span", { class: "dim small right" }, x.title)), x.review ? h("p", { class: "pre", style: "margin:10px 0 0" }, x.review) : null)) : h("p", { class: "dim" }, "None yet.")];
 };
 
@@ -382,36 +433,219 @@ PAGES.sell = async function () {
       empty("box", "Nothing listed yet", null, h("a", { class: "btn", href: "#/edit/new" }, "List an addon")))];
 };
 
-PAGES.edit = async function (id) {
+// Preview local images without uploading them or allowing blob URLs in the page policy.
+function fileSelection(form, image) {
+  const input = form.elements.file;
+  const selected = h("div", { class: "selection", role: "status", hidden: true });
+  input.after(selected);
+  function clear() {
+    selected.hidden = true;
+    selected.replaceChildren();
+  }
+  form.addEventListener("reset", clear);
+  input.addEventListener("change", async () => {
+    clear();
+    const file = input.files[0];
+    if (!file) return;
+    selected.hidden = false;
+    selected.append(h("span", {}, file.name + " (" + size(file.size) + ")"),
+      h("button", { type: "button", class: "link", on: { click: () => {
+        input.value = "";
+        clear();
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.focus();
+      } } }, "Clear"));
+    if (!image || file.size > 2097152 || !["image/jpeg", "image/png", "image/webp"].includes(file.type)) return;
+    try {
+      const bitmap = await createImageBitmap(file);
+      if (input.files[0] === file) {
+        const scale = Math.min(240 / bitmap.width, 240 / bitmap.height);
+        const canvas = h("canvas", { width: Math.max(1, Math.round(bitmap.width * scale)), height: Math.max(1, Math.round(bitmap.height * scale)), "aria-label": "Selected image" });
+        canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        selected.prepend(canvas);
+      }
+      bitmap.close();
+    } catch (_) {
+      // Keep the normal file chooser when the browser cannot preview a file.
+    }
+  });
+}
+
+PAGES.edit = async function (id, section) {
   if (!need()) return [];
   const fresh = id === "new";
   const r = fresh ? null : await get("addon", { id });
-  const a = fresh ? { price: 0 } : r.addon;
-  if (!fresh && !r.mine.owner) throw new Error("That addon isn't yours.");
+  if (r && !r.mine.owner) throw new Error("That addon isn't yours.");
+  const a = fresh ? { price: 0, state: "draft", by: ME?.name || "Creator", got: 0 } : r.addon;
+  const preview = h("div", { class: "listing-preview" });
+  const notice = h("div", { class: "save-note", role: "status" });
+  const title = h("h1", {}, fresh ? "List an addon" : a.title);
+  const state = h("div", { class: "row" });
+  const visibility = h("div");
+  const tabs = h("div", { class: "editor-nav", role: "group", "aria-label": "Edit listing" });
+  const panels = {};
+  function show(key) {
+    if (!fresh && tabs.isConnected) history.replaceState(null, "", "#/edit/" + a.id + (key === "details" ? "" : "/" + key));
+    for (const [k, panel] of Object.entries(panels)) panel.hidden = k !== key;
+    for (const b of tabs.children) b.setAttribute("aria-pressed", String(b.value === key));
+  }
+  function panel(key, name, ...kids) {
+    panels[key] = h("section", { class: "editor-panel", "aria-label": name }, kids);
+    if (!fresh) tabs.append(h("button", { type: "button", value: key, on: { click: () => show(key) } }, name));
+  }
+  function status() {
+    state.replaceChildren(tag(a.state), r && r.versions.some(v => v.state === "pending") ? tag("pending") : "");
+    if (!a.version_id || a.state === "removed") return;
+    const hide = a.state === "live";
+    visibility.replaceChildren(doer(hide ? "Hide listing" : "Show listing", async () => {
+      await act("addon.state", { id: a.id, hidden: hide });
+      a.state = hide ? "hidden" : "live";
+      status();
+    }, "ghost sm", hide ? "Hide this listing from the marketplace? Existing owners keep access." : "Show this listing in the marketplace?", hide ? "Hide listing" : "Show listing"));
+  }
+  const priceHint = ME?.staff ? "Staff listings have no fee or payout." :
+    "You keep " + (100 - CFG.fee_percent) + "% of each sale.";
+  const freeHint = CFG.paid ? "No payout setup needed." : "Only free listings are available.";
   const details = form([
-    { k: "title", label: "Name", value: a.title },
-    { k: "summary", label: "One line about it", type: "textarea", rows: 2, value: a.summary, hint: "10 to 160 characters." },
-    { k: "category", label: "Category", type: "select", options: cats(false), value: a.category },
-    { k: "price", label: "Price in US dollars (0 is free)", type: "money", value: a.price, hint: CFG.paid ? ME && ME.staff ? "Staff listing: no fee, no payout." : "You get " + (100 - CFG.fee_percent) + "%." : "Paid addons aren't open yet." },
-    { k: "description", label: "Description", type: "textarea", rows: 10, value: a.description },
-  ], fresh ? "Save and continue" : "Save", async v => { const d = await act("addon.save", Object.assign({ id: fresh ? 0 : a.id }, v)); if (fresh) go("/edit/" + d.id); else render(); });
-  if (fresh) return [head("List an addon"), h("div", { class: "box", style: "max-width:700px" }, details),
-    h("p", { class: "small dim" }, h("a", { href: "#/help/selling" }, "Seller guide"), " · ", h("a", { href: "#/help/content-rules" }, "Content rules"))];
-  const pic = (kind, label) => form([{ k: "file", label, type: "file", accept: "image/png,image/jpeg,image/webp", need: "Choose a picture.", hint: "PNG, JPEG or WebP. 2 MB at most." }], "Upload", async v => { await upload(kind, { id: a.id }, v.file); render(); }, null, "ghost");
-  return [h("div", { class: "head" }, h("div", {}, h("h1", {}, a.title), h("p", { class: "tight" }, tag(a.state))), h("a", { class: "btn ghost", href: "#/addon/" + a.id }, "View page")),
-    a.state === "draft" ? h("div", { class: "note" }, "Draft. It goes live once staff approve its file.") : null,
+    { k: "title", label: "Addon name", value: a.title, min: 3, max: 80, placeholder: "e.g. Grid Start" },
+    { k: "category", label: "Category", half: true, type: "select", options: cats(false), value: a.category },
+    { k: "price", label: "Price (USD)", half: true, type: "money", value: a.price, hint: priceHint,
+      check: cents => pricing.value === "paid" && (cents < CFG.min_price || cents > CFG.max_addon_price) ? "Enter " + usd(CFG.min_price) + " to " + usd(CFG.max_addon_price) + "." : "" },
+    { k: "summary", label: "Short summary", type: "textarea", rows: 2, value: a.summary, min: 10, max: 160,
+      placeholder: "What can players do with your addon?", hint: "Shown on the marketplace card." },
+    { k: "description", label: "Description (optional)", type: "textarea", rows: 5, value: a.description, max: 8000,
+      placeholder: "Describe the features, requirements and installation steps." },
+  ], fresh ? "Save draft and continue" : "Save changes", async (v, say) => {
+    say("Saving...");
+    const d = await act("addon.save", { id: fresh ? 0 : a.id, ...v });
+    if (!details.isConnected) return;
+    delete details.dataset.dirty;
+    if (fresh) return go("/edit/" + d.id + "/pictures");
+    Object.assign(a, v);
+    title.textContent = v.title.trim();
+    document.title = title.textContent + " - " + NAME() + " Addons";
+    notice.textContent = "Changes saved";
+    updatePreview();
+  }, notice);
+  const fields = details.elements;
+  const amount = fields.price;
+  const pricing = h("select", { "aria-label": "Pricing" }, h("option", { value: "free" }, "Free"), h("option", { value: "paid", disabled: !CFG.paid }, "Paid"));
+  pricing.value = a.price ? "paid" : "free";
+  let lastPrice = a.price ? amount.value : "";
+  function setPricing() {
+    const free = pricing.value === "free";
+    if (free && amount.valueAsNumber > 0) lastPrice = amount.value;
+    amount.hidden = amount.disabled = free;
+    amount.value = free ? "0" : lastPrice;
+    const field = amount.closest(".field");
+    field.querySelector("label").htmlFor = free ? pricing.id : amount.id;
+    field.querySelector(".hint").textContent = free ? freeHint : priceHint + " " + usd(CFG.min_price) + " to " + usd(CFG.max_addon_price) + ".";
+    amount.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  amount.placeholder = "0.00";
+  pricing.id = amount.id + "-mode";
+  pricing.setAttribute("aria-describedby", amount.getAttribute("aria-describedby"));
+  amount.before(h("div", { class: "pricing" }, pricing));
+  pricing.parentNode.append(amount);
+  pricing.addEventListener("change", setPricing);
+  setPricing();
+  function updatePreview() {
+    preview.replaceChildren(addonCard({ ...a, title: fields.title.value.trim() || "Your addon name",
+      category: fields.category.value, summary: fields.summary.value.trim() || "Your short summary will appear here.",
+      price: Math.max(0, Math.round(amount.valueAsNumber * 100) || 0) }, true));
+  }
+  details.addEventListener("input", e => {
+    details.dataset.dirty = "true";
+    notice.textContent = "Unsaved changes";
+    if (e.target !== fields.description) updatePreview();
+  });
+  updatePreview();
+  panel("details", "Details", h("h2", {}, "Listing details"), details);
+
+  if (!fresh) {
+    const pictures = h("div", { class: "pictures" });
+    const versionHistory = h("div");
+    const feedback = h("p", { role: "status", class: "hint" });
+    pictures.addEventListener("input", () => { feedback.textContent = ""; });
+    const refresh = async () => {
+      const latest = await get("addon", { id: a.id });
+      Object.assign(a, latest.addon);
+      r.versions = latest.versions;
+      status();
+      updatePreview();
+    };
+    const pic = (key, label) => form([{ k: "file", label, type: "file", accept: "image/png,image/jpeg,image/webp",
+      need: "Choose a picture.", check: file => file.size > 2097152 ? "Choose a picture under 2 MB." : "" }],
+      key === "cover" ? "Upload cover" : "Add screenshot", async (v, say) => {
+        say("Uploading...");
+        await upload(key, { id: a.id }, v.file);
+        await refresh();
+        (key === "cover" ? coverForm : shotForm).reset();
+        drawPictures();
+        feedback.textContent = key === "cover" ? "Cover updated." : "Screenshot added.";
+      }, null, "ghost");
+    const coverForm = pic("cover", "Cover image");
+    const shotForm = pic("shot", "New screenshot");
+    fileSelection(coverForm, true);
+    fileSelection(shotForm, true);
+    function drawPictures() {
+      pictures.replaceChildren(h("div", { class: "cover-form" }, cover(a), coverForm),
+        h("h3", {}, "Screenshots (" + a.shots.length + " of 5)"),
+        h("div", { class: "shots" }, a.shots.map((sha, index) => h("div", {},
+          h("div", { class: "pic" }, img(sha)),
+          doer("Remove", async () => { await act("addon.shot.remove", { id: a.id, sha }); await refresh(); drawPictures(); feedback.textContent = "Screenshot removed."; },
+            "ghost sm", "Remove screenshot " + (index + 1) + "?", "Remove")))),
+        ...(a.shots.length < 5 ? [shotForm] : []));
+    }
+    drawPictures();
+    panel("pictures", "Pictures", h("h2", {}, "Pictures"),
+      h("p", { class: "dim" }, "Use PNG, JPEG or WebP up to 2 MB each. A 4:3 cover fits the card."), pictures, feedback,
+      h("button", { type: "button", class: "next", on: { click: () => { show("versions"); tabs.lastChild.focus(); } } }, "Continue to versions"));
+    function drawHistory() {
+      versionHistory.replaceChildren(...(r.versions.length ? [h("h3", {}, "Version history"),
+        table(["Version", "Added", "Size", "Status", ""], r.versions.map(v => [h("b", {}, v.version), when(v.created), size(v.size),
+          [tag(v.state), v.note ? h("div", { class: "small dim" }, v.note) : null], doer("Download", () => download("version", v.id), "ghost sm")]))] : []));
+    }
+    drawHistory();
+    const uploaded = h("p", { role: "status", class: "hint" });
+    const version = form([
+      { k: "file", label: "Addon ZIP", type: "file", accept: ".zip,application/zip", need: "Choose a ZIP file.", hint: limit(),
+        check: file => !/\.zip$/i.test(file.name) ? "Choose a .zip file." : !ME?.staff && file.size > CFG.max_file_mib * 1048576 ? limit() : "" },
+      { k: "version", label: "Version number", value: r.versions.length ? "" : "1.0.0", placeholder: "e.g. 1.1.0", need: "Enter a version number.",
+        check: value => !/^[A-Za-z0-9.+-]{1,20}$/.test(value) ? "Use up to 20 letters, numbers, dots, plus signs or dashes." : "" },
+      { k: "notes", label: "Release notes (optional)", type: "textarea", rows: 3, max: 2000, placeholder: "What's new in this version?" },
+    ], "Upload for review", async (v, say) => {
+      if (r.versions.some(x => x.state === "pending") && !await sure("Replace the version waiting for review?", "Replace version")) return;
+      await sendZip("version", { id: a.id, version: v.version, notes: v.notes }, v.file, say);
+      uploaded.textContent = "Version " + v.version + " uploaded for review.";
+      version.reset();
+      version.elements.version.value = "";
+      version.elements.notes.dispatchEvent(new Event("input"));
+      delete version.dataset.dirty;
+      await refresh();
+      drawHistory();
+    });
+    fileSelection(version, false);
+    version.addEventListener("input", e => {
+      if (e.target !== version.elements.file) version.dataset.dirty = "true";
+      if (e.isTrusted) uploaded.textContent = "";
+    });
+    panel("versions", "Versions", h("h2", {}, "Upload a version"),
+      h("p", { class: "dim" }, "Staff review each ZIP before it becomes available."), version, uploaded, versionHistory);
+  }
+  status();
+  show(Object.hasOwn(panels, section) ? section : "details");
+  return h("div", { class: "editor" },
+    h("a", { class: "back-link", href: "#/sell" }, "← Your addons"),
+    h("div", { class: "head" }, h("div", {}, title, fresh ? h("p", { class: "dim" }, "Save a draft, add pictures and submit a ZIP for review.") : state),
+      fresh ? null : [visibility, h("a", { class: "btn ghost sm", href: "#/addon/" + a.id }, "View listing")]),
+    !fresh && a.state === "draft" ? h("p", { class: "dim" }, "Draft saved. Pictures are optional. Submit a ZIP under Versions for staff review.") : null,
     a.state === "removed" ? h("div", { class: "err" }, "Staff removed this addon. ", a.note) : null,
-    h("h2", {}, "File"), table(["Version", "Added", "Size", "Status", ""], r.versions.map(v => [h("b", {}, v.version), when(v.created), size(v.size), [tag(v.state), v.note ? h("div", { class: "small dim" }, v.note) : null], doer("Download", () => download("version", v.id), "ghost sm")]), "No file yet."),
-    h("div", { class: "box", style: "max-width:700px" }, h("h3", {}, r.versions.length ? "Upload a new version" : "Upload the file"), form([{ k: "file", label: "The addon, as a .zip", type: "file", accept: ".zip,application/zip", need: "Choose the .zip file.", hint: limit() },
-      { k: "version", label: "Version", value: r.versions.length ? "" : "1.0.0", need: "Give it a version, like 1.0.0." }, { k: "notes", label: "What changed", type: "textarea", rows: 3 }],
-      "Upload version", async (v, say) => { await sendZip("version", { id: a.id, version: v.version, notes: v.notes }, v.file, say); render(); })),
-    h("h2", {}, "Pictures"), a.cover || a.shots.length ? h("div", { class: "grid", style: "margin-bottom:16px;grid-template-columns:repeat(auto-fill,minmax(150px,200px))" }, a.cover ? h("div", { class: "card" }, h("div", { class: "pic", style: "aspect-ratio:4/3" }, img(a.cover)), h("div", { class: "in small dim" }, "Cover")) : null,
-      a.shots.map(s => h("div", { class: "card" }, h("div", { class: "pic", style: "aspect-ratio:4/3" }, img(s)), h("div", { class: "in" }, doer("Remove", async () => { await act("addon.shot.remove", { id: a.id, sha: s }); render(); }, "ghost sm"))))) : null,
-    h("div", { class: "row top", style: "gap:16px" }, h("div", { class: "box grow", style: "min-width:260px" }, pic("cover", "Cover picture")), a.shots.length < 5 ? h("div", { class: "box grow", style: "min-width:260px" }, pic("shot", "Add a screenshot (" + a.shots.length + " of 5)")) : null),
-    h("h2", {}, "Details"), h("div", { class: "box", style: "max-width:700px" }, details),
-    a.version_id && a.state !== "removed" ? [h("h2", {}, "Visibility"), a.state === "hidden"
-      ? doer("Show it again", async () => { await act("addon.state", { id: a.id, hidden: false }); render(); })
-      : doer("Hide from the marketplace", async () => { await act("addon.state", { id: a.id, hidden: true }); render(); }, "ghost"), ] : null];
+    h("div", { class: "workspace" }, h("div", { class: "editor-body" }, fresh ? null : tabs, Object.values(panels)),
+      h("aside", {}, h("h2", {}, "Listing preview"), preview,
+        h("p", { class: "hint" }, fresh ? "Add your cover after saving the draft." : "Preview includes unsaved details."),
+        h("div", { class: "guidance" }, h("a", { href: "#/help/selling", target: "_blank", rel: "noopener" }, "Seller guide"),
+          h("a", { href: "#/help/content-rules", target: "_blank", rel: "noopener" }, "Content rules")))));
 };
 
 PAGES.requests = async function () {
@@ -433,12 +667,12 @@ PAGES.requests = async function () {
 
 PAGES["new-request"] = async function () {
   if (!need()) return [];
-  return [head("Ask for an addon"), h("div", { class: "box", style: "max-width:700px" }, form([
-    { k: "title", label: "What do you want made?" },
+  return h("div", { class: "request-editor" }, head("Ask for an addon", "Tell creators what you need so they can suggest a price and timeline."), h("div", { class: "box" }, form([
+    { k: "title", label: "What do you want made?", min: 5, max: 100, placeholder: "e.g. A night racing map" },
     { k: "category", label: "Category", type: "select", options: cats(false) },
     { k: "budget", label: "Your budget in US dollars (0 if unpaid)", type: "money", hint: CFG.paid ? null : "Paid jobs aren't open yet." },
-    { k: "body", label: "Describe it", type: "textarea", rows: 10 },
-  ], "Post request", async v => { const d = await act("request.save", v); go("/request/" + d.id); }))];
+    { k: "body", label: "Project details", type: "textarea", rows: 6, min: 20, max: 6000, placeholder: "Outline the features, requirements and what you need delivered." },
+  ], "Post request", async v => { const d = await act("request.save", v); go("/request/" + d.id); })));
 };
 
 PAGES.request = async function (id) {
@@ -610,7 +844,7 @@ PAGES.signin = async function (tab) {
   const FORMS = {
     in: () => ["Sign in", form([{ k: "login", label: "Email or name", auto: "username", need: "Enter your email or name." }, { k: "password", label: "Password", type: "password", auto: "current-password", need: "Enter your password." }], "Sign in",
       async v => done(await post("/v1/auth/login", { login: v.login, password: v.password, label: "Addons site" })), null, "wide"), CFG.email ? swap("Forgot your password?", "lost") : null],
-    new: () => ["New account", form([{ k: "display_name", label: "Name", auto: "nickname" }, { k: "email", label: "Email", type: "email", auto: "email" }, { k: "password", label: "Password", type: "password", auto: "new-password", hint: "At least 10 characters." }], "Create account",
+    new: () => ["New account", form([{ k: "display_name", label: "Name", auto: "nickname", need: "Enter a display name." }, { k: "email", label: "Email", type: "email", auto: "email", need: "Enter your email." }, { k: "password", label: "Password", type: "password", auto: "new-password", need: "Enter a password.", check: value => [...value].length < 10 ? "Use at least 10 characters." : "", hint: "At least 10 characters." }], "Create account",
       async v => done(await post("/v1/auth/register", { display_name: v.display_name, email: v.email, password: v.password, label: "Addons site" })), null, "wide"),
       CFG.legal ? h("p", { class: "hint" }, "By creating an account you agree to the ", h("a", { href: "#/help/terms" }, "terms"), " and the ", h("a", { href: "#/help/privacy" }, "privacy policy"), ".") : null],
     lost: () => ["Reset password", form([{ k: "email", label: "Email", type: "email", auto: "email", need: "Enter your email." }], "Send reset link",
@@ -713,7 +947,7 @@ function frame(page) {
   document.getElementById("nav").replaceChildren(...links.map(l => h("a", { href: "#/" + l[0], class: at === l[0] ? "on" : "", "aria-current": at === l[0] ? "page" : null }, l[1])));
   const side = [];
   const codes = ["USD"].concat(Object.keys(CFG.rates || {}));
-  if (codes.length > 1) { const s = h("select", { "aria-label": "Show prices in", on: { change: () => { CUR = s.value; localStorage.setItem("gr-cur", CUR); render(true).then(() => { const n = document.querySelector("#side select"); if (n) n.focus(); }); } } }, codes.map(c => h("option", { value: c }, c))); s.value = codes.includes(CUR) ? CUR : "USD"; side.push(s); }
+  if (codes.length > 1 && page !== "edit") { const s = h("select", { "aria-label": "Show prices in", on: { change: () => { CUR = s.value; localStorage.setItem("gr-cur", CUR); render(true).then(() => { const n = document.querySelector("#side select"); if (n) n.focus(); }); } } }, codes.map(c => h("option", { value: c }, c))); s.value = codes.includes(CUR) ? CUR : "USD"; side.push(s); }
   if (ME) side.push(h("a", { class: "me", href: "#/account", title: "Your account" }, h("span", { class: "ava", "aria-hidden": "true" }, (ME.name || "?")[0].toUpperCase()), h("span", {}, ME.name)),
     h("button", { type: "button", class: "ghost sm", on: { click: async () => { try { await api("POST", "/v1/auth/logout", {}); } catch (_) {} localStorage.removeItem(KEY); ME = null; go("/"); } } }, "Sign out"));
   else if (page !== "signin") side.push(h("a", { class: "btn sm", href: "#/signin", on: { click: () => sessionStorage.setItem("gr-after", location.hash) } }, "Sign in"));
@@ -758,7 +992,17 @@ async function render(quiet) {
   }
   first = false;
 }
-window.addEventListener("hashchange", () => render());
+const unsaved = () => document.querySelector(".editor form[data-dirty], .editor form[aria-busy], .editor .selection:not([hidden])");
+window.addEventListener("beforeunload", event => {
+  if (unsaved()) { event.preventDefault(); event.returnValue = true; }
+});
+window.addEventListener("hashchange", event => {
+  if (ME && unsaved() && !window.confirm("Leave the editor? Unsaved changes and uploads in progress may be lost.")) {
+    history.replaceState(null, "", event.oldURL);
+    return;
+  }
+  render();
+});
 (async () => {
   const main = document.getElementById("main"), q = document.getElementById("q");
   document.getElementById("skip").addEventListener("click", ev => { ev.preventDefault(); main.focus(); });

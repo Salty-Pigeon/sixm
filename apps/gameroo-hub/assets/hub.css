@@ -66,24 +66,24 @@ button,input,.seg,.avatar,.minis div{border-radius:10px}
 .pitch .lead{margin:0 0 22px;color:var(--text);font-size:22px}
 .card{background:var(--s1);border:1px solid var(--line);padding:24px}
 .seg{display:grid;grid-template-columns:1fr 1fr;background:var(--bg);border:1px solid var(--line);padding:3px;margin-bottom:22px}
-.seg button{background:none;border:0;padding:10px 0;color:var(--mute);font:inherit;font-size:15px;text-transform:uppercase;letter-spacing:1px;cursor:pointer}
+.seg button{background:none;border:0;min-height:44px;padding:6px;color:var(--dim);font:inherit;font-weight:600;font-size:14px;cursor:pointer}
 .seg button:hover{color:var(--text)}
-.seg button.on{background:var(--accent);color:var(--bg);font-weight:700}
-.card h3{margin:0 0 18px;font-size:22px;text-transform:uppercase;letter-spacing:1px}
-form{display:grid;gap:16px}
+.seg button.on{background:var(--s2);color:var(--text);box-shadow:inset 0 -2px var(--accent);font-weight:700}
+.card h3{margin:0 0 18px;font-size:22px}
+form{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
 .field{display:grid;gap:6px}
 .lrow{display:flex;justify-content:space-between;align-items:baseline}
-label{font-size:12px;text-transform:uppercase;letter-spacing:1.5px;color:var(--dim)}
-.peek{background:none;border:0;padding:0;color:var(--mute);font:inherit;font-size:12px;text-transform:uppercase;letter-spacing:1px;cursor:pointer}
+label{font-size:14px;font-weight:700;color:var(--text)}
+.peek{background:none;border:0;min-height:28px;padding:0 4px;color:var(--accent);font:inherit;font-size:13px;font-weight:600;cursor:pointer}
 .peek:hover{color:var(--accent)}
-input{width:100%;height:46px;padding:0 14px;background:var(--bg);border:1px solid var(--line2);color:var(--text);font:inherit;font-size:17px}
+input{width:100%;min-width:0;height:46px;padding:0 14px;background:#0b0d10;border:1px solid #525a6b;color:var(--text);font:inherit;font-size:16px}
 input::placeholder{color:var(--mute)}
-input:hover{border-color:var(--line2)}
+input:hover{border-color:var(--mute)}
 input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
 .hint{font-size:13px;color:var(--mute);margin:0;line-height:1.35}
-button.go{height:50px;margin-top:4px;background:var(--accent);color:var(--bg);border:0;font:inherit;font-weight:700;font-size:17px;text-transform:uppercase;letter-spacing:1.5px;cursor:pointer}
+button.go{height:50px;margin-top:4px;background:var(--accent);color:var(--bg);border:0;font:inherit;font-weight:700;font-size:17px;cursor:pointer}
 button.go:hover{background:#ffd84d}
-button.ghost{height:42px;padding:0 18px;background:transparent;color:var(--text);border:1px solid var(--line2);font:inherit;font-size:14px;text-transform:uppercase;letter-spacing:1px;cursor:pointer}
+button.ghost{height:42px;padding:0 12px;background:transparent;color:var(--text);border:1px solid var(--line2);font:inherit;font-size:14px;cursor:pointer}
 button.ghost:hover{border-color:var(--accent)}
 button.ghost.danger:hover{border-color:#ff6b6b;color:#ff6b6b}
 button:disabled{opacity:.5;cursor:default}
