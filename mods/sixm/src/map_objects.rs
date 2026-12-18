@@ -28,6 +28,8 @@ use larp_mod_api::{Args, Guid, Mod, Vector3, game};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+mod scenery;
+
 /// The most entries of one resource, as the server allows them, and of all resources.
 const PER_RESOURCE: usize = sixm_script::content::MAX_MAP_ENTRIES;
 const ALL: usize = 131_072;
@@ -93,6 +95,7 @@ pub(crate) struct HideSpec {
     pub model: u64,
     pub pos: [f32; 3],
     pub radius: f32,
+    pub entity: bool,
 }
 
 struct Hide {
@@ -142,6 +145,7 @@ struct Entry {
 struct Placer {
     entries: Vec<Entry>,
     hides: Vec<Hide>,
+    scenery: scenery::Objects,
     /// The (owner, generation) pairs whose entries and hides go at the next looks.
     leaving: Vec<(String, u64)>,
     /// Requests given up on (timed out, or their entry retired): an object that turns up for one
@@ -256,6 +260,7 @@ pub(crate) fn parse(text: &str) -> Option<(Vec<Spec>, Vec<HideSpec>)> {
     let mut hides = Vec::new();
     for h in list("hide")? {
         hides.push(HideSpec {
+            entity: false,
             model: model(h)?,
             pos: three(h.get("pos"), 100_000.0)?,
             radius: num(h.get("radius")?).filter(|r| (0.1..=25.0).contains(r))? as f32,
@@ -354,6 +359,14 @@ pub(crate) fn script_hide(owner: &str, key: u32, spec: Option<HideSpec>) -> bool
     with(|p| change_hide(p, owner, key, spec))
 }
 
+pub(crate) fn remember_scenery(m: &Mod, g: Guid, model: u64, pos: [f32; 3]) -> bool {
+    if !scenery::eligible(m, g, model, pos) {
+        return false;
+    }
+    with(|p| p.scenery.remember(g, model, pos));
+    true
+}
+
 pub(crate) fn clear_script_hides(owner: &str) {
     with(|p| {
         p.hides.retain_mut(|h| {
@@ -383,6 +396,7 @@ pub fn clear(m: &Mod) {
         let models = open.clone().map(|e| e.spec.model).collect();
         let mut late = std::mem::take(&mut p.late);
         late.extend(open.filter(|e| matches!(e.state, State::Asked(_))).map(|e| (e.spec, now)));
+        p.scenery.restore_unused(m, &[]);
         *p = Placer { late, ..Placer::default() };
         (g, h, models)
     });
@@ -404,6 +418,9 @@ fn hide(m: &Mod, h: &HideSpec) {
 }
 
 fn unhide(m: &Mod, h: &HideSpec) {
+    if h.entity {
+        return; // Restored once the last preview or saved hide releases the object.
+    }
     m.call(n::REMOVE_MODEL_HIDE, &Args::new().vector(v3(h.pos)).float(h.radius).u64(h.model).int(0));
 }
 
@@ -568,6 +585,7 @@ fn look(m: &Mod, p: &mut Placer, now: Instant) {
         let near = me.is_some_and(|me| dist(h.spec.pos, me) <= h.spec.radius + HIDE_RANGE);
         match hide_step(h.made, near, now) {
             HideStep::Nothing => continue,
+            HideStep::Apply | HideStep::Refresh if h.spec.entity => p.scenery.apply(m, h.spec),
             HideStep::Apply => hide(m, &h.spec),
             HideStep::Refresh => {
                 unhide(m, &h.spec);
@@ -584,6 +602,7 @@ fn look(m: &Mod, p: &mut Placer, now: Instant) {
         budget -= 1;
     }
     p.hide_from = if count == 0 { 0 } else { (p.hide_from + looked) % count };
+    p.scenery.restore_unused(m, &p.hides);
     // Leaving entries: their objects go, a few a look.
     if !p.leaving.is_empty() {
         let leaving = std::mem::take(&mut p.leaving);
@@ -793,7 +812,7 @@ mod tests {
     #[test]
     fn script_hides_are_keyed_per_resource() {
         let mut p = Placer::default();
-        let s = HideSpec { pos: [1.0; 3], model: 1, radius: 0.15 };
+        let s = HideSpec { pos: [1.0; 3], model: 1, radius: 0.15, entity: false };
         for owner in ["a", "a", "b"] {
             assert!(change_hide(&mut p, owner, 1, Some(s)));
         }
@@ -812,7 +831,7 @@ mod tests {
     fn a_map_file_is_read_as_the_server_checks_it() {
         let (objects, hides) = parse(ONE).unwrap();
         assert_eq!(objects, vec![Spec { model: 0x29d3_6e39_2298_8b3d, pos: [10.0, 20.0, 30.0], rotation: [0.0, 0.0, 90.0], solid: true, frozen: true, distance: 150.0 }]);
-        assert_eq!(hides, vec![HideSpec { model: 0x2222_2222_2222_2222, pos: [1.0, 2.0, 3.0], radius: 1.0 }]);
+        assert_eq!(hides, vec![HideSpec { model: 0x2222_2222_2222_2222, pos: [1.0, 2.0, 3.0], radius: 1.0, entity: false }]);
         assert_eq!(parse(r#"{"version":1,"hide":[]}"#), Some((vec![], vec![])));
         assert_eq!(parse(r#"{"version":1}"#), Some((vec![], vec![])));
         for bad in [

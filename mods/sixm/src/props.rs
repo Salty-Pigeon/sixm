@@ -941,6 +941,7 @@ fn pick_part(parts: &[crate::map_parts::Part], model: Option<u64>, object: bool)
 
 struct WorldPart {
     model: u64,
+    entity: bool,
     hit: [f32; 3],
     hide: [f32; 3],
     pos: [f32; 3],
@@ -960,9 +961,19 @@ fn world_part(m: &Mod, owner: &str, max: f32) -> Result<WorldPart, &'static str>
         .filter(|p| crate::map_parts::dist(*p, hit.at) <= 300.0);
     // The collision surface and the map geometry can disagree. Retry at
     // the sampled object's pivot, keeping the actual ray hit for picking.
-    let (part, hide) = resolve_part(hit.at, hit.model, origin, object, crate::map_parts::near)?;
+    let (model, hide, pos, entity) = match resolve_part(hit.at, hit.model, origin, object, crate::map_parts::near) {
+        Ok((part, hide)) => (part.model, hide, origin.or(part.pos).unwrap_or(hit.at), false),
+        Err("no_part") if object => {
+            let (Some(model), Some(pos)) = (hit.model, origin) else { return Err("no_part") };
+            if !crate::map_objects::remember_scenery(m, hit.entity, model, pos) {
+                return Err("protected");
+            }
+            (model, pos, pos, true)
+        }
+        Err(reason) => return Err(reason),
+    };
     let rot = hit.model.and_then(|_| world::rotation(m, hit.entity));
-    Ok(WorldPart { model: part.model, hit: hit.at, hide, pos: origin.or(part.pos).unwrap_or(hit.at), rot })
+    Ok(WorldPart { model, entity, hit: hit.at, hide, pos, rot })
 }
 
 fn resolve_part(
@@ -1522,6 +1533,7 @@ pub fn register(vm: &sixm_script::Vm, m: &Mod, owner: &str) -> Result<(), String
         };
         let t = lua.create_table()?;
         t.set("model", format!("{:016x}", part.model))?;
+        t.set("entity", part.entity)?;
         t.set("hit", lua.create_sequence_from(part.hit)?)?;
         t.set("hide", lua.create_sequence_from(part.hide)?)?;
         t.set("pos", lua.create_sequence_from(part.pos)?)?;
@@ -1531,12 +1543,12 @@ pub fn register(vm: &sixm_script::Vm, m: &Mod, owner: &str) -> Result<(), String
         t.into_lua_multi(lua)
     })?;
     let o = owner.to_owned();
-    vm.function("props", "world_hide", move |_, (id, hex, pos): (f64, Option<String>, Option<[f32; 3]>)| {
+    vm.function("props", "world_hide", move |_, (id, hex, pos, entity): (f64, Option<String>, Option<[f32; 3]>, Option<bool>)| {
         let Some(key) = prop_id(id) else { return Ok(false) };
         let spec = match (hex, pos) {
             (None, None) => None,
             (Some(hex), Some(pos)) if pos.iter().all(|v| v.is_finite() && v.abs() <= LIMIT as f32) => {
-                Some(crate::map_objects::HideSpec { model: model_arg(&hex)?, pos, radius: HIDE_RADIUS })
+                Some(crate::map_objects::HideSpec { model: model_arg(&hex)?, pos, radius: HIDE_RADIUS, entity: entity.unwrap_or(false) })
             }
             _ => return Ok(false),
         };
