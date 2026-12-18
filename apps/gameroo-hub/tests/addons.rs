@@ -169,6 +169,8 @@ fn start_with(name: &str, stripe: &str, paid: bool, virustotal: Option<&str>) ->
             virustotal_key: virustotal.map(|_| "vtkey".to_owned()),
             virustotal_api: virustotal.unwrap_or("http://127.0.0.1:9").to_owned(),
             rates: [("AUD".to_owned(), 1.5)].into_iter().collect(),
+            support_email: Some("help@addons.example".to_owned()),
+            legal: false,
         }),
     };
     Hub { url: format!("http://{}", serve::spawn(config).unwrap()), data }
@@ -285,6 +287,13 @@ fn an_addon_is_sold_refunded_and_a_job_is_paid_out() {
     assert!(s == 200 && String::from_utf8_lossy(&page).contains("/addons.js"), "the marketplace's address shows the marketplace");
     assert!(!String::from_utf8_lossy(&hub.send("GET", "/", None, &[], b"").1).contains("/addons.js"), "the hub's own page is untouched");
     assert_eq!(hub.send("GET", "/addons.js", None, &[], b"").0, 200);
+    // The site's own typefaces and help pages.
+    let (s, font) = hub.send("GET", "/addons-font/sora.woff2", None, &[], b"");
+    assert!(s == 200 && font.starts_with(b"wOF2"));
+    assert_eq!(hub.send("GET", "/addons-font/other.woff2", None, &[], b"").0, 404);
+    let (s, faq) = hub.get("/addons-doc/faq", None);
+    assert!(s == 200 && faq["topics"].is_array());
+    assert_eq!(hub.send("GET", "/addons-doc/nothing", None, &[], b"").0, 404);
     let (s, config) = hub.get("/v1/market/config", None);
     assert_eq!((s, config["paid"].as_bool(), config["fee_percent"].as_i64(), config["rates"]["AUD"].as_f64()), (200, Some(true), Some(10), Some(1.5)));
 
@@ -429,6 +438,9 @@ fn nothing_can_be_charged_while_payments_are_off_and_free_addons_still_work() {
     assert!(hub.act("file.ticket", &warden, json!({ "kind": "version", "id": version })).1["ticket"].is_string(), "one version is still by link");
     assert_eq!(hub.act("addon.state", &maker, json!({ "id": addon, "hidden": true })).0, 200);
     assert_eq!(hub.send("GET", &url, None, &[], b"").0, 404, "hidden: no longer public");
+    // Whoever has it still sees its page (a refund is asked for there); nobody else does.
+    assert_eq!(hub.get(&format!("/v1/market/addon?id={addon}"), Some(&buyer)).1["addon"]["state"], "hidden");
+    assert_eq!(hub.get(&format!("/v1/market/addon?id={addon}"), None).0, 404);
     assert_eq!(hub.act("addon.state", &maker, json!({ "id": addon, "hidden": false })).0, 200);
     assert_eq!(hub.act("addon.report", &buyer, json!({ "id": addon, "reason": "It steals admin rights." })).0, 200);
     assert_eq!(hub.get("/v1/market/staff", Some(&warden)).1["reports"].as_array().unwrap().len(), 1);

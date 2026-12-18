@@ -367,7 +367,7 @@ fn account_section(open: bool, email: bool) -> String {
 pub fn secured(mut r: Response, ping: &[String]) -> Response {
     let connect: String = ping.iter().map(|o| format!(" {o}")).collect();
     let policy = format!(
-        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'{connect}; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'{connect}; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     );
     let h = r.headers_mut();
     if let Ok(v) = HeaderValue::from_str(&policy) {

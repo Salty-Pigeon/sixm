@@ -1,0 +1,83 @@
+{
+  "title": "Content rules",
+  "intro": "What you may and may not list on {name} Addons, what happens when a listing breaks the rules, and how to report one. The rules apply to free and paid addons, and to work delivered for a job.",
+  "sections": [
+    {
+      "h": "What you may list",
+      "blocks": [
+        { "p": "You may list addons for {name} game servers: gamemodes, maps, vehicles, weapons, scripts, UI, tools and similar work." },
+        { "ul": [
+          "You made it, or you have the right to share it. If you sell it, you have the right to sell it.",
+          "It does what the listing says, and nothing the listing leaves out.",
+          "It is one .zip file that a server owner can open and read before running it."
+        ] },
+        { "p": "If your addon uses other people's work under a licence, follow that licence and credit them in the description." }
+      ]
+    },
+    {
+      "h": "What you may not list",
+      "blocks": [
+        { "ul": [
+          "Malware, or anything that harms a server or its players. This includes backdoors, hidden remote access, code that steals accounts, keys or data, code that damages or deletes files, and code that secretly gives someone control of a server.",
+          "Hidden behaviour. An addon must not do things the listing does not mention, such as contacting outside servers or downloading and running more code.",
+          "Stolen, leaked or re-sold work. Do not list someone else's addon, a leaked paid addon, or a copy of another listing, without the author's permission.",
+          "Game files or assets you have no right to share. Do not include the game's own files, or models, sounds, music, logos or other material taken from somewhere you have no licence for.",
+          "Misleading listings. The name, description, pictures and price must match what is in the zip. Do not use pictures of features that are not there, or pass off someone else's name as your own.",
+          "Illegal content. Nothing that is against the law where {name} operates or where you live.",
+          "Payment outside the site. Do not use a listing, a review, an application or a dispute to ask for payment by another route, or put a paywall, licence key sale or donation demand inside an addon sold or given away here."
+        ] },
+        { "note": "Paying outside the site also removes your protection. Refunds, held payments and staff decisions only cover payments made here." }
+      ]
+    },
+    {
+      "h": "Honest reviews and requests",
+      "blocks": [
+        { "p": "The same standards apply to everything you write on the site." },
+        { "ul": [
+          "Reviews must be about the addon and your own experience of it.",
+          "Requests on the request board must ask for work that these rules allow.",
+          "Do not post threats, harassment or other people's private details."
+        ] }
+      ]
+    },
+    {
+      "h": "How the rules are checked",
+      "blocks": [
+        { "p": "Every version of an addon waits for staff approval, the first upload and every update. Until it is approved, only its creator and staff can download it." },
+        { "p": "Work delivered for a job is not checked by staff first. It goes straight from the creator to the client." },
+        { "p": "Approval is not a guarantee. Read what an addon does before you run it on your server, and report anything that looks wrong." }
+      ]
+    },
+    {
+      "h": "What happens when a listing breaks the rules",
+      "blocks": [
+        { "ul": [
+          "Staff can refuse a version. It never becomes public. The creator gets an email with the reason and can upload a fixed version.",
+          "Staff can remove a listing. It can no longer be seen, bought or downloaded, including by people who already had it. The creator gets an email with the reason.",
+          "Staff decide refund requests and disputes that the two sides can't settle. Their decision is final."
+        ] },
+        { "p": "If you bought an addon that turns out to break the rules, you can ask for a refund within {refund_days} days of buying. Go to [Account, Purchases](#/account/purchases), open the addon and press Ask for a refund. You can still do this after staff have removed the addon. More is in [Refunds and disputes](#/help/refunds)." },
+        { "p": "A creator who thinks a decision was a mistake can [contact support](#/help/contact). Staff can put a removed listing back." }
+      ]
+    },
+    {
+      "h": "Report a listing",
+      "blocks": [
+        { "ol": [
+          "[Sign in](#/signin) and open the addon's page.",
+          "Press Report this addon. It is at the right, under the creator's box.",
+          "Say what is wrong with it, in at least 10 characters. Be specific: name the file, the behaviour you saw, or the original work it was copied from.",
+          "Press Report to staff."
+        ] },
+        { "p": "Staff look at every report. You can have one open report per addon. Reports go only to staff, not to the creator." },
+        { "p": "If your own work was listed without your permission, report the listing and say where the original can be found. For anything a report can't cover, see [Contact support](#/help/contact)." }
+      ]
+    },
+    {
+      "h": "Not affiliated",
+      "blocks": [
+        { "p": "{name} is not affiliated with Rockstar Games or Take-Two Interactive. Addons are made by members of the community, who are responsible for what they list." }
+      ]
+    }
+  ]
+}

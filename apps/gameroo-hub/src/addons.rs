@@ -707,6 +707,33 @@ pub async fn script() -> Response {
     r
 }
 
+/// `GET /addons-font/{name}`: the site's two typefaces (see `assets/fonts/NOTICE.md`).
+pub async fn font(UrlPath(name): UrlPath<String>) -> Response {
+    let bytes: &'static [u8] = match name.as_str() {
+        "sora.woff2" => include_bytes!("../assets/fonts/sora-latin.woff2"),
+        "manrope.woff2" => include_bytes!("../assets/fonts/manrope-latin.woff2"),
+        _ => return error(StatusCode::NOT_FOUND, "no such font"),
+    };
+    let mut r = bytes.into_response();
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("font/woff2"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=2592000"));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    r
+}
+
+/// `GET /addons-doc/{slug}`: one help or policy page, as the JSON the site's
+/// script draws (`content/addons/`).
+pub async fn doc(UrlPath(slug): UrlPath<String>) -> Response {
+    let Some(text) = crate::addons_page::doc(&slug) else { return error(StatusCode::NOT_FOUND, "no such page") };
+    let mut r = text.into_response();
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    r
+}
+
 /// `GET /v1/market/{what}`.
 pub async fn read(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, UrlPath(what): UrlPath<String>, uri: Uri) -> Response {
     if let Err(r) = hub.admit(peer, &headers, Class::Read) {
@@ -721,7 +748,8 @@ pub async fn read(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<So
         return reply(
             StatusCode::OK,
             json!({ "name": hub.config.name, "fee_percent": r.fee_percent, "paid": r.paid, "rates": site.rates, "categories": CATEGORIES, "max_file_mib": site.max_file_mib, "email": hub.config.email.is_some(),
-                "scans": site.virustotal_key.is_some(), "registration_open": hub.config.registration_open, "refund_days": crate::market::REFUND_DAYS, "release_days": crate::market::RELEASE_DAYS, "answer_days": crate::market::ANSWER_DAYS,
+                "scans": site.virustotal_key.is_some(), "registration_open": hub.config.registration_open, "refund_days": crate::market::REFUND_DAYS, "release_days": crate::market::RELEASE_DAYS, "answer_days": crate::market::ANSWER_DAYS, "offer_days": crate::market::OFFER_DAYS,
+                "support_email": site.support_email, "legal": site.legal,
                 "min_price": crate::market::MIN_PRICE, "max_addon_price": crate::market::MAX_ADDON_PRICE, "max_job_price": crate::market::MAX_JOB_PRICE }),
         );
     }

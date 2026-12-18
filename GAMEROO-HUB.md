@@ -288,7 +288,7 @@ Setting it up in Postmark: verify the sender's domain (its DKIM and Return-Path 
 
 With an `[addons]` table in `hub.toml`, the hub is also an addons marketplace: a site where people list addons (gamemodes, maps, vehicles, scripts) free or for a price, and where people ask for an addon to be made and creators apply for the job. It uses the hub's accounts. Without the table every route below answers `404`.
 
-The site is one page (`/addons`, and `/` for requests that come to the `[addons]` address). Its script draws everything from the routes below and puts what people wrote on the page as text, never as HTML.
+The site is one page (`/addons`, and `/` for requests that come to the `[addons]` address). Its script draws everything from the routes below and puts what people wrote on the page as text, never as HTML. Its style and script are `apps/gameroo-hub/assets/addons/`, its two typefaces `assets/fonts/` (see the notice there), and the words of its help pages `content/addons/` (one JSON file a page: text, lists and notes, with `{tokens}` the script fills from this hub's settings). The help pages are at `#/help`. The terms, privacy and seller agreement pages are drafts: only staff see them until `legal = true`. The contact page shows `support_email`.
 
 How it works:
 
@@ -308,6 +308,7 @@ While `paid` is off (the default) every price must be 0 and Stripe is never call
 | Route | What it does |
 |---|---|
 | `GET /addons`, `GET /addons.js` | The site and its script |
+| `GET /addons-font/{name}`, `GET /addons-doc/{slug}` | The site's typefaces, and one help page as JSON |
 | `GET /v1/market/config` | `{fee_percent, paid, rates, categories, max_file_mib, scans, ...}` |
 | `GET /v1/market/{what}?id=...` | `addons` (`q`, `category`, `price`, `sort`), `addon`, `creator`, `requests`, `request`: public. `me`, `job`, `dispute`: signed in, and only for who it concerns. `staff`: staff |
 | `POST /v1/market/{action}` | Signed in. `addon.save`, `addon.state`, `addon.get`, `addon.review`, `addon.reply`, `addon.report`, `addon.refund`, `addon.shot.remove`, `bio.save`, `request.save`, `request.close`, `apply`, `application.withdraw`, `application.accept`, `job.pay`, `job.cancel`, `job.release`, `job.review`, `job.dispute`, `dispute.message`, `dispute.offer`, `dispute.accept`, `dispute.escalate`, `dispute.withdraw`, `payouts.connect`, `payouts.refresh`, `upload.begin`, `upload.state`, `file.ticket`; staff: `staff.version`, `staff.addon`, `staff.report`, `staff.decide`, `staff.rescan`, `staff.tick`. An action that needs paying answers `{url}`: Stripe's page |
@@ -544,6 +545,8 @@ paid = false                             # true: addons and jobs may cost money 
 max_file_mib = 50                        # the biggest addon or delivery a creator may send (staff: any size)
 reserve_gib = 50                         # disk always left free: unapproved files make way for it
 # virustotal_key = "..."                 # scan every uploaded version, for staff to see
+# support_email = "help@example.org"   # shown on the site's contact page
+# legal = true                           # show the terms, privacy and seller agreement to everyone
 
 [addons.rates]                   # rough rates for showing prices in other currencies
 AUD = 1.5                                # one US dollar is 1.5 of them; payments stay in US dollars

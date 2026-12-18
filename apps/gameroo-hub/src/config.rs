@@ -92,6 +92,13 @@ pub struct Addons {
     /// US dollar is 1.5 of them). Payments are always in US dollars.
     #[serde(default)]
     pub rates: std::collections::BTreeMap<String, f64>,
+    /// Where people write for help: shown on the site's contact page.
+    #[serde(default)]
+    pub support_email: Option<String>,
+    /// Whether everyone sees the terms, privacy and seller agreement pages.
+    /// Until then only staff do, to read the drafts.
+    #[serde(default)]
+    pub legal: bool,
 }
 
 fn default_fee() -> u32 {
@@ -315,6 +322,10 @@ impl Config {
             a.virustotal_api = a.virustotal_api.trim().trim_end_matches('/').to_owned();
             if a.virustotal_key.as_ref().is_some_and(|k| !k.bytes().all(|b| b.is_ascii_alphanumeric())) {
                 return Err("addons.virustotal_key: not a VirusTotal API key".into());
+            }
+            a.support_email = a.support_email.take().map(|e| e.trim().to_owned()).filter(|e| !e.is_empty());
+            if a.support_email.as_ref().is_some_and(|e| gameroo_channel::account::check_email(e).is_err()) {
+                return Err("addons.support_email: an email address".into());
             }
             if a.paid && self.supporter.is_none() {
                 return Err("addons.paid: needs the [supporter] table (its Stripe keys and webhook)".into());
