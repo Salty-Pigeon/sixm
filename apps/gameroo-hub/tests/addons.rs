@@ -315,7 +315,10 @@ impl Hub {
         let (s, b) = self.send("POST", "/v1/auth/register", None, &[("Content-Type", "application/json".to_owned())], body.to_string().as_bytes());
         let v: Value = serde_json::from_slice(&b).unwrap();
         assert_eq!(s, 201, "{v}");
-        (v["token"].as_str().unwrap().to_owned(), v["user"]["id"].as_i64().unwrap())
+        let id = v["user"]["id"].as_i64().unwrap();
+        rusqlite::Connection::open(accounts::db_path(&self.data)).unwrap()
+            .execute("INSERT INTO mk_discord VALUES (?1, ?2, '', 0, 0, 1)", rusqlite::params![id, id.to_string()]).unwrap();
+        (v["token"].as_str().unwrap().to_owned(), id)
     }
 
     /// A paid checkout, told as Stripe tells it.

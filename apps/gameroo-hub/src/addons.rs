@@ -30,6 +30,8 @@
 //! that first takes the files of versions still waiting (their scans stay),
 //! and is refused if that isn't enough. Approved files are never removed.
 
+mod discord;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -905,6 +907,7 @@ pub async fn read(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<So
 
 fn run(hub: &Hub, a: &Accounts, me: &User, action: &str, v: &Value) -> Result<Value, Fail> {
     match action {
+        "discord.start" | "discord.check" => return discord::verify(a, me, action, v),
         "payouts.connect" => return connect(hub, a, me),
         "payouts.refresh" => return refresh(hub, a, me),
         "upload.begin" => return begin(hub, a, me, v),

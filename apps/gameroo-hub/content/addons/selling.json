@@ -6,6 +6,7 @@
       "h": "Before you start",
       "blocks": [
         { "p": "You sell with your {name} account, the same one you use in the launcher. Listing is free. You can have up to 20 addons listed." },
+        { "p": "Before publishing or applying for work, [verify Discord](#/account/discord). Send your one-time code privately to the GameRoo bot and select Check my message within 15 minutes. Each Discord account can verify one seller. You can save drafts before verification." },
         { "p": "Read the [content rules](#/help/content-rules) first. Staff check every version against them before it goes public." },
         { "note": "To charge for an addon or take a paid job, set up payouts first under [Account, Payouts](#/account/payouts). Free addons need no payout setup." }
       ]

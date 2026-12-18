@@ -139,6 +139,11 @@ const MIGRATIONS: &[&str] = &[
     crate::market::SCHEMA_DIRECT,
     // 13: addons paid for in crypto, and creators' crypto payouts.
     crate::market::SCHEMA_CRYPTO,
+    // 14: a verified Discord identity can belong to one seller only.
+    "CREATE TABLE mk_discord (user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        discord_id TEXT NOT NULL, code TEXT NOT NULL, expires INTEGER NOT NULL,
+        checked INTEGER NOT NULL DEFAULT 0, verified INTEGER NOT NULL DEFAULT 0);
+     CREATE UNIQUE INDEX mk_discord_verified ON mk_discord(discord_id) WHERE verified > 0;",
 ];
 
 /// A tier is earned every this many levels.
