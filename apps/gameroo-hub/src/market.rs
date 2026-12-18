@@ -642,7 +642,7 @@ impl Db {
                 }
                 a["shots"] = serde_json::from_str(s(&a, "shots")).unwrap_or_else(|_| json!([]));
                 let versions = self.mk_all(
-                    "SELECT id, version, notes, size, name, state, note, created FROM mk_versions WHERE addon_id = ?1 AND (?2 = 1 OR state = 'live') ORDER BY id DESC",
+                    "SELECT id, version, notes, size, name, state, note, created FROM mk_versions WHERE addon_id = ?1 AND state != 'removed' AND (?2 = 1 OR state = 'live') ORDER BY id DESC",
                     params![id, (owner || is_staff) as i64],
                 )?;
                 let reviews = self.mk_all(
@@ -823,6 +823,21 @@ impl Db {
                 let state = if v["hidden"].as_bool() == Some(true) { "hidden" } else { self.require_discord(me.id)?; "live" };
                 self.mk_run("UPDATE mk_addons SET state = ?2, updated = ?3 WHERE id = ?1", params![id, state, now])?;
                 ok(json!({ "ok": true, "state": state }))
+            }
+            "addon.version.remove" => {
+                let addon = self.mk_own_addon(me, id)?;
+                let version = n(v, "version_id");
+                if addon["version_id"].is_null() || version == n(&addon, "version_id") {
+                    return Err(no(409, "Keep the current version until a newer one is approved."));
+                }
+                // Keep a record for staff. The normal file sweep preserves shared ZIPs.
+                if self.mk_run(
+                    "UPDATE mk_versions SET state = 'removed' WHERE id = ?1 AND addon_id = ?2 AND state = 'live'",
+                    params![version, id],
+                )? != 1 {
+                    return Err(no(409, "Only an older approved version of this addon can be removed."));
+                }
+                ok(json!({ "ok": true }))
             }
             "addon.shot.remove" => {
                 let a = self.mk_own_addon(me, id)?;
@@ -1317,6 +1332,9 @@ impl Db {
                     self.mk_one("SELECT v.addon_id, v.sha256, v.name, v.state, a.user_id, a.state AS addon_state FROM mk_versions v JOIN mk_addons a ON a.id = v.addon_id WHERE v.id = ?1", [id])?
                 }
                 .ok_or_else(gone)?;
+                if s(&ver, "state") == "removed" {
+                    return Err(gone());
+                }
                 let insider = n(&ver, "user_id") == me.id || staff(me);
                 let buyer = s(&ver, "state") == "live" && s(&ver, "addon_state") != "removed" && self.mk_owns(me.id, n(&ver, "addon_id"))?;
                 if !insider && !buyer {
@@ -1341,7 +1359,7 @@ impl Db {
         if self.mk_int("SELECT COUNT(*) FROM mk_versions WHERE addon_id = ?1 AND version = ?2 AND state IN ('pending', 'live')", params![addon, version])? > 0 {
             return Err(Fail::new(409, Some("version"), "This addon has that version already: raise the number."));
         }
-        if self.mk_int("SELECT COUNT(*) FROM mk_versions WHERE addon_id = ?1", [addon])? >= MAX_VERSIONS {
+        if self.mk_int("SELECT COUNT(*) FROM mk_versions WHERE addon_id = ?1 AND state != 'removed'", [addon])? >= MAX_VERSIONS {
             return Err(no(409, "This addon has too many versions."));
         }
         Ok(())
@@ -1702,6 +1720,38 @@ mod tests {
         assert!(db.mk_file(&u[1], "addon", id).is_err(), "nothing to download before approval");
         act(db, &u[2], "staff.version", json!({ "id": ver, "approve": true }), 12).unwrap();
         id
+    }
+
+    #[test]
+    fn only_the_owner_can_remove_an_older_approved_version() {
+        let (db, u) = db("remove-version");
+        let id = addon(&db, &u, 0);
+        let old = n(&db.mk_addon(id).unwrap(), "version_id");
+        let remove = |user: usize, addon: i64, version: i64| {
+            act(&db, &u[user], "addon.version.remove", json!({"id":addon, "version_id":version}), 20)
+        };
+        act(&db, &u[1], "addon.get", json!({"id":id}), 13).unwrap();
+        let new = db.mk_new_version(&u[0], id, "2", "", &"b".repeat(64), 200, "new.zip", 14).unwrap();
+        assert!(remove(0, id, old).is_err());
+        assert!(remove(0, id, new).is_err());
+        act(&db, &u[2], "staff.version", json!({"id":new, "approve":true}), 15).unwrap();
+        assert!(remove(0, id, new).is_err());
+        assert_eq!(remove(1, id, old).unwrap_err().status, 403);
+        assert!(remove(2, id, old).is_err());
+        let other = addon(&db, &u, 0);
+        assert!(remove(0, other, old).is_err());
+        assert!(db.mk_file(&u[1], "version", old).is_ok());
+        remove(0, id, old).unwrap();
+        assert!(remove(0, id, old).is_err());
+        let q = HashMap::from([("id".to_owned(), id.to_string())]);
+        for user in &u {
+            assert_eq!(db.mk_file(user, "version", old).unwrap_err().status, 404);
+            let page = db.mk_read(Some(user), "addon", &q).unwrap();
+            assert_eq!(page["versions"].as_array().unwrap().len(), 1);
+            assert_eq!(page["versions"][0]["id"], new);
+        }
+        assert_eq!(db.mk_file(&u[1], "addon", id).unwrap().1, "new.zip");
+        assert!(db.mk_used().unwrap().contains(&"a".repeat(64)), "another listing uses the old ZIP");
     }
 
     #[test]
