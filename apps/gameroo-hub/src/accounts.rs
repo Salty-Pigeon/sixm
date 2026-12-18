@@ -135,6 +135,8 @@ const MIGRATIONS: &[&str] = &[
     crate::market::SCHEMA_UPLOADS,
     // 11: addon payments are paid out at once, the waiting ones too.
     crate::market::SCHEMA_INSTANT,
+    // 12: addons are paid for on the creator's own Stripe account.
+    crate::market::SCHEMA_DIRECT,
 ];
 
 /// A tier is earned every this many levels.

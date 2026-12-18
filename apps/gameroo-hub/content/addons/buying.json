@@ -36,7 +36,7 @@
         ] },
         { "note": "The addon becomes yours only when Stripe confirms the payment. The page checks every few seconds and updates by itself." },
         { "p": "All payments are in US dollars. If you choose another currency in the menu at the top of the site, the amount shown is a rough conversion. Your bank decides the exact amount in your own currency." },
-        { "p": "{name} never sees your card number. Stripe takes the payment and tells {name} when the money has arrived." }
+        { "p": "{name} never sees your card number. For a creator's addon, you pay the creator directly, on the creator's own Stripe account. Stripe tells {name} when the payment has gone through." }
       ]
     },
     {
@@ -90,7 +90,7 @@
           "Say what is wrong with it, in at least 10 characters, and press Report to staff."
         ] },
         { "p": "Staff look at every report and can remove a listing. A removed addon can no longer be downloaded." },
-        { "note": "A report alone does not refund you, and addons have no automatic refund window. If you paid for the addon, also [contact support](#/help/contact). Staff can refund a payment by hand. If staff remove the addon, you can still open its page from [Account, Purchases](#/account/purchases)." }
+        { "note": "A report alone does not refund you. A refund on a creator's addon comes from the creator, not from {name}. If you paid for the addon, also [contact support](#/help/contact). Staff pass it to the creator. More is in [Refunds and disputes](#/help/refunds). If staff remove the addon, you can still open its page from [Account, Purchases](#/account/purchases)." }
       ]
     }
   ]

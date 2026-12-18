@@ -367,7 +367,7 @@ PAGES.sell = async function () {
   if (!need()) return [];
   const me = await get("me");
   return [head("Your addons", CFG.paid ? ME && ME.staff ? "Staff listings: no fee, no payout." : "You keep " + (100 - CFG.fee_percent) + "% of each sale." : "Free addons only for now.", h("a", { class: "btn ghost", href: "#/help/selling" }, "Seller guide"), h("a", { class: "btn", href: "#/edit/new" }, "List an addon")),
-    CFG.paid && !me.creator.ready && !(ME && ME.staff) ? h("div", { class: "note" }, "To charge for addons or take paid jobs, ", h("a", { href: "#/account/payouts" }, "set up payouts"), " first.") : null,
+    CFG.paid && !(CFG.direct ? me.creator.sells : me.creator.ready) && !(ME && ME.staff) ? h("div", { class: "note" }, "To charge for addons or take paid jobs, ", h("a", { href: "#/account/payouts" }, "set up payouts"), " first.") : null,
     table(["Addon", "Price", "Status", "Downloads", ""], me.addons.map(a => [h("a", { href: "#/addon/" + a.id }, h("b", {}, a.title)), money(a.price), h("span", { class: "row", style: "gap:6px" }, tag(a.state), a.pending ? tag("pending") : null), a.got, h("a", { class: "btn ghost sm", href: "#/edit/" + a.id }, "Edit")]),
       empty("box", "Nothing listed yet", null, h("a", { class: "btn", href: "#/edit/new" }, "List an addon")))];
 };
@@ -534,11 +534,13 @@ PAGES.account = async function (tab) {
   if (tab === "disputes") out.push(table(["About", "Amount", "You are", "Status", ""], me.disputes.map(d => [h("b", {}, d.title || "(gone)"), usd(d.amount), d.opener_id === me.id ? "Asking" : "Answering", tag(d.state), h("a", { class: "btn ghost sm", href: "#/dispute/" + d.id }, "Open")]), "No disputes."));
   if (tab === "payouts") {
     const box = h("div", { class: "box", "aria-live": "polite" }, h("p", { class: "dim" }, "Checking..."));
-    out.push(h("p", { class: "dim", style: "max-width:68ch" }, CFG.paid ? "Paid through Stripe, to your bank." : "Payments aren't open yet."), box,
+    out.push(h("p", { class: "dim", style: "max-width:68ch" }, CFG.paid ? (CFG.direct ? "Buyers pay your own Stripe account." : "Paid through Stripe, to your bank.") : "Payments aren't open yet."), box,
       h("h2", {}, "About you"), h("div", { class: "box", style: "max-width:700px" }, form([{ k: "bio", label: "Shown on your creator page", type: "textarea", rows: 4, value: me.creator.bio }], "Save", async v => { await act("bio.save", v); render(); })));
     if (CFG.paid) act("payouts.refresh").then(s => {
       const start = label => doer(label, async () => { const d = await act("payouts.connect"); location.href = d.url; });
-      if (s.ready) box.replaceChildren(h("div", { class: "row" }, tag("live"), h("b", {}, "Payouts are set up.")), );
+      const dash = () => h("a", { class: "btn ghost sm", href: "https://dashboard.stripe.com/", target: "_blank", rel: "noopener" }, "Open Stripe");
+      if (s.ready && (s.sells || !CFG.direct)) box.replaceChildren(h("div", { class: "row" }, tag("live"), h("b", {}, "Payouts are set up."), CFG.direct ? dash() : null));
+      else if (CFG.direct && s.sells) box.replaceChildren(h("div", { class: "row" }, tag("live"), h("b", {}, "You can sell addons."), dash()), h("p", { class: "dim" }, "Paid jobs aren't open to your Stripe account yet."));
       else if (s.account) box.replaceChildren(h("p", {}, s.details_submitted ? "Stripe is still checking your details. This can take a day or two." : "Stripe needs a few more details before it can pay you."), start("Continue with Stripe"));
       else box.replaceChildren(start("Set up payouts"));
     }).catch(e => box.replaceChildren(h("div", { class: "err" }, e.message)));

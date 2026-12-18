@@ -50,7 +50,7 @@ fn fake_stripe() -> (String, Arc<Mutex<Vec<String>>>) {
             } else if line.starts_with("POST /v1/accounts") {
                 json!({ "id": "acct_maker" })
             } else if line.starts_with("GET /v1/accounts/acct_maker") {
-                json!({ "id": "acct_maker", "payouts_enabled": true, "details_submitted": true, "capabilities": { "transfers": "active" } })
+                json!({ "id": "acct_maker", "payouts_enabled": true, "charges_enabled": true, "details_submitted": true, "capabilities": { "transfers": "active", "card_payments": "active" } })
             } else if line.starts_with("GET /v1/payment_intents/") {
                 json!({ "id": "pi", "latest_charge": "ch_test_1" })
             } else if line.starts_with("POST /v1/transfers") {
@@ -128,11 +128,12 @@ struct Hub {
 }
 
 fn start(name: &str, stripe: &str, paid: bool) -> Hub {
-    start_with(name, stripe, paid, None)
+    start_with(name, stripe, paid, None, None)
 }
 
 /// `virustotal`: a stand-in for it, when versions are to be scanned.
-fn start_with(name: &str, stripe: &str, paid: bool, virustotal: Option<&str>) -> Hub {
+/// `connect`: the secret of the webhook for creators' own Stripe accounts.
+fn start_with(name: &str, stripe: &str, paid: bool, virustotal: Option<&str>, connect: Option<&str>) -> Hub {
     let dir = std::env::temp_dir().join(format!("gameroo-addons-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let data = dir.join("data");
@@ -171,6 +172,7 @@ fn start_with(name: &str, stripe: &str, paid: bool, virustotal: Option<&str>) ->
             rates: [("AUD".to_owned(), 1.5)].into_iter().collect(),
             support_email: Some("help@addons.example".to_owned()),
             legal: false,
+            stripe_connect_secret: connect.map(str::to_owned),
         }),
     };
     Hub { url: format!("http://{}", serve::spawn(config).unwrap()), data }
@@ -254,6 +256,15 @@ impl Hub {
         self.send("POST", "/v1/stripe/webhook", None, &[("Stripe-Signature", format!("t={t},v1={sig}")), ("Content-Type", "application/json".to_owned())], body.as_bytes()).0
     }
 
+    /// An event from a creator's own Stripe account, signed with `secret`.
+    fn connect(&self, secret: &str, account: &str, kind: &str, object: Value) -> u16 {
+        let body = json!({ "type": kind, "account": account, "data": { "object": object } }).to_string();
+        let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
+        let sig: String = ring::hmac::sign(&key, format!("{t}.{body}").as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        self.send("POST", "/v1/stripe/connect", None, &[("Stripe-Signature", format!("t={t},v1={sig}")), ("Content-Type", "application/json".to_owned())], body.as_bytes()).0
+    }
+
     fn make_admin(&self, id: i64) {
         let db = accounts::Db::open(&accounts::db_path(&self.data)).unwrap();
         db.set_role(id, accounts::Role::Admin, 1).unwrap();
@@ -271,6 +282,94 @@ const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]
 /// The calls the stand-in got whose first line starts with `line`.
 fn calls(seen: &Arc<Mutex<Vec<String>>>, line: &str) -> Vec<String> {
     seen.lock().unwrap().iter().filter(|c| c.starts_with(line)).cloned().collect()
+}
+
+/// A paid session for `addon`, as Stripe tells it.
+fn session(checkout: &str, payment: &str, user: i64, addon: i64, amount: i64) -> Value {
+    json!({ "id": checkout, "payment_intent": payment, "payment_status": "paid", "amount_total": amount, "currency": "usd",
+        "metadata": { "kind": "gameroo-addon", "user": user.to_string(), "ref": addon.to_string(), "amount": amount.to_string() } })
+}
+
+#[test]
+fn a_creator_sells_an_addon_on_their_own_stripe_account() {
+    const CONNECT: &str = "whsec_connect_secret";
+    let (stripe, seen) = fake_stripe();
+    let hub = start_with("direct", &stripe, true, None, Some(CONNECT));
+    let (maker, _) = hub.register("Maker");
+    let (buyer, buyer_id) = hub.register("Buyer");
+    let (other, other_id) = hub.register("Other");
+    let (warden, warden_id) = hub.register("Warden");
+    hub.make_admin(warden_id);
+    assert_eq!(hub.get("/v1/market/config", None).1["direct"], true);
+    let list = |who: &str, title: &str| {
+        let (s, made) = hub.act("addon.save", who, json!({ "title": title, "summary": "Ten tuned drift cars.", "description": "", "category": "vehicle", "price": 500 }));
+        assert_eq!(s, 200, "{made}");
+        let addon = made["id"].as_i64().unwrap();
+        let (s, v) = hub.zip(who, json!({ "kind": "version", "id": addon, "version": "1.0.0", "name": "pack.zip", "notes": "First" }), &zip(1));
+        assert_eq!(s, 200, "{v}");
+        assert_eq!(hub.act("staff.version", &warden, json!({ "id": v["version"], "approve": true })).0, 200);
+        addon
+    };
+
+    // The creator's account takes the payments itself.
+    assert_eq!(hub.act("addon.save", &maker, json!({ "title": "Drift pack", "summary": "Ten tuned drift cars.", "description": "", "category": "vehicle", "price": 500 })).1["field"], "price");
+    assert_eq!(hub.act("payouts.connect", &maker, json!({})).0, 200);
+    let status = hub.act("payouts.refresh", &maker, json!({})).1;
+    assert_eq!((status["sells"].as_bool(), status["ready"].as_bool()), (Some(true), Some(true)));
+    let addon = list(&maker, "Drift pack");
+
+    // The checkout is made on the creator's account, with the hub's fee in it.
+    let (s, pay) = hub.act("addon.get", &buyer, json!({ "id": addon }));
+    assert_eq!(s, 200, "{pay}");
+    let asked = calls(&seen, "POST /v1/checkout/sessions").pop().unwrap();
+    assert!(asked.to_ascii_lowercase().contains("stripe-account: acct_maker"), "{asked}");
+    assert!(asked.contains("payment_intent_data%5Bapplication_fee_amount%5D=50") && !asked.contains("transfer_group"), "{asked}");
+
+    // Only Stripe's word counts, and only from the creator's own account.
+    let file = format!("/v1/market/file/addon/{addon}");
+    assert_eq!(hub.connect("whsec_wrong", "acct_maker", "checkout.session.completed", session("cs_x", "pi_x", buyer_id, addon, 500)), 400);
+    assert_eq!(hub.connect(CONNECT, "acct_thief", "checkout.session.completed", session("cs_t", "pi_t", buyer_id, addon, 500)), 200);
+    assert_eq!(hub.send("GET", &file, Some(&buyer), &[], b"").0, 403, "paid to someone else's account: nothing is given");
+    assert_eq!(hub.connect(CONNECT, "acct_maker", "checkout.session.completed", session("cs_d", "pi_d", buyer_id, addon, 500)), 200);
+    assert_eq!(hub.connect(CONNECT, "acct_maker", "checkout.session.completed", session("cs_d", "pi_d", buyer_id, addon, 500)), 200, "told twice");
+    assert_eq!(hub.send("GET", &file, Some(&buyer), &[], b"").0, 200);
+    let me = hub.get("/v1/market/me", Some(&buyer)).1;
+    assert_eq!((me["purchases"].as_array().unwrap().len(), me["purchases"][0]["state"].as_str()), (1, Some("released")));
+    let seller = hub.get("/v1/market/me", Some(&maker)).1;
+    assert_eq!((seller["creator"]["pending"].as_i64(), seller["creator"]["paid_out"].as_i64()), (Some(0), Some(450)));
+    assert!(calls(&seen, "POST /v1/transfers").is_empty(), "the hub never held it");
+
+    // The creator refunds it from their Stripe account: the buyer loses the addon, and the hub gives its fee back.
+    let charge = json!({ "id": "ch_d", "payment_intent": "pi_d", "refunded": true, "application_fee": "fee_d" });
+    assert_eq!(hub.connect(CONNECT, "acct_thief", "charge.refunded", charge.clone()), 200);
+    assert_eq!(hub.send("GET", &file, Some(&buyer), &[], b"").0, 200, "another account's refund changes nothing");
+    assert_eq!(hub.connect(CONNECT, "acct_maker", "charge.refunded", charge.clone()), 200);
+    assert_eq!(hub.connect(CONNECT, "acct_maker", "charge.refunded", charge), 200);
+    assert_eq!(hub.send("GET", &file, Some(&buyer), &[], b"").0, 403);
+    assert_eq!(hub.get("/v1/market/me", Some(&buyer)).1["purchases"][0]["state"], "refunded");
+    assert_eq!(calls(&seen, "POST /v1/application_fees/fee_d/refunds").len(), 1);
+    assert_eq!(hub.get("/v1/market/me", Some(&maker)).1["creator"]["paid_out"], 0);
+
+    // A chargeback takes it back too.
+    assert_eq!(hub.connect(CONNECT, "acct_maker", "checkout.session.completed", session("cs_e", "pi_e", other_id, addon, 500)), 200);
+    assert_eq!(hub.send("GET", &file, Some(&other), &[], b"").0, 200);
+    assert_eq!(hub.connect(CONNECT, "acct_maker", "charge.dispute.created", json!({ "id": "dp_e", "payment_intent": "pi_e" })), 200);
+    assert_eq!(hub.send("GET", &file, Some(&other), &[], b"").0, 403);
+    assert_eq!(hub.get("/v1/market/me", Some(&other)).1["purchases"][0]["state"], "chargeback");
+
+    // Stripe says the account can't take payments any more: nobody is sent to pay.
+    assert_eq!(hub.connect(CONNECT, "acct_maker", "account.updated", json!({ "id": "acct_maker", "charges_enabled": false, "payouts_enabled": true, "capabilities": { "transfers": "active", "card_payments": "inactive" } })), 200);
+    assert_eq!(hub.act("addon.get", &buyer, json!({ "id": addon })).0, 409);
+
+    // A staff listing is still paid to the hub's own account.
+    let ours = list(&warden, "Hub pack");
+    let before = calls(&seen, "POST /v1/checkout/sessions").len();
+    assert_eq!(hub.act("addon.get", &buyer, json!({ "id": ours })).0, 200);
+    let asked = calls(&seen, "POST /v1/checkout/sessions");
+    assert_eq!(asked.len(), before + 1);
+    assert!(!asked[before].to_ascii_lowercase().contains("stripe-account") && !asked[before].contains("application_fee_amount"));
+    assert_eq!(hub.paid("gameroo-addon", "cs_o", "pi_o", buyer_id, ours, 500, 500), 200);
+    assert_eq!(hub.send("GET", &format!("/v1/market/file/addon/{ours}"), Some(&buyer), &[], b"").0, 200);
 }
 
 #[test]
@@ -302,7 +401,7 @@ fn an_addon_is_sold_and_paid_out_and_a_job_is_paid_out() {
     assert_eq!(hub.act("addon.save", &maker, draft.clone()).1["field"], "price");
     assert_eq!(hub.act("payouts.connect", &maker, json!({})).1["url"], "https://connect.stripe.example/setup/acct_maker");
     assert_eq!(hub.act("payouts.refresh", &maker, json!({})).1["ready"], true);
-    assert!(calls(&seen, "POST /v1/accounts ")[0].contains("capabilities%5Btransfers%5D%5Brequested%5D=true"));
+    assert!(calls(&seen, "POST /v1/accounts ")[0].contains("controller%5Bstripe_dashboard%5D%5Btype%5D=full"));
     let (s, made) = hub.act("addon.save", &maker, draft);
     assert_eq!(s, 200, "{made}");
     let addon = made["id"].as_i64().unwrap();
@@ -449,7 +548,7 @@ fn nothing_can_be_charged_while_payments_are_off_and_free_addons_still_work() {
 fn zips_come_in_pieces_staff_send_any_size_and_see_the_scan() {
     let (stripe, _) = fake_stripe();
     let (vt, sent) = fake_virustotal();
-    let hub = start_with("pieces", &stripe, false, Some(&vt));
+    let hub = start_with("pieces", &stripe, false, Some(&vt), None);
     let ((maker, _), (other, _), (warden, warden_id)) = (hub.register("Maker"), hub.register("Other"), hub.register("Warden"));
     hub.make_admin(warden_id);
     assert_eq!(hub.get("/v1/market/config", None).1["scans"], true);

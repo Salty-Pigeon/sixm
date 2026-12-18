@@ -5,6 +5,7 @@
 //!   GET  /v1/market/config            fee, categories, display rates
 //!   GET  /v1/market/{what}?id=…       addons, addon, creator, requests, request,
 //!                                     me, job, dispute, staff
+//!   POST /v1/stripe/connect           Stripe's events from creators' accounts
 //!   POST /v1/market/{action}          a change (`Db::mk_act`), or payouts.connect,
 //!                                     payouts.refresh, staff.tick
 //!                                     upload.begin, upload.state, file.ticket,
@@ -126,6 +127,7 @@ fn rules(hub: &Hub) -> Rules {
     Rules {
         fee_percent: a.map_or(0, |a| a.fee_percent as i64),
         paid: a.is_some_and(|a| a.paid) && hub.config.supporter.is_some(),
+        direct: a.is_some_and(|a| a.stripe_connect_secret.is_some()),
         max_bytes: a.map_or(0, |a| a.max_file_mib << 20),
         free: hub.market.as_ref().and_then(|m| free_bytes(&m.dir)),
         reserve_bytes: a.map_or(0, |a| a.reserve_gib << 30),
@@ -190,6 +192,11 @@ fn zip_name(name: &str) -> Option<String> {
 /// One call to Stripe's API: its answer. `form` given: a POST. The key is a
 /// secret, so errors say only what Stripe answered.
 fn stripe(s: &Supporter, path: &str, form: Option<&[(&str, String)]>, idempotency: Option<&str>) -> Result<Value, String> {
+    stripe_on(s, None, path, form, idempotency)
+}
+
+/// The same, on a creator's own Stripe account when `account` is given.
+fn stripe_on(s: &Supporter, account: Option<&str>, path: &str, form: Option<&[(&str, String)]>, idempotency: Option<&str>) -> Result<Value, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(25))).http_status_as_error(false).build().into();
     let url = format!("{}{path}", s.stripe_api);
     let auth = format!("Bearer {}", s.stripe_secret_key);
@@ -200,9 +207,18 @@ fn stripe(s: &Supporter, path: &str, form: Option<&[(&str, String)]>, idempotenc
             if let Some(key) = idempotency {
                 req = req.header("Idempotency-Key", key);
             }
+            if let Some(account) = account {
+                req = req.header("Stripe-Account", account);
+            }
             req.send(body.as_bytes())
         }
-        None => agent.get(&url).header("Authorization", &auth).call(),
+        None => {
+            let mut req = agent.get(&url).header("Authorization", &auth);
+            if let Some(account) = account {
+                req = req.header("Stripe-Account", account);
+            }
+            req.call()
+        }
     };
     let mut res = match res {
         Ok(r) => r,
@@ -231,7 +247,7 @@ fn gateway(what: &str, e: String) -> Fail {
 fn checkout(hub: &Hub, me: &User, c: &Checkout) -> Result<String, Fail> {
     let (s, a) = (supporter(hub)?, hub.config.addons.as_ref().ok_or_else(|| Fail::new(404, None, "no marketplace"))?);
     let (kind, back, what) = if c.kind == "job" { (KIND_JOB, format!("{}/#/job/{}", a.public_url, c.id), "Job") } else { (KIND_ADDON, format!("{}/#/addon/{}", a.public_url, c.id), "Addon") };
-    let fields = [
+    let mut fields = vec![
         ("mode", "payment".to_owned()),
         ("success_url", format!("{back}/paid")),
         ("cancel_url", back),
@@ -245,18 +261,25 @@ fn checkout(hub: &Hub, me: &User, c: &Checkout) -> Result<String, Fail> {
         ("metadata[ref]", c.id.to_string()),
         ("metadata[amount]", c.amount.to_string()),
         ("payment_intent_data[metadata][kind]", kind.into()),
-        ("payment_intent_data[transfer_group]", format!("mk-{}-{}", c.kind, c.id)),
     ];
-    let v = stripe(s, "/v1/checkout/sessions", Some(&fields), None).map_err(|e| gateway("checkout", e))?;
+    // On the creator's account the hub's part is Stripe's application fee;
+    // on the hub's, the creator's part is transferred later.
+    match &c.account {
+        Some(_) if c.fee > 0 => fields.push(("payment_intent_data[application_fee_amount]", c.fee.to_string())),
+        Some(_) => {}
+        None => fields.push(("payment_intent_data[transfer_group]", format!("mk-{}-{}", c.kind, c.id))),
+    }
+    let v = stripe_on(s, c.account.as_deref(), "/v1/checkout/sessions", Some(&fields), None).map_err(|e| gateway("checkout", e))?;
     match v["url"].as_str() {
         Some(url) if url.starts_with("https://") && url.len() <= 4096 => Ok(url.to_owned()),
         _ => Err(gateway("checkout", "no page given".into())),
     }
 }
 
-/// A checkout Stripe says was paid (from `crate::supporter::webhook`):
+/// A checkout Stripe says was paid (from `crate::supporter::webhook`, or
+/// from [`connect_webhook`] with the creator's `account` it was paid on):
 /// taken in if it is the marketplace's.
-pub(crate) fn paid(hub: &Hub, session: &Value) -> Result<(), Fail> {
+pub(crate) fn paid(hub: &Hub, session: &Value, account: Option<&str>) -> Result<(), Fail> {
     let text = |k: &str| session[k].as_str().unwrap_or_default();
     let meta = |k: &str| session["metadata"][k].as_str().unwrap_or_default();
     let kind = match meta("kind") {
@@ -279,10 +302,10 @@ pub(crate) fn paid(hub: &Hub, session: &Value) -> Result<(), Fail> {
     }
     let a = hub.accounts.as_ref().ok_or_else(|| Fail::new(404, None, "accounts are off on this hub"))?;
     let rules = rules(hub);
-    match a.db(|db| db.mk_tx(|| db.mk_paid(kind, id, user, amount, checkout, payment, &rules, now()))) {
+    match a.db(|db| db.mk_tx(|| db.mk_paid(kind, id, user, amount, checkout, payment, account, &rules, now()))) {
         Ok(notes) => {
             if !notes.is_empty() {
-                println!("market: account {user} paid {amount} usd for {kind} {id} (checkout {checkout})");
+                println!("market: account {user} paid {amount} usd for {kind} {id} (checkout {checkout}{})", if account.is_some() { ", on the creator's Stripe account" } else { "" });
             }
             let sold = !notes.is_empty();
             send(hub, a, notes);
@@ -304,16 +327,71 @@ pub(crate) fn paid(hub: &Hub, session: &Value) -> Result<(), Fail> {
     }
 }
 
-/// A payment charged back, or refunded from Stripe's own pages.
-pub(crate) fn taken_back(hub: &Hub, payment: &str, chargeback: bool) -> Result<(), Fail> {
+/// A payment charged back, or refunded from Stripe's own pages (`account`:
+/// on that creator's account). Whether it was one of the marketplace's.
+pub(crate) fn taken_back(hub: &Hub, payment: &str, account: Option<&str>, chargeback: bool) -> Result<bool, Fail> {
     if hub.market.is_none() {
-        return Ok(());
+        return Ok(false);
     }
     let a = hub.accounts.as_ref().ok_or_else(|| Fail::new(404, None, "accounts are off on this hub"))?;
-    if let Some(what) = a.db(|db| db.mk_tx(|| db.mk_taken_back(payment, chargeback, now())))? {
+    let what = a.db(|db| db.mk_tx(|| db.mk_taken_back(payment, account, chargeback, now())))?;
+    if let Some(what) = &what {
         println!("market: {what}");
     }
-    Ok(())
+    Ok(what.is_some())
+}
+
+/// What Stripe says an account can do: be paid by the hub, and take payments.
+fn can(account: &Value) -> (bool, bool) {
+    let active = |k: &str| account["capabilities"][k].as_str() == Some("active");
+    (active("transfers") && account["payouts_enabled"].as_bool() == Some(true), active("card_payments") && account["charges_enabled"].as_bool() == Some(true))
+}
+
+/// Stripe's events from the creators' own accounts: an addon paid for
+/// there, refunded there or charged back, and what an account can do.
+pub async fn connect_webhook(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
+    if let Err(r) = hub.admit(peer, &headers, Class::Webhook) {
+        return r;
+    }
+    let Some(secret) = hub.config.addons.as_ref().and_then(|a| a.stripe_connect_secret.clone()) else { return error(StatusCode::NOT_FOUND, "not found") };
+    let signature = headers.get("stripe-signature").and_then(|v| v.to_str().ok()).unwrap_or_default();
+    if !crate::supporter::signed(&secret, signature, &body, now()) {
+        return error(StatusCode::BAD_REQUEST, "the signature is wrong");
+    }
+    let Ok(event) = serde_json::from_slice::<Value>(&body) else { return error(StatusCode::BAD_REQUEST, "the event isn't JSON") };
+    let hub2 = hub.clone();
+    let done = blocking(&hub, move |a| {
+        let object = &event["data"]["object"];
+        let Some(account) = event["account"].as_str().filter(|a| a.starts_with("acct_")) else { return Ok(()) };
+        let payment = object["payment_intent"].as_str().unwrap_or_default();
+        match event["type"].as_str().unwrap_or_default() {
+            "checkout.session.completed" | "checkout.session.async_payment_succeeded" => paid(&hub2, object, Some(account)),
+            "charge.refunded" if object["refunded"].as_bool() == Some(true) => {
+                // The buyer has all of it back, so the hub gives its fee back to the creator.
+                if taken_back(&hub2, payment, Some(account), false)?
+                    && let (Some(fee), Some(s)) = (object["application_fee"].as_str(), &hub2.config.supporter)
+                    && let Err(e) = stripe(s, &format!("/v1/application_fees/{}/refunds", crate::supporter::form_escape(fee)), Some(&[]), Some(&format!("mk-fee-{fee}")))
+                {
+                    eprintln!("market: the fee {fee} of a refunded payment wasn't given back: {e}");
+                }
+                Ok(())
+            }
+            "charge.dispute.created" => taken_back(&hub2, payment, Some(account), true).map(drop),
+            "account.updated" => {
+                let (ready, sells) = can(object);
+                if a.db(|db| db.mk_account_status(account, ready, sells, now()))? {
+                    println!("market: Stripe account {account}: paid by the hub {ready}, takes payments {sells}");
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    })
+    .await;
+    match done {
+        Ok(()) => reply(StatusCode::OK, json!({ "ok": true })),
+        Err(r) => r,
+    }
 }
 
 /// Settles a payment with `percent` of it refunded: Stripe refunds and pays
@@ -659,7 +737,17 @@ fn connect(hub: &Hub, a: &Accounts, me: &User) -> Result<Value, Fail> {
     }
     let mut account = a.db(|db| db.mk_creator(me.id))?["stripe_account"].as_str().unwrap_or_default().to_owned();
     if account.is_empty() {
-        let fields = [("type", "express".to_owned()), ("capabilities[transfers][requested]", "true".into()), ("metadata[user]", me.id.to_string())];
+        // An account of the creator's own, with Stripe's full dashboard: they
+        // are the seller, refunds and chargebacks are theirs, and Stripe
+        // asks them for what it needs. No country or capabilities are named,
+        // so they choose their country and Stripe asks for what fits it.
+        let fields = [
+            ("controller[stripe_dashboard][type]", "full".to_owned()),
+            ("controller[fees][payer]", "account".into()),
+            ("controller[losses][payments]", "stripe".into()),
+            ("controller[requirement_collection]", "stripe".into()),
+            ("metadata[user]", me.id.to_string()),
+        ];
         let made = stripe(s, "/v1/accounts", Some(&fields), None).map_err(|e| gateway("connect", e))?;
         account = made["id"].as_str().filter(|i| i.starts_with("acct_")).ok_or_else(|| gateway("connect", "no account given".into()))?.to_owned();
         a.db(|db| db.mk_set_account(me.id, &account, now()))?;
@@ -678,12 +766,20 @@ fn connect(hub: &Hub, a: &Accounts, me: &User) -> Result<Value, Fail> {
 fn refresh(hub: &Hub, a: &Accounts, me: &User) -> Result<Value, Fail> {
     let account = a.db(|db| db.mk_creator(me.id))?["stripe_account"].as_str().unwrap_or_default().to_owned();
     if account.is_empty() {
-        return Ok(json!({ "account": false, "ready": false }));
+        return Ok(json!({ "account": false, "ready": false, "sells": false }));
     }
-    let got = stripe(supporter(hub)?, &format!("/v1/accounts/{}", crate::supporter::form_escape(&account)), None, None).map_err(|e| gateway("payouts", e))?;
-    let ready = got["capabilities"]["transfers"].as_str() == Some("active") && got["payouts_enabled"].as_bool() == Some(true);
-    a.db(|db| db.mk_set_ready(me.id, ready, now()))?;
-    Ok(json!({ "account": true, "ready": ready, "details_submitted": got["details_submitted"].as_bool() == Some(true) }))
+    let (s, path) = (supporter(hub)?, format!("/v1/accounts/{}", crate::supporter::form_escape(&account)));
+    let got = stripe(s, &path, None, None).map_err(|e| gateway("payouts", e))?;
+    let (ready, sells) = can(&got);
+    let submitted = got["details_submitted"].as_bool() == Some(true);
+    // Jobs are paid to the creator by the hub, which the account must allow.
+    if submitted && got["capabilities"]["transfers"].is_null()
+        && let Err(e) = stripe(s, &path, Some(&[("capabilities[transfers][requested]", "true".to_owned())]), None)
+    {
+        eprintln!("market: account {}'s Stripe account wasn't asked to take transfers: {e}", me.id);
+    }
+    a.db(|db| db.mk_set_ready(me.id, ready, now()).and_then(|()| db.mk_set_sells(me.id, sells, now())))?;
+    Ok(json!({ "account": true, "ready": ready, "sells": sells, "details_submitted": submitted }))
 }
 
 // ---- routes ----
@@ -758,7 +854,7 @@ pub async fn read(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<So
             StatusCode::OK,
             json!({ "name": hub.config.name, "fee_percent": r.fee_percent, "paid": r.paid, "rates": site.rates, "categories": CATEGORIES, "max_file_mib": site.max_file_mib, "email": hub.config.email.is_some(),
                 "scans": site.virustotal_key.is_some(), "registration_open": hub.config.registration_open, "release_days": crate::market::RELEASE_DAYS, "answer_days": crate::market::ANSWER_DAYS, "offer_days": crate::market::OFFER_DAYS,
-                "support_email": site.support_email, "legal": site.legal,
+                "support_email": site.support_email, "legal": site.legal, "direct": site.stripe_connect_secret.is_some(),
                 "min_price": crate::market::MIN_PRICE, "max_addon_price": crate::market::MAX_ADDON_PRICE, "max_job_price": crate::market::MAX_JOB_PRICE }),
         );
     }

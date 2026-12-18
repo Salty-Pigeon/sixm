@@ -246,14 +246,14 @@ pub async fn webhook(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo
         let object = &event["data"]["object"];
         match event["type"].as_str().unwrap_or_default() {
             // The marketplace's payments come through the same webhook (`crate::addons`).
-            "checkout.session.completed" | "checkout.session.async_payment_succeeded" => paid(&hub2, &s, object).and_then(|()| crate::addons::paid(&hub2, object)),
+            "checkout.session.completed" | "checkout.session.async_payment_succeeded" => paid(&hub2, &s, object).and_then(|()| crate::addons::paid(&hub2, object, None)),
             "charge.refunded" if object["refunded"].as_bool() == Some(true) => {
                 let payment = object["payment_intent"].as_str().unwrap_or_default();
-                taken_back(&hub2, payment, "was refunded").and_then(|()| crate::addons::taken_back(&hub2, payment, false))
+                taken_back(&hub2, payment, "was refunded").and_then(|()| crate::addons::taken_back(&hub2, payment, None, false).map(drop))
             }
             "charge.dispute.created" => {
                 let payment = object["payment_intent"].as_str().unwrap_or_default();
-                taken_back(&hub2, payment, "disputed the payment").and_then(|()| crate::addons::taken_back(&hub2, payment, true))
+                taken_back(&hub2, payment, "disputed the payment").and_then(|()| crate::addons::taken_back(&hub2, payment, None, true).map(drop))
             }
             _ => Ok(()),
         }

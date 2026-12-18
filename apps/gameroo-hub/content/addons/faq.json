@@ -39,11 +39,11 @@
       "items": [
         {
           "q": "Can I get a refund on an addon?",
-          "a": "There is no automatic refund window for addons. If an addon you bought is faulty, harmful or not as described, press Report this addon on its page and [contact support](#/help/contact). Staff can remove the addon and can refund a payment by hand."
+          "a": "There is no refund button on the site. A refund on a creator's addon is between you and the creator. If an addon you bought is faulty, harmful or not as described, press Report this addon on its page and [contact support](#/help/contact). Staff pass it to the creator, who can refund you from their own Stripe account. Staff can remove an addon that breaks the rules."
         },
         {
           "q": "How long does a refund take to reach my card?",
-          "a": "The refund is sent back to the card you paid with once it is decided. Banks take a few days to show it."
+          "a": "The refund goes back to the card you paid with. Banks take a few days to show it."
         },
         {
           "q": "What if something goes wrong with a job I paid for?",
@@ -56,7 +56,7 @@
       "items": [
         {
           "q": "What does it cost to sell?",
-          "a": "Listing is free. On each paid sale {name} keeps {fee}% and you keep {keep}%."
+          "a": "Listing is free. On each paid sale {name} keeps {fee}% and you keep {keep}%. On an addon sale, Stripe's fees also come out of your part."
         },
         {
           "q": "How do I list an addon?",
@@ -64,11 +64,11 @@
         },
         {
           "q": "What do I need before I can charge?",
-          "a": "Payouts set up under [Account, Payouts](#/account/payouts). Stripe asks who you are and where to pay you. Free addons need no payout setup."
+          "a": "Payouts set up under [Account, Payouts](#/account/payouts). You set up your own Stripe account there. Stripe asks who you are and where to pay you. Free addons need no payout setup."
         },
         {
           "q": "When am I paid?",
-          "a": "Your {keep}% of an addon sale is sent to your Stripe account as soon as the buyer pays. Stripe then pays your bank on its own schedule. A job payment is sent when the client releases it."
+          "a": "An addon buyer pays you directly, on your own Stripe account. {name}'s {fee}% comes out of each payment, and the rest is in your Stripe account at once. Stripe then pays your bank on its own schedule. A job payment is sent when the client releases it."
         },
         {
           "q": "What can I charge?",

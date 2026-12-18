@@ -259,7 +259,7 @@ How a payment goes:
 
 `supporter` in `/v1/me` is `{price_cents, currency, tiers, credits, max_quantity}`, or `null` when the hub takes no payments. Credits reach a player in a game when their server next saves, as with credits from staff.
 
-Setting it up in Stripe: make a webhook endpoint for `https://<hub>/v1/stripe/webhook` with the four events above, and put its signing secret and an API key in `hub.toml`. A restricted key that may only write Checkout Sessions is enough.
+Setting it up in Stripe: make a webhook endpoint for `https://<hub>/v1/stripe/webhook` with the four events above, and put its signing secret and an API key in `hub.toml`. A restricted key that may only write Checkout Sessions is enough. For the marketplace's direct sales, make a second endpoint that listens to events on connected accounts, for `https://<hub>/v1/stripe/connect`, with the same four events and `account.updated`; its signing secret is `stripe_connect_secret` in `[addons]`.
 
 Each payment is a row in the `purchases` table of `accounts.db` (schema step 7): the checkout, the payment, the account, what it gave, the amount and whether it was refunded. The rows stay when an account is deleted.
 
@@ -299,7 +299,8 @@ How it works:
 - **Getting.** A signed-in account gets a free addon with one click. A paid one is bought through Stripe Checkout; the hub gives it only when Stripe says, in the signed webhook, that the money came. Only an account that has an addon can download or review it (one review each, and one reply from the creator).
 - **Requests and jobs.** A request has a budget. A creator applies with a price, a number of days and a message; only the asker reads applications. Accepting one makes a job and, if it has a price, sends the asker to pay. The creator delivers a zip; the client releases the payment, or it is released by itself 5 days after delivery.
 - **Money.** Payments are in US dollars and go to the hub's own Stripe account (the one in `[supporter]`). A staff member's addons and jobs are the hub's own: staff need no payout account to charge, no fee is taken, and the whole payment stays in the hub's Stripe account (what counts is the seller's role when the payment is made). An addon's payment is released as soon as it is paid; a job's is held until the client releases it. On release the creator's part goes to their own Stripe account (Stripe Connect; they set it up from the site, and Stripe checks who they are) and the hub keeps `fee_percent`. The fee is only taken on what is released, never on what is refunded.
-- **Disputes.** A client can open one on a job before its release; the money stays held. Addon sales have none: a refund is made by hand in Stripe (refund the payment, reverse the transfer). The creator has 3 days to offer a refund of 0 to 100 percent, and silence refunds everything. The opener accepts the offer or asks staff, whose decision is final. An offer nobody answers in 5 days stands.
+- **Direct sales.** With `stripe_connect_secret` set, a creator's addon is paid for on the creator's own Stripe account instead (a direct charge): the creator is the seller, Stripe's fees, refunds and chargebacks are theirs, and the hub's `fee_percent` is the payment's application fee. Stripe tells the hub of it at `POST /v1/stripe/connect`, and the hub counts a payment only when it came from the account of the addon's own creator. A full refund or a chargeback there takes the addon from the buyer, and on a full refund the hub gives its fee back. `account.updated` keeps what each account can do up to date: taking payments (to sell addons) and being paid by the hub (for jobs). Staff listings and jobs are paid to the hub's account as before.
+- **Disputes.** A client can open one on a job before its release; the money stays held. Addon sales have none: a refund is made in Stripe, by the creator for a direct sale, and otherwise by hand in the hub's account (refund the payment, reverse the transfer). The creator has 3 days to offer a refund of 0 to 100 percent, and silence refunds everything. The opener accepts the offer or asks staff, whose decision is final. An offer nobody answers in 5 days stands.
 - **Safety.** A row is `settling` from the decision until Stripe has done its part, and each Stripe call that moves money carries an idempotency key made from the row's id: a failed call is tried again every 5 minutes and never done twice. A payment charged back at the bank is frozen and shown to staff. Nothing about an account but its id goes to Stripe.
 - **Email.** With `[email]`, the people concerned are told of sales, applications, deliveries, disputes, decisions and payouts.
 
@@ -545,6 +546,7 @@ paid = false                             # true: addons and jobs may cost money 
 max_file_mib = 50                        # the biggest addon or delivery a creator may send (staff: any size)
 reserve_gib = 50                         # disk always left free: unapproved files make way for it
 # virustotal_key = "..."                 # scan every uploaded version, for staff to see
+# stripe_connect_secret = "whsec_..."   # creators' addons are paid for on their own Stripe accounts (Direct sales, above)
 # support_email = "help@example.org"   # shown on the site's contact page
 # legal = true                           # show the terms, privacy and seller agreement to everyone
 

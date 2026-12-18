@@ -25,8 +25,8 @@
     {
       "h": "A marketplace between buyers and creators",
       "blocks": [
-        { "p": "Most addons on the site are made and listed by independent creators, not by us. When you get or buy one of those, the addon comes from its creator. We run the site, check each uploaded version before it is public, take the payment and pass the creator's part on to them as soon as you pay." },
-        { "p": "Some addons are listed by {name} staff. Those are ours, and the payment for them stays with us." },
+        { "p": "Most addons on the site are made and listed by independent creators, not by us. When you get or buy one of those, the addon comes from its creator. When you pay for one, you pay the creator directly, on the creator's own Stripe account, and the creator is the seller. We run the site, check each uploaded version before it is public, and take our fee from the creator out of each payment. [SELLER OF RECORD WORDING TO BE CONFIRMED]" },
+        { "p": "Some addons are listed by {name} staff. Those are ours, and the payment for them goes to us." },
         { "p": "A job is an agreement between the person who asked and the creator they accepted. We hold a job's payment and release it under the rules on the [Refunds and disputes](#/help/refunds) page." }
       ]
     },
@@ -65,7 +65,7 @@
     {
       "h": "Refunds",
       "blocks": [
-        { "p": "A paid addon has no automatic refund window, because the creator's part is paid to them when you buy. If an addon is faulty, harmful or not as described, report it and [contact us](#/help/contact). We can remove the addon and refund a payment." },
+        { "p": "A paid addon from a creator has no refund button on the site. A refund is between you and the creator, who refunds from their own Stripe account. If an addon is faulty, harmful or not as described, report it and [contact us](#/help/contact). We pass it to the creator and can remove an addon that breaks the rules. If you are refunded in full, or your bank takes the payment back, the addon is removed from your account. For an addon listed by {name} staff, we handle the refund." },
         { "p": "You can open a dispute on a paid job before its payment is released. The [Refunds and disputes](#/help/refunds) page says how, and what happens next. That page is part of these terms." },
         { "p": "Nothing on that page limits the rights you have under the Australian Consumer Law. See \"Your consumer rights\" below." }
       ]
