@@ -35,13 +35,14 @@
     {
       "h": "How money moves",
       "blocks": [
-        { "p": "Payments are made by card in US dollars on Stripe's checkout page. {name} never sees card numbers." },
+        { "p": "Payments are in US dollars, by card on Stripe's checkout page or, for addons, in crypto through OxaPay. {name} never sees card numbers." },
         { "ul": [
-          "For an addon, you pay the creator directly, on the creator's own Stripe account. The creator is the seller, and a refund is between you and the creator. If something is wrong with an addon, report it and [contact support](#/help/contact).",
+          "For an addon paid by card, you pay the creator directly, on the creator's own Stripe account. The creator is the seller, and a refund is between you and the creator. If something is wrong with an addon, report it and [contact support](#/help/contact).",
+          "For an addon paid in crypto, the payment goes to {name}, which sends the creator's part to them in USDT.",
           "For a job, {name} holds the payment until the client releases it, or until {release_days} days after the work is delivered.",
           "If there is a dispute on a job, the payment stays held until it is settled."
         ] },
-        { "p": "{name} keeps {fee}% and the creator keeps {keep}%. On an addon sale, Stripe's fees also come out of the creator's part. Addons and jobs by {name} staff are {name}'s own, so those payments go to {name}." },
+        { "p": "{name} keeps {fee}% and the creator keeps {keep}%. On an addon paid by card, Stripe's fees also come out of the creator's part. Addons and jobs by {name} staff are {name}'s own, so those payments go to {name}." },
         { "p": "More on this is in [Refunds and disputes](#/help/refunds)." }
       ]
     },

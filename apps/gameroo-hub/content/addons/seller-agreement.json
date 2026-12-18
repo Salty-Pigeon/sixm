@@ -57,8 +57,9 @@
     {
       "h": "The fee",
       "blocks": [
-        { "p": "Listing is free. On each paid sale and each paid job, {name} keeps {fee}% and you keep {keep}%. On an addon sale, Stripe's processing fees also come out of your part." },
+        { "p": "Listing is free. On each paid sale and each paid job, {name} keeps {fee}% and you keep {keep}%. On an addon sale paid by card, Stripe's processing fees also come out of your part." },
         { "ul": [
+          "On a crypto payout, the network's fee comes off each payout.",
           "On a job, the fee is taken only from money that is paid to you. Nothing is charged on any part of a job payment that is refunded.",
           "The fee on a sale or a job is the fee that applied when it was made. A later change does not reach back.",
           "Free addons and free jobs have no fee."
@@ -71,7 +72,8 @@
       "blocks": [
         { "p": "An addon sale and a job are paid in different ways." },
         { "ul": [
-          "For an addon sale, the buyer pays you directly, on your own Stripe account. You are the seller. Our fee is taken out of each payment automatically, and the rest is in your Stripe account at once. [SELLER OF RECORD WORDING TO BE CONFIRMED]",
+          "For an addon sale by card, the buyer pays you directly, on your own Stripe account. You are the seller. Our fee is taken out of each payment automatically, and the rest is in your Stripe account at once. [SELLER OF RECORD WORDING TO BE CONFIRMED]",
+          "For an addon sale in crypto, the buyer pays us through OxaPay. We keep our fee and record your {keep}% as owed to you. Once $20 is owed, we send it in USDT to the address you set. [CRYPTO PAYMENTS AND PAYOUTS: REGULATORY POSITION TO BE CONFIRMED]",
           "A job's payment goes to {name}'s Stripe account and is held until the client releases it. If the client does nothing, it is released by itself {release_days} days after your latest delivery.",
           "While a dispute on a job is open, the payment stays held until it is settled."
         ] },
@@ -82,6 +84,7 @@
       "h": "Refunds and disputes",
       "blocks": [
         { "p": "Addon sales have no refund button on the site. A refund is between you and the buyer, and you make it from your own Stripe account. If a buyer reports a problem to us, we pass it to you. We can remove an addon that is faulty, harmful or not as described. When you refund a payment in full, the addon is removed from the buyer's account and we give our fee for that sale back to you. A part refund changes nothing on the site, and the fee is not returned. You agree to refund a buyer where the law requires it. [SELLER'S REFUND DUTIES UNDER CONSUMER LAW TO BE CONFIRMED]" },
+        { "p": "A crypto payment comes to us, so we make any refund of it through OxaPay. There is no chargeback in crypto. A refunded payment removes the addon from the buyer. [EFFECT OF A CRYPTO REFUND ON WHAT IS OWED TO YOU TO BE CONFIRMED]" },
         { "p": "A refund on a job comes out of the held job payment. The full process is on the [Refunds and disputes](#/help/refunds) page. The main points for sellers:" },
         { "ul": [
           "When a client opens a dispute, you are told by email and you have {answer_days} days to answer under [Account, Disputes](#/account/disputes).",
@@ -104,13 +107,25 @@
     {
       "h": "Payouts through Stripe",
       "blocks": [
-        { "p": "You are paid through Stripe. Before you can set a price or apply for paid work, you set up your own Stripe account under [Account, Payouts](#/account/payouts). You choose your country, and Stripe asks who you are and where to pay you. We never see your bank details." },
+        { "p": "To take card payments or apply for paid work, you set up your own Stripe account under [Account, Payouts](#/account/payouts). You choose your country, and Stripe asks who you are and where to pay you. We never see your bank details." },
         { "ul": [
           "Stripe's own terms apply to your Stripe account. You accept them with Stripe when you set it up.",
           "Stripe decides whether your account can take payments and how fast money reaches your bank. We cannot speed that up.",
           "Some Stripe accounts can take card payments for addons but cannot receive job payments from us. The Payouts page says so. With such an account you can sell addons but cannot take paid jobs.",
           "If Stripe cannot pay you, for example because your account is not finished or is restricted, we cannot send a job payment until that is fixed. [WHAT HAPPENS TO MONEY THAT CANNOT BE PAID OUT]",
           "Buyers are charged in US dollars. If your Stripe account uses another currency, Stripe converts the money and may charge for it."
+        ] }
+      ]
+    },
+    {
+      "h": "Crypto payouts",
+      "blocks": [
+        { "p": "You can also be paid in crypto. Under [Account, Payouts](#/account/payouts), you pick a network and give a USDT address." },
+        { "ul": [
+          "Once $20 is owed to you, we send it in USDT to that address. The network's fee comes off each payout.",
+          "You are responsible for the address. Crypto sent to a wrong address cannot be got back. [LIABILITY FOR A WRONG ADDRESS TO BE CONFIRMED]",
+          "If you remove the address, what you are owed waits until you set a new one.",
+          "With a crypto address and no Stripe account, you can sell addons, but buyers can pay them only in crypto. Paid jobs need Stripe."
         ] }
       ]
     },

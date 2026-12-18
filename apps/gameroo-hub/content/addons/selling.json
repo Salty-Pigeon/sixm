@@ -84,14 +84,14 @@
     {
       "h": "The fee and what you keep",
       "blocks": [
-        { "p": "{name} keeps {fee}% of each addon sale or job payment. You keep {keep}%. On an addon sale, Stripe's fees also come out of your part: you get the price, minus {fee}%, minus Stripe's fees. There is no fee to list, and no fee on free addons." },
+        { "p": "{name} keeps {fee}% of each addon sale or job payment. You keep {keep}%. On an addon sale paid by card, Stripe's fees also come out of your part: you get the price, minus {fee}%, minus Stripe's fees. On a crypto payout, the network's fee comes off each payout. There is no fee to list, and no fee on free addons." },
         { "p": "On a job, the fee is taken only on money you are paid. If a job payment is refunded in part, no fee is taken on the refunded part." }
       ]
     },
     {
       "h": "Set up payouts",
       "blocks": [
-        { "p": "You are paid through Stripe, on your own Stripe account with your own Stripe dashboard. {name} never sees your bank details." },
+        { "p": "You can be paid through Stripe, in crypto, or both. Crypto payouts are covered below. Through Stripe, you are paid on your own Stripe account with your own Stripe dashboard. {name} never sees your bank details." },
         { "ol": [
           "Open [Account, Payouts](#/account/payouts) and press Set up payouts.",
           "Choose your country. Stripe asks who you are and where to pay you. Answer its questions and come back to the site.",
@@ -103,14 +103,34 @@
       ]
     },
     {
+      "h": "Crypto payouts",
+      "blocks": [
+        { "p": "Buyers can pay for addons in crypto. That money goes to {name}. Your {keep}% is kept on {name}'s books and sent to you in USDT." },
+        { "ol": [
+          "Open [Account, Payouts](#/account/payouts) and find Crypto payouts.",
+          "Pick a network for USDT: Tron, BNB Smart Chain, Polygon, Solana, TON or Ethereum.",
+          "Paste your USDT address for that network and press Save address."
+        ] },
+        { "ul": [
+          "The page shows what you are owed and what was sent.",
+          "Once $20 is owed, it is sent to your address by itself. The network's fee comes off each payout.",
+          "Changing the address sends you an email.",
+          "If you remove the address, what you are owed waits until you set a new one.",
+          "With only a crypto address and no Stripe, you can still sell addons, but buyers can pay them only in crypto. Paid jobs need Stripe."
+        ] },
+        { "note": "Check the address and the network. Crypto sent to a wrong address cannot be got back." }
+      ]
+    },
+    {
       "h": "When you are paid",
       "blocks": [
         { "ul": [
-          "An addon sale: the buyer pays you directly, on your own Stripe account. {name}'s fee comes out of the payment and the rest is in your Stripe account at once. Nothing is held.",
+          "An addon sale by card: the buyer pays you directly, on your own Stripe account. {name}'s fee comes out of the payment and the rest is in your Stripe account at once. Nothing is held.",
+          "An addon sale in crypto: the payment goes to {name}. Your {keep}% is sent to you in USDT once $20 is owed.",
           "A job payment is held first. It is released when the client releases it, or by itself {release_days} days after you deliver.",
           "A job payment with an open dispute stays held until that is settled."
         ] },
-        { "p": "Stripe then pays your bank on its own schedule. Buyers are charged in US dollars. Stripe converts the money if your account uses another currency." },
+        { "p": "For card sales, Stripe then pays your bank on its own schedule. Buyers are charged in US dollars. Stripe converts the money if your account uses another currency." },
         { "p": "You get an email for each sale and each payout. [Account, Sales](#/account/sales) shows each addon sale and what has been paid to you." }
       ]
     },
@@ -125,7 +145,8 @@
       "h": "If a buyer has a problem",
       "blocks": [
         { "p": "Addon sales have no refund button or refund window on the site. A refund is between you and the buyer. A buyer with a faulty addon can report it and contact support, and staff pass it to you. You refund from your Stripe dashboard. Staff can remove an addon that breaks the rules." },
-        { "p": "When you refund a payment in full, the addon is removed from the buyer's account and {name} gives its fee for that sale back to you. A part refund changes nothing on the site. If the buyer's bank reverses a payment, it is taken back from your Stripe account. You deal with it in Stripe and bear the amount and Stripe's dispute fee. The buyer loses the addon, and {name}'s fee is not automatically returned." }
+        { "p": "When you refund a payment in full, the addon is removed from the buyer's account and {name} gives its fee for that sale back to you. A part refund changes nothing on the site. If the buyer's bank reverses a payment, it is taken back from your Stripe account. You deal with it in Stripe and bear the amount and Stripe's dispute fee. The buyer loses the addon, and {name}'s fee is not automatically returned." },
+        { "p": "A crypto payment went to {name}, so {name} makes any refund of it through OxaPay. A refunded payment removes the addon from the buyer. There are no chargebacks in crypto." }
       ]
     },
     {

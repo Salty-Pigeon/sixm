@@ -45,7 +45,7 @@ pub fn html(name: &str, hub_url: &str) -> String {
 <nav id=\"nav\" aria-label=\"Main\"></nav><div id=\"side\"></div></div></header>\
 <main id=\"main\" tabindex=\"-1\"><noscript><p>Turn on JavaScript to use {name} Addons.</p></noscript></main>\
 <footer><div class=\"foot\"><div id=\"foot\"></div><div class=\"fine\">\
-<p>Payments are taken in US dollars through Stripe. Other currencies shown are rough conversions.{home}</p>\
+<p>Prices are in US dollars. Other currencies shown are rough conversions.{home}</p>\
 <p>{name} is not affiliated with or endorsed by Rockstar Games or Take-Two Interactive.</p></div></div></footer>\
 <script src=\"/addons.js\"></script></body></html>"
     )

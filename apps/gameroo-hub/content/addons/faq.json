@@ -10,7 +10,7 @@
         },
         {
           "q": "How do I pay?",
-          "a": "By card, in US dollars, on Stripe's checkout page. {name} never sees your card number. Prices shown in other currencies are rough conversions."
+          "a": "By card on Stripe's checkout page. For an addon you can also press Pay with crypto and pay on OxaPay's page in USDT, USDC, Bitcoin or Ethereum. Prices are in US dollars. Prices shown in other currencies are rough conversions. {name} never sees your card number."
         },
         {
           "q": "Where do I download what I bought?",
@@ -30,7 +30,7 @@
         },
         {
           "q": "I paid but the addon is not mine yet. What now?",
-          "a": "Wait a moment. The addon is yours as soon as Stripe tells {name} the money arrived, and the page updates by itself. If it is still not yours after a few minutes, see [Contact support](#/help/contact)."
+          "a": "Wait a moment. The addon is yours as soon as Stripe or OxaPay tells {name} the money arrived, and the page updates by itself. A crypto payment can take a few minutes, longer for Bitcoin. Sending less than the price does not complete it. If it is still not yours after a few minutes, see [Contact support](#/help/contact)."
         }
       ]
     },
@@ -39,7 +39,7 @@
       "items": [
         {
           "q": "Can I get a refund on an addon?",
-          "a": "There is no refund button on the site. A refund on a creator's addon is between you and the creator. If an addon you bought is faulty, harmful or not as described, press Report this addon on its page and [contact support](#/help/contact). Staff pass it to the creator, who can refund you from their own Stripe account. Staff can remove an addon that breaks the rules."
+          "a": "There is no refund button on the site. A refund on a creator's addon is between you and the creator. If an addon you bought is faulty, harmful or not as described, press Report this addon on its page and [contact support](#/help/contact). Staff pass it to the creator, who can refund a card payment from their own Stripe account. A crypto payment went to {name}, so {name} makes any refund through OxaPay. Staff can remove an addon that breaks the rules."
         },
         {
           "q": "How long does a refund take to reach my card?",
@@ -56,7 +56,7 @@
       "items": [
         {
           "q": "What does it cost to sell?",
-          "a": "Listing is free. On each paid sale {name} keeps {fee}% and you keep {keep}%. On an addon sale, Stripe's fees also come out of your part."
+          "a": "Listing is free. On each paid sale {name} keeps {fee}% and you keep {keep}%. On an addon paid by card, Stripe's fees also come out of your part. On a crypto payout, the network's fee comes off it."
         },
         {
           "q": "How do I list an addon?",
@@ -64,11 +64,11 @@
         },
         {
           "q": "What do I need before I can charge?",
-          "a": "Payouts set up under [Account, Payouts](#/account/payouts). You set up your own Stripe account there. Stripe asks who you are and where to pay you. Free addons need no payout setup."
+          "a": "Payouts set up under [Account, Payouts](#/account/payouts). You set up your own Stripe account there. Stripe asks who you are and where to pay you. You can also, or instead, save a USDT address for crypto payouts. With only a crypto address, buyers can pay your addons only in crypto, and you can't take paid jobs. Free addons need no payout setup."
         },
         {
           "q": "When am I paid?",
-          "a": "An addon buyer pays you directly, on your own Stripe account. {name}'s {fee}% comes out of each payment, and the rest is in your Stripe account at once. Stripe then pays your bank on its own schedule. A job payment is sent when the client releases it."
+          "a": "An addon buyer paying by card pays you directly, on your own Stripe account. {name}'s {fee}% comes out of each payment, and the rest is in your Stripe account at once. Stripe then pays your bank on its own schedule. A crypto payment goes to {name}. Your {keep}% is kept on {name}'s books and sent to you in USDT once $20 is owed. A job payment is sent when the client releases it."
         },
         {
           "q": "What can I charge?",
@@ -109,7 +109,7 @@
         },
         {
           "q": "How do I apply to a request?",
-          "a": "Open the request and fill in your price, the days you need (1 to 180) and why you are the right person, in at least 20 characters. For paid work you must set up payouts first under [Account, Payouts](#/account/payouts)."
+          "a": "Open the request and fill in your price, the days you need (1 to 180) and why you are the right person, in at least 20 characters. For paid work you must set up Stripe payouts first under [Account, Payouts](#/account/payouts)."
         },
         {
           "q": "Can I change or withdraw my application?",

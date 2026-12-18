@@ -119,6 +119,10 @@ const STATES = {
   unpaid: ["Waiting for payment", "warn"], working: ["Being made", "warn"], delivered: ["Delivered", "good"], cancelled: ["Cancelled", ""],
   offer: ["Offer made", "warn"], review: ["With staff", "warn"],
 };
+// A crypto payout's state: its own words, as `sent` means something else above.
+const PAYOUT = { sending: ["Sending", "warn"], sent: ["Sent", "good"], confirmed: ["Arrived", "good"], unknown: ["Needs a check", "bad"], refused: ["Refused", "bad"], failed: ["Failed", "bad"] };
+const ptag = state => { const s = PAYOUT[state] || [cap(state), ""]; return h("span", { class: "tag " + s[1] }, s[0]); };
+const network = k => ((CFG.networks || []).find(n => n[0] === k) || [k, k])[1];
 const tag = state => { const s = STATES[state] || [cap(state), ""]; return h("span", { class: "tag " + s[1] }, s[0]); };
 // A purchase as its buyer sees it: whether the creator was paid is not their business.
 const bought = p => p.state === "released" ? h("span", { class: "tag good" }, p.amount ? "Paid" : "Owned") : tag(p.state);
@@ -288,7 +292,13 @@ PAGES.addon = async function (id, flag) {
     : a.state === "removed" ? "Removed by staff. It can't be downloaded any more." : "Hidden by its creator. You can still download it."));
   const buy = [];
   if (mine.owned || mine.owner || mine.staff) { if (a.version_id && (a.state !== "removed" || mine.owner || mine.staff)) buy.push(doer([icon("download", 18), "Download"], () => download("addon", a.id), "wide")); }
-  else buy.push(doer(a.price ? "Buy for " + usd(a.price) : "Get it free", async () => { if (!need()) return; const d = await act("addon.get", { id: a.id }); if (d.url) location.href = d.url; else render(); }, "wide"));
+  else {
+    const card = !a.price || (CFG.paid && (a.pay.staff || (CFG.direct ? a.pay.sells : a.pay.ready)));
+    const pay = action => async () => { if (!need()) return; const d = await act(action, { id: a.id }); if (d.url) location.href = d.url; else render(); };
+    if (card) buy.push(doer(a.price ? "Buy for " + usd(a.price) : "Get it free", pay("addon.get"), "wide"));
+    if (a.price && CFG.crypto) buy.push(doer("Pay with crypto", pay("addon.crypto"), card ? "ghost wide" : "wide"));
+    if (a.price && !card && !CFG.crypto) buy.push(h("p", { class: "dim small" }, "Not for sale right now."));
+  }
   if (mine.owner) buy.push(h("a", { class: "btn ghost wide", href: "#/edit/" + a.id }, "Edit addon"));
   const now = r.versions.find(v => v.id === a.version_id);
   const check = t => h("li", {}, icon("check", 16), h("span", {}, t));
@@ -367,7 +377,7 @@ PAGES.sell = async function () {
   if (!need()) return [];
   const me = await get("me");
   return [head("Your addons", CFG.paid ? ME && ME.staff ? "Staff listings: no fee, no payout." : "You keep " + (100 - CFG.fee_percent) + "% of each sale." : "Free addons only for now.", h("a", { class: "btn ghost", href: "#/help/selling" }, "Seller guide"), h("a", { class: "btn", href: "#/edit/new" }, "List an addon")),
-    CFG.paid && !(CFG.direct ? me.creator.sells : me.creator.ready) && !(ME && ME.staff) ? h("div", { class: "note" }, "To charge for addons or take paid jobs, ", h("a", { href: "#/account/payouts" }, "set up payouts"), " first.") : null,
+    CFG.paid && !(CFG.direct ? me.creator.sells : me.creator.ready) && !(CFG.crypto && me.creator.wallet) && !(ME && ME.staff) ? h("div", { class: "note" }, "To charge for addons or take paid jobs, ", h("a", { href: "#/account/payouts" }, "set up payouts"), " first.") : null,
     table(["Addon", "Price", "Status", "Downloads", ""], me.addons.map(a => [h("a", { href: "#/addon/" + a.id }, h("b", {}, a.title)), money(a.price), h("span", { class: "row", style: "gap:6px" }, tag(a.state), a.pending ? tag("pending") : null), a.got, h("a", { class: "btn ghost sm", href: "#/edit/" + a.id }, "Edit")]),
       empty("box", "Nothing listed yet", null, h("a", { class: "btn", href: "#/edit/new" }, "List an addon")))];
 };
@@ -530,11 +540,19 @@ PAGES.account = async function (tab) {
   if (tab === "requests") out.push(h("h2", { style: "margin-top:0" }, "Your requests"), table(["Request", "Budget", "Status", "When"], me.requests.map(q => [h("a", { href: "#/request/" + q.id }, h("b", {}, q.title)), money(q.budget), tag(q.state), when(q.created)]), "No requests."),
     h("h2", {}, "Your applications"), table(["Request", "Your price", "Days", "Status"], me.applications.map(p => [h("a", { href: "#/request/" + p.request_id }, h("b", {}, p.title || "(gone)")), money(p.price), p.days, tag(p.state)]), "No applications."));
   if (tab === "sales") out.push(h("div", { class: "row", style: "margin-bottom:18px" }, h("div", { class: "stat" }, h("span", { class: "dim small" }, "Held for you"), h("b", {}, usd(me.creator.pending))), h("div", { class: "stat" }, h("span", { class: "dim small" }, "Paid out"), h("b", {}, usd(me.creator.paid_out)))),
-    table(["Addon", "Paid", "Your part", "Status", "When"], me.sales.map(p => [h("a", { href: "#/addon/" + p.addon_id }, h("b", {}, p.title || "(gone)")), usd(p.amount), usd(Math.floor((p.amount - p.refunded) * (100 - p.fee_percent) / 100)), tag(p.state), when(p.created)]), "No sales yet."));
+    table(["Addon", "Paid", "Your part", "Status", "When"], me.sales.map(p => [h("a", { href: "#/addon/" + p.addon_id }, h("b", {}, p.title || "(gone)")), [usd(p.amount), p.method === "crypto" ? h("span", { class: "dim small" }, " crypto") : null], usd(Math.floor((p.amount - p.refunded) * (100 - p.fee_percent) / 100)), p.method === "crypto" && p.state === "released" ? h("span", { class: "tag good" }, "Paid") : tag(p.state), when(p.created)]), "No sales yet."));
   if (tab === "disputes") out.push(table(["About", "Amount", "You are", "Status", ""], me.disputes.map(d => [h("b", {}, d.title || "(gone)"), usd(d.amount), d.opener_id === me.id ? "Asking" : "Answering", tag(d.state), h("a", { class: "btn ghost sm", href: "#/dispute/" + d.id }, "Open")]), "No disputes."));
   if (tab === "payouts") {
     const box = h("div", { class: "box", "aria-live": "polite" }, h("p", { class: "dim" }, "Checking..."));
     out.push(h("p", { class: "dim", style: "max-width:68ch" }, CFG.paid ? (CFG.direct ? "Buyers pay your own Stripe account." : "Paid through Stripe, to your bank.") : "Payments aren't open yet."), box,
+      CFG.crypto ? [h("h2", {}, "Crypto payouts"), h("div", { class: "box", style: "max-width:700px" },
+        h("div", { class: "row", style: "margin-bottom:14px" }, h("div", { class: "stat" }, h("span", { class: "dim small" }, "Owed to you"), h("b", {}, usd(Math.max(0, me.creator.crypto_owed)))), h("div", { class: "stat" }, h("span", { class: "dim small" }, "Sent"), h("b", {}, usd(me.creator.crypto_sent)))),
+        h("p", { class: "dim small" }, "Sent in USDT once " + usd(CFG.crypto_payout) + " is owed. The network fee comes off each payout."),
+        form([{ k: "network", label: "Network", type: "select", options: CFG.networks, value: me.creator.wallet_network }, { k: "address", label: "Your USDT address", value: me.creator.wallet || "" }], "Save address", async v => {
+          if (v.address && !(await sure("Payouts go to " + v.address + " on " + network(v.network) + ". Crypto sent to a wrong address can't be got back.", "Save address"))) return;
+          await act("wallet.save", v); render();
+        }),
+        me.crypto_payouts.length ? h("div", { style: "margin-top:18px" }, table(["Amount", "Network", "Status", "When"], me.crypto_payouts.map(p => [usd(p.amount - p.fee), network(p.network), ptag(p.state), when(p.created)]))) : null)] : null,
       h("h2", {}, "About you"), h("div", { class: "box", style: "max-width:700px" }, form([{ k: "bio", label: "Shown on your creator page", type: "textarea", rows: 4, value: me.creator.bio }], "Save", async v => { await act("bio.save", v); render(); })));
     if (CFG.paid) act("payouts.refresh").then(s => {
       const start = label => doer(label, async () => { const d = await act("payouts.connect"); location.href = d.url; });
@@ -575,6 +593,9 @@ PAGES.staff = async function () {
       form([{ k: "note", label: "Or say why not (the creator is told)", type: "textarea", rows: 2 }], "Reject", async x => { await act("staff.version", { id: v.id, approve: false, note: x.note }); render(); }, null, "danger"))) : h("div", { class: "empty plain" }, "Nothing waiting."),
     h("h2", {}, "Reports (" + s.reports.length + ")"), table(["Addon", "By", "Reason", ""], s.reports.map(x => [h("a", { href: "#/addon/" + x.addon_id }, x.title || "(gone)"), x.by, h("span", { class: "pre" }, x.reason), doer("Done", async () => { await act("staff.report", { id: x.id }); render(); }, "ghost sm")]), "No open reports."),
     h("h2", {}, "Disputes (" + s.disputes.length + ")"), table(["About", "Amount", "Between", "Status", ""], s.disputes.map(d => [d.title || "(gone)", usd(d.amount), d.opener + " and " + d.other, tag(d.state), h("a", { class: "btn ghost sm", href: "#/dispute/" + d.id }, "Open")]), "No open disputes."),
+    CFG.crypto ? [h("h2", {}, "Crypto payouts to check (" + s.payouts.length + ")"), table(["To", "Amount", "Address", "Status", ""], s.payouts.map(p => [[p.by, h("div", { class: "hint" }, "Payout " + p.id)], usd(p.amount), h("span", { class: "small" }, network(p.network), h("br"), h("code", {}, p.address)), [ptag(p.state), p.note ? h("div", { class: "hint" }, p.note) : null],
+      ["sending", "unknown"].includes(p.state) ? h("div", { class: "row" }, doer("It was sent", async () => { await act("staff.payout", { id: p.id, outcome: "sent" }); render(); }, "ghost sm", "Only if OxaPay shows this payout as sent.", "It was sent"), doer("It wasn't sent", async () => { await act("staff.payout", { id: p.id, outcome: "failed" }); render(); }, "ghost sm", "Only if OxaPay shows no such payout: it is sent again.", "Send again")) : null]), "Nothing to check."),
+      h("p", { class: "hint" }, "Needs a check: OxaPay never answered. Look for its number in OxaPay's payout history.")] : null,
     h("h2", {}, "Money that needs a look (" + s.stuck.length + ")"), table(["What", "Amount", "Status", "Since"], s.stuck.map(x => [cap(x.kind) + " " + x.id, usd(x.amount), tag(x.state), when(x.updated)]), "Nothing stuck."),
     h("p", { class: "hint", style: "margin-bottom:12px" }, "Settling means Stripe hasn't done its part yet (often: the creator's payouts aren't ready). It is tried again every 5 minutes."), doer("Try settlements now", async () => { await act("staff.tick"); render(); }, "ghost")];
 };

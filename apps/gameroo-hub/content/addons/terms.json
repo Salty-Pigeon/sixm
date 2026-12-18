@@ -25,7 +25,7 @@
     {
       "h": "A marketplace between buyers and creators",
       "blocks": [
-        { "p": "Most addons on the site are made and listed by independent creators, not by us. When you get or buy one of those, the addon comes from its creator. When you pay for one, you pay the creator directly, on the creator's own Stripe account, and the creator is the seller. We run the site, check each uploaded version before it is public, and take our fee from the creator out of each payment. [SELLER OF RECORD WORDING TO BE CONFIRMED]" },
+        { "p": "Most addons on the site are made and listed by independent creators, not by us. When you get or buy one of those, the addon comes from its creator. When you pay for one by card, you pay the creator directly, on the creator's own Stripe account, and the creator is the seller. When you pay for one in crypto, you pay us, and we pass the creator's part on to them. We run the site, check each uploaded version before it is public, and take our fee from the creator out of each payment. [SELLER OF RECORD WORDING TO BE CONFIRMED]" },
         { "p": "Some addons are listed by {name} staff. Those are ours, and the payment for them goes to us." },
         { "p": "A job is an agreement between the person who asked and the creator they accepted. We hold a job's payment and release it under the rules on the [Refunds and disputes](#/help/refunds) page." }
       ]
@@ -36,10 +36,11 @@
         { "ul": [
           "Prices are in US dollars. Other currencies shown on the site are rough conversions, and your bank decides the final amount.",
           "You pay by card through Stripe Checkout. We never see or store your card number.",
-          "A paid addon is added to your account when Stripe tells us the payment arrived. Until then you do not have it.",
+          "For an addon, you can also pay in crypto through OxaPay. Sending less than the price does not complete the payment. Fees charged by your own wallet are yours to pay.",
+          "A paid addon is added to your account when Stripe tells us the payment arrived, or when OxaPay confirms a crypto payment on the blockchain. Until then you do not have it.",
           "Free addons are added to your account when you get them. No payment details are needed."
         ] },
-        { "p": "The [Buying](#/help/buying) page explains each step." }
+        { "p": "The [Buying](#/help/buying) page explains each step. [CRYPTO PAYMENTS AND PAYOUTS: REGULATORY POSITION TO BE CONFIRMED]" }
       ]
     },
     {
@@ -65,7 +66,7 @@
     {
       "h": "Refunds",
       "blocks": [
-        { "p": "A paid addon from a creator has no refund button on the site. A refund is between you and the creator, who refunds from their own Stripe account. If an addon is faulty, harmful or not as described, report it and [contact us](#/help/contact). We pass it to the creator and can remove an addon that breaks the rules. If you are refunded in full, or your bank takes the payment back, the addon is removed from your account. For an addon listed by {name} staff, we handle the refund." },
+        { "p": "A paid addon from a creator has no refund button on the site. For a card payment, a refund is between you and the creator, who refunds from their own Stripe account. A crypto payment comes to us, so we make any refund of it through OxaPay, and there is no chargeback in crypto. [CRYPTO REFUND TERMS TO BE CONFIRMED] If an addon is faulty, harmful or not as described, report it and [contact us](#/help/contact). We pass it to the creator and can remove an addon that breaks the rules. If you are refunded in full, or your bank takes the payment back, the addon is removed from your account. For an addon listed by {name} staff, we handle the refund." },
         { "p": "You can open a dispute on a paid job before its payment is released. The [Refunds and disputes](#/help/refunds) page says how, and what happens next. That page is part of these terms." },
         { "p": "Nothing on that page limits the rights you have under the Australian Consumer Law. See \"Your consumer rights\" below." }
       ]

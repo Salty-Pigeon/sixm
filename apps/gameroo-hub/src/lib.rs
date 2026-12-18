@@ -12,6 +12,7 @@ pub mod auth;
 pub mod client;
 pub mod community;
 pub mod config;
+pub mod crypto;
 pub mod game;
 pub mod maps;
 pub mod market;

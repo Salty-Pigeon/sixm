@@ -300,6 +300,7 @@ How it works:
 - **Requests and jobs.** A request has a budget. A creator applies with a price, a number of days and a message; only the asker reads applications. Accepting one makes a job and, if it has a price, sends the asker to pay. The creator delivers a zip; the client releases the payment, or it is released by itself 5 days after delivery.
 - **Money.** Payments are in US dollars and go to the hub's own Stripe account (the one in `[supporter]`). A staff member's addons and jobs are the hub's own: staff need no payout account to charge, no fee is taken, and the whole payment stays in the hub's Stripe account (what counts is the seller's role when the payment is made). An addon's payment is released as soon as it is paid; a job's is held until the client releases it. On release the creator's part goes to their own Stripe account (Stripe Connect; they set it up from the site, and Stripe checks who they are) and the hub keeps `fee_percent`. The fee is only taken on what is released, never on what is refunded.
 - **Direct sales.** With `stripe_connect_secret` set, a creator's addon is paid for on the creator's own Stripe account instead (a direct charge): the creator is the seller, Stripe's fees, refunds and chargebacks are theirs, and the hub's `fee_percent` is the payment's application fee. Stripe tells the hub of it at `POST /v1/stripe/connect`, and the hub counts a payment only when it came from the account of the addon's own creator. A full refund or a chargeback there takes the addon from the buyer, and on a full refund the hub gives its fee back. `account.updated` keeps what each account can do up to date: taking payments (to sell addons) and being paid by the hub (for jobs). Staff listings and jobs are paid to the hub's account as before.
+- **Crypto.** With `oxapay_merchant_key`, an addon can also be paid for in crypto through OxaPay: the hub makes an OxaPay invoice in US dollars (the buyer picks the coin, OxaPay turns it into USDT in the hub's OxaPay balance) and gives the addon when OxaPay's signed callback at `POST /v1/crypto/oxapay` says it was paid and OxaPay's own record of the payment agrees. The creator's part stays on the hub's books (`mk_crypto_payouts`) and, with `oxapay_payout_key`, is sent to the USDT address they set once `crypto_payout_usd` is owed, the network's fee taken off. A creator with only an address can charge for addons, paid in crypto only. A payout is a row before it is asked for and only one per creator is in flight: one OxaPay never answered stays "needs a check" until staff mark it sent or not sent. Jobs are not paid in crypto.
 - **Disputes.** A client can open one on a job before its release; the money stays held. Addon sales have none: a refund is made in Stripe, by the creator for a direct sale, and otherwise by hand in the hub's account (refund the payment, reverse the transfer). The creator has 3 days to offer a refund of 0 to 100 percent, and silence refunds everything. The opener accepts the offer or asks staff, whose decision is final. An offer nobody answers in 5 days stands.
 - **Safety.** A row is `settling` from the decision until Stripe has done its part, and each Stripe call that moves money carries an idempotency key made from the row's id: a failed call is tried again every 5 minutes and never done twice. A payment charged back at the bank is frozen and shown to staff. Nothing about an account but its id goes to Stripe.
 - **Email.** With `[email]`, the people concerned are told of sales, applications, deliveries, disputes, decisions and payouts.
@@ -546,6 +547,9 @@ paid = false                             # true: addons and jobs may cost money 
 max_file_mib = 50                        # the biggest addon or delivery a creator may send (staff: any size)
 reserve_gib = 50                         # disk always left free: unapproved files make way for it
 # virustotal_key = "..."                 # scan every uploaded version, for staff to see
+# oxapay_merchant_key = "..."            # addons can be paid for in crypto (Crypto, above)
+# oxapay_payout_key = "..."              # the hub sends creators' crypto parts itself
+# crypto_payout_usd = 20                 # what is owed before a crypto payout (default 20)
 # stripe_connect_secret = "whsec_..."   # creators' addons are paid for on their own Stripe accounts (Direct sales, above)
 # support_email = "help@example.org"   # shown on the site's contact page
 # legal = true                           # show the terms, privacy and seller agreement to everyone
@@ -554,7 +558,7 @@ reserve_gib = 50                         # disk always left free: unapproved fil
 AUD = 1.5                                # one US dollar is 1.5 of them; payments stay in US dollars
 ```
 
-`hub.toml` holds the Stripe keys, the Postmark token and the VirusTotal key, so only the hub's own user should be able to read it.
+`hub.toml` holds the Stripe keys, the OxaPay keys, the Postmark token and the VirusTotal key, so only the hub's own user should be able to read it.
 
 ## The `gameroo-hub` binary
 
