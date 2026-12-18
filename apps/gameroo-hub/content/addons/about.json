@@ -1,0 +1,57 @@
+{
+  "title": "About {name} Addons",
+  "intro": "{name} Addons is a marketplace for addons made for {name} game servers. This page says what it is, who it is for and how it keeps buyers and creators safe.",
+  "sections": [
+    {
+      "h": "What it is",
+      "blocks": [
+        { "p": "{name} Addons is where people share and sell gamemodes, maps, vehicles, weapons, scripts, UI, tools and more. An addon can be free or paid." },
+        { "p": "It is also a place to get an addon made. You post a [request](#/requests) that says what you want and what you would pay, creators apply, and you pick one. That becomes a job." },
+        { "p": "The site uses your {name} account, the same one as in the launcher." }
+      ]
+    },
+    {
+      "h": "Who it is for",
+      "blocks": [
+        { "ul": [
+          "People who want addons: [browse](#/) free and paid addons and download what you get as often as you like. See [How buying works](#/help/buying).",
+          "Creators: list your work under [Sell](#/sell). Listing is free, and on paid sales you keep {keep}%. See the [Seller guide](#/help/selling).",
+          "People who want something made: [ask for an addon](#/new-request) and choose from the creators who apply."
+        ] }
+      ]
+    },
+    {
+      "h": "How review works",
+      "blocks": [
+        { "p": "No addon goes public without a check." },
+        { "ul": [
+          "Every version a creator uploads waits for staff approval, the first one and every update after it. That includes addons listed by staff.",
+          "If staff do not approve a version, they write why and the creator is told, so it can be fixed and uploaded again.",
+          "Anyone signed in can report an addon from its page. Staff look at every report and can remove a listing."
+        ] },
+        { "p": "Work delivered for a job goes straight to the client and is not checked by staff first. What may and may not be listed is in the [content rules](#/help/content-rules)." }
+      ]
+    },
+    {
+      "h": "How money is held",
+      "blocks": [
+        { "p": "Payments are made by card in US dollars on Stripe's checkout page. {name} never sees card numbers." },
+        { "p": "Your payment does not go straight to the creator. {name} holds it first:" },
+        { "ul": [
+          "For an addon, the payment is held for {refund_days} days. In that time the buyer can ask for a refund.",
+          "For a job, the payment is held until the client releases it, or until {release_days} days after the work is delivered.",
+          "If there is a refund request or a dispute, the payment stays held until it is settled."
+        ] },
+        { "p": "When a payment is released, the creator's part goes to their own Stripe account and {name} keeps {fee}%. No fee is taken on money that is refunded. Addons and jobs by {name} staff are {name}'s own, so those payments stay with {name}." },
+        { "p": "More on this is in [Refunds and disputes](#/help/refunds)." }
+      ]
+    },
+    {
+      "h": "Who runs it",
+      "blocks": [
+        { "p": "{name} Addons is run by the {name} team, based in Australia. The [terms](#/help/terms) and the [privacy policy](#/help/privacy) say how the site may be used and what happens to your data. To reach us, see [Contact support](#/help/contact)." },
+        { "note": "{name} is not affiliated with Rockstar Games or Take-Two Interactive." }
+      ]
+    }
+  ]
+}

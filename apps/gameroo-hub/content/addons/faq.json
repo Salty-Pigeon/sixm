@@ -1,0 +1,191 @@
+{
+  "title": "Help",
+  "topics": [
+    {
+      "name": "Buying",
+      "items": [
+        {
+          "q": "Do I need an account to get an addon?",
+          "a": "Yes. You can browse without one, but you must [sign in](#/signin) to get a free addon or buy a paid one. It is the same {name} account you use in the launcher."
+        },
+        {
+          "q": "How do I pay?",
+          "a": "By card, in US dollars, on Stripe's checkout page. {name} never sees your card number. Prices shown in other currencies are rough conversions."
+        },
+        {
+          "q": "Where do I download what I bought?",
+          "a": "Press Download in the price box on the addon's page, or go to [Account, Purchases](#/account/purchases) and press Download beside it. Free addons you got are listed there too."
+        },
+        {
+          "q": "How do I get a newer version?",
+          "a": "Download the addon again. Download always gives you the newest approved version, and the Versions list on the addon's page shows what changed. You do not pay again."
+        },
+        {
+          "q": "How do I install an addon?",
+          "a": "Each addon is a zip file. Unzip it and follow the creator's steps in the addon's description. See [How buying works](#/help/buying) for more."
+        },
+        {
+          "q": "Who can write a review?",
+          "a": "Only people who have the addon. You get one review per addon, from 1 to 5 stars, and you can change it later. The creator can reply to it once."
+        },
+        {
+          "q": "I paid but the addon is not mine yet. What now?",
+          "a": "Wait a moment. The addon is yours as soon as Stripe tells {name} the money arrived, and the page updates by itself. If it is still not yours after a few minutes, see [Contact support](#/help/contact)."
+        }
+      ]
+    },
+    {
+      "name": "Refunds and disputes",
+      "items": [
+        {
+          "q": "Can I get a refund on an addon?",
+          "a": "Yes, if you paid for it and ask within {refund_days} days of buying it. Open the addon from [Account, Purchases](#/account/purchases), press Ask for a refund in the Your payment box, and say what is wrong."
+        },
+        {
+          "q": "What happens after I ask?",
+          "a": "The creator has {answer_days} days to offer a refund of 0 to 100 percent. If they make no offer in that time, you are refunded in full. Your payment stays held until the refund request is settled."
+        },
+        {
+          "q": "What if I do not like the creator's offer?",
+          "a": "Open the refund request under [Account, Disputes](#/account/disputes) and press Ask staff to decide. Staff read both sides and their decision is final. If you do not answer an offer within {offer_days} days, the offer stands."
+        },
+        {
+          "q": "Do I keep the addon after a refund?",
+          "a": "After a full refund, no: you can no longer download it. After a part refund you keep it."
+        },
+        {
+          "q": "How long does a refund take to reach my card?",
+          "a": "The refund is sent back to the card you paid with once it is decided. Banks take a few days to show it."
+        },
+        {
+          "q": "Can I ask for a refund twice on the same payment?",
+          "a": "No. You can ask once per payment, so do not withdraw a refund request unless you mean it. Withdrawing refunds nothing."
+        },
+        {
+          "q": "What if something goes wrong with a job I paid for?",
+          "a": "Open the job from [Account, Jobs](#/account/jobs), press Something is wrong, and open a dispute. You can do this from the time you pay until the payment is released. See [Refunds and disputes](#/help/refunds)."
+        }
+      ]
+    },
+    {
+      "name": "Selling",
+      "items": [
+        {
+          "q": "What does it cost to sell?",
+          "a": "Listing is free. On each paid sale {name} keeps {fee}% and you keep {keep}%. Nothing is taken on money that is refunded."
+        },
+        {
+          "q": "How do I list an addon?",
+          "a": "Go to [Sell](#/sell) and press List an addon. Fill in the details, then upload the pictures and the zip file. It goes live once staff approve the file."
+        },
+        {
+          "q": "What do I need before I can charge?",
+          "a": "Payouts set up under [Account, Payouts](#/account/payouts). Stripe asks who you are and where to pay you. Free addons need no payout setup."
+        },
+        {
+          "q": "When am I paid?",
+          "a": "Your part of each addon sale is paid to your Stripe account {refund_days} days after the sale, once the refund window has closed. A refund request keeps that payment held until it is settled."
+        },
+        {
+          "q": "What can I charge?",
+          "a": "An addon is free, or priced from {min_price} to {max_addon_price}. All prices are in US dollars."
+        },
+        {
+          "q": "How big can my file be?",
+          "a": "The addon is one zip file of at most {max_file}. You can also add a cover picture and up to 5 screenshots, at most 2 MB each."
+        },
+        {
+          "q": "How do updates work?",
+          "a": "Open the addon from [Sell](#/sell) with Edit and upload a new version with a new version number. Staff check every version before people can download it. A newer upload replaces one that is still waiting."
+        }
+      ]
+    },
+    {
+      "name": "Requests and jobs",
+      "items": [
+        {
+          "q": "How do I ask for an addon to be made?",
+          "a": "Go to [Requests](#/requests) and press [Ask for an addon](#/new-request). Say what you want, pick a category and name your budget. You can have up to 10 open requests."
+        },
+        {
+          "q": "Who sees the applications to my request?",
+          "a": "Only you and staff. Each application has a price, the number of days the creator needs, and a message. Other people only see how many creators applied."
+        },
+        {
+          "q": "When do I pay for a job?",
+          "a": "When you accept an application. You have one day to pay. After that the job is cancelled and your request opens again. A job with a price of 0 starts at once."
+        },
+        {
+          "q": "When does the creator get the money?",
+          "a": "When you press Release on the job's page after the work is delivered. If you do nothing, the payment is released by itself {release_days} days after delivery."
+        },
+        {
+          "q": "Can I undo a release?",
+          "a": "No. Releasing sends the payment to the creator and cannot be undone. Check the delivered work first, and open a dispute before releasing if something is wrong."
+        },
+        {
+          "q": "How do I apply to a request?",
+          "a": "Open the request and fill in your price, the days you need (1 to 180) and why you are the right person, in at least 20 characters. For paid work you must set up payouts first under [Account, Payouts](#/account/payouts)."
+        },
+        {
+          "q": "Can I change or withdraw my application?",
+          "a": "Yes, while it is still waiting. Open the request, then press Change application or Withdraw."
+        }
+      ]
+    },
+    {
+      "name": "Your account",
+      "items": [
+        {
+          "q": "Which account do I use?",
+          "a": "Your {name} account, the same one as in the launcher. [Sign in](#/signin) with your email or name and your password."
+        },
+        {
+          "q": "I forgot my password. What do I do?",
+          "a": "On the [sign-in page](#/signin), press Forgot your password? under the sign-in form and enter your account's email. {name} emails you a reset link that works for one hour. If the link is not shown or the email does not arrive, see [Contact support](#/help/contact)."
+        },
+        {
+          "q": "Where do I find what I bought and sold?",
+          "a": "Press your name at the top right to open [Account](#/account). Purchases, Jobs, Requests, Sales, Disputes and Payouts each have their own tab."
+        },
+        {
+          "q": "Can I see prices in my own currency?",
+          "a": "When the site has exchange rates, a currency menu at the top of the page shows prices as a rough conversion. You are always charged in US dollars."
+        },
+        {
+          "q": "How do I change what my creator page says?",
+          "a": "Go to [Account, Payouts](#/account/payouts) and fill in About you, then press Save. It is shown on your creator page with your addons and job reviews."
+        }
+      ]
+    },
+    {
+      "name": "Safety and rules",
+      "items": [
+        {
+          "q": "Are addons checked before I can download them?",
+          "a": "Yes. Every version of every addon waits for staff approval before it is public. Staff can refuse a version or remove a listing. Work delivered for a job is different: it goes straight to the client and staff do not check it first."
+        },
+        {
+          "q": "How do I report a bad addon?",
+          "a": "Sign in and open the addon's page. Press Report this addon under the creator's box, say what is wrong and press Report to staff. Staff look at every report."
+        },
+        {
+          "q": "Is my card safe?",
+          "a": "Payment is taken on Stripe's own checkout page. {name} never sees or stores your card number."
+        },
+        {
+          "q": "What is allowed on the marketplace?",
+          "a": "See the [content rules](#/help/content-rules) and the [terms](#/help/terms)."
+        },
+        {
+          "q": "Is {name} connected to Rockstar Games?",
+          "a": "No. {name} is not affiliated with Rockstar Games or Take-Two Interactive."
+        },
+        {
+          "q": "What happens if staff remove an addon I have?",
+          "a": "It leaves the marketplace and you can no longer download it. You can still open its page from [Account, Purchases](#/account/purchases). If you paid for it and are inside the {refund_days} days, ask for a refund there. A refund request you already opened carries on under [Account, Disputes](#/account/disputes)."
+        }
+      ]
+    }
+  ]
+}

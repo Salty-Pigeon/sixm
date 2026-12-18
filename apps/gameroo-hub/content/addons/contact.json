@@ -1,0 +1,71 @@
+{
+  "title": "Contact support",
+  "intro": "Most problems are solved fastest from the page they are about. This page says which route to use for which problem, and how to email us for everything else.",
+  "sections": [
+    {
+      "h": "A problem with something you bought",
+      "blocks": [
+        { "p": "If a paid addon does not work or is not what was described, ask for a refund from the site. You have {refund_days} days from the day you bought it." },
+        { "ol": [
+          "Go to [Account, Purchases](#/account/purchases) and open the addon.",
+          "In the Your payment box, press Ask for a refund.",
+          "Say what is wrong and press Ask for a refund again."
+        ] },
+        { "p": "The creator answers first, and staff decide if you cannot agree. You can follow the refund request under [Account, Disputes](#/account/disputes). The steps are explained in [Refunds and disputes](#/help/refunds)." },
+        { "note": "Use the refund request, not email, while you are inside the {refund_days} days. It holds the payment so it is not paid out while the problem is open." }
+      ]
+    },
+    {
+      "h": "A bad or unsafe addon",
+      "blocks": [
+        { "p": "If an addon is harmful, stolen or breaks the [content rules](#/help/content-rules), report it from its own page." },
+        { "ol": [
+          "Sign in and open the addon's page.",
+          "Press Report this addon, under the creator's box.",
+          "Say what is wrong with it and press Report to staff."
+        ] },
+        { "p": "The report goes straight to staff, with the addon attached. A report does not refund you: if you paid for the addon, ask for a refund as well." }
+      ]
+    },
+    {
+      "h": "A problem with a job",
+      "blocks": [
+        { "p": "If you paid for a job and the work is late, missing or wrong, open a dispute on the job before its payment is released." },
+        { "ol": [
+          "Go to [Account, Jobs](#/account/jobs) and open the job.",
+          "Press Something is wrong.",
+          "Say what went wrong and press Open dispute."
+        ] },
+        { "p": "The payment stays held while the dispute is open. The creator has {answer_days} days to make an offer, and staff decide if you cannot agree." },
+        { "p": "If you are the creator on a job, you answer a dispute from [Account, Disputes](#/account/disputes). Add your side as a message there and make an offer." }
+      ]
+    },
+    {
+      "h": "A problem with payouts",
+      "blocks": [
+        { "p": "Check [Account, Payouts](#/account/payouts) first. It shows whether Stripe still needs details from you or is still checking them. Stripe, not {name}, asks for and checks those details. [Account, Sales](#/account/sales) shows what is held for you and when each addon sale is paid out." }
+      ]
+    },
+    {
+      "h": "Everything else",
+      "blocks": [
+        { "p": "Email us for anything the routes above do not cover. For example:" },
+        { "ul": [
+          "You cannot sign in, and Forgot your password? on the [sign-in page](#/signin) did not help.",
+          "You paid and the addon or job still does not show as paid after a few minutes.",
+          "A problem with an addon you paid for that you found after the {refund_days}-day refund window closed.",
+          "A question about your account, your data, or the [terms](#/help/terms)."
+        ] },
+        { "contact": true },
+        { "p": "To help us answer quickly, include:" },
+        { "ul": [
+          "Your {name} account name.",
+          "The name of the addon, request or job.",
+          "For a payment, the reference from your receipt email if you have it.",
+          "What happened and what you expected."
+        ] },
+        { "note": "Never send your password or your card number by email." }
+      ]
+    }
+  ]
+}

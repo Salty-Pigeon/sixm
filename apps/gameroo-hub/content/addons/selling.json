@@ -1,0 +1,187 @@
+{
+  "title": "Seller guide",
+  "intro": "How to list an addon on {name} Addons, get it approved, set a price and get paid. It also covers refund requests and paid jobs from the request board.",
+  "sections": [
+    {
+      "h": "Before you start",
+      "blocks": [
+        { "p": "You sell with your {name} account, the same one you use in the launcher. Listing is free. You can have up to 20 addons listed." },
+        { "p": "Read the [content rules](#/help/content-rules) first. Staff check every version against them before it goes public." },
+        { "note": "To charge for an addon or take a paid job, set up payouts first under [Account, Payouts](#/account/payouts). Free addons need no payout setup." }
+      ]
+    },
+    {
+      "h": "Create a listing",
+      "blocks": [
+        { "ol": [
+          "Open [Sell](#/sell) and press List an addon.",
+          "Fill in the details: Name (3 to 80 characters), One line about it (10 to 160 characters, shown on the card), Category, Price in US dollars (0 is free) and Description.",
+          "Press Save and continue. The listing is now a draft that only you and staff can see.",
+          "Add pictures and upload the file, as described below.",
+          "When staff approve the first version, the listing goes live."
+        ] },
+        { "p": "Use the description to say what the addon does, how to install it and what it needs. It can be up to 8,000 characters." },
+        { "p": "You can change the details at any time from [Sell](#/sell), then Edit. Changes to the details and pictures show right away. Only files wait for review." }
+      ]
+    },
+    {
+      "h": "Add pictures",
+      "blocks": [
+        { "p": "On the edit page, under Pictures, upload a Cover picture and use Add a screenshot for more." },
+        { "ul": [
+          "Pictures must be PNG, JPEG or WebP, at most 2 MB each.",
+          "A 4:3 or 16:9 picture looks best.",
+          "A listing shows one cover and up to 5 screenshots. Press Remove on a screenshot to make room for another."
+        ] }
+      ]
+    },
+    {
+      "h": "Upload a version",
+      "blocks": [
+        { "p": "Your addon goes up as one .zip file. On the edit page, under File, choose the .zip, give it a version such as 1.0.0, say what changed, and press Upload version." },
+        { "ul": [
+          "The file can be at most {max_file}.",
+          "It must be a real .zip file with a name that ends in .zip and is at most 64 characters. Anything else is refused.",
+          "A version name uses letters, digits, dots and dashes, and is at most 20 characters.",
+          "Each version needs a new number. You can't reuse the number of a version that is live or waiting for review.",
+          "An addon can have up to 50 versions in all. Versions that were replaced or not approved count too.",
+          "Large files upload in pieces. If your connection drops for a moment, the upload carries on by itself."
+        ] },
+        { "note": "Only one version waits for review at a time. If you upload again before staff have decided, the new file replaces the waiting one." }
+      ]
+    },
+    {
+      "h": "Staff review",
+      "blocks": [
+        { "p": "Staff check every version before people can download it. Until then it shows as Waiting for review." },
+        { "p": "Staff look at whether the file follows the [content rules](#/help/content-rules), in particular:" },
+        { "ul": [
+          "The file is safe to run on a server and does only what the listing says.",
+          "The work is yours to share or sell.",
+          "The name, description and pictures match what is in the zip."
+        ] },
+        { "p": "If the version is approved, you get an email and it goes live. A draft listing goes live with its first approved version." },
+        { "p": "If the version is not approved, you get an email with a note from staff saying why. The version shows as Not approved, with the note beside it. Fix the problem and upload a new version. A version that was live before stays live." },
+        { "p": "If a waiting version shows as File removed, the marketplace ran low on space before staff got to it. You are told by email. Upload the same file again and it goes back in the queue." }
+      ]
+    },
+    {
+      "h": "Updates and new versions",
+      "blocks": [
+        { "p": "To update an addon, upload a new version from its edit page with a new version number and a note on what changed. It waits for staff review like the first one." },
+        { "p": "The current version stays live while the new one waits. Once the new one is approved, the Download button gives the new version, and your notes appear in the Versions list on the addon's page." },
+        { "p": "People who already have the addon get updates at no extra cost, the next time they download it." }
+      ]
+    },
+    {
+      "h": "Set a price",
+      "blocks": [
+        { "p": "An addon is either free or priced from {min_price} to {max_addon_price}. Prices are in US dollars. Buyers may see a rough conversion to their own currency, but they are charged in US dollars." },
+        { "p": "You set the price in the listing's details and can change it at any time. A new price applies to sales from then on." },
+        { "p": "If the price field says paid addons aren't open yet, leave it at 0. You can still list free addons." }
+      ]
+    },
+    {
+      "h": "The fee and what you keep",
+      "blocks": [
+        { "p": "{name} keeps {fee}% of each addon sale or job payment that is released to you. You keep {keep}%. There is no fee to list, and no fee on free addons." },
+        { "p": "The fee is taken only on money you are paid. If a payment is refunded in part, no fee is taken on the refunded part." }
+      ]
+    },
+    {
+      "h": "Set up payouts",
+      "blocks": [
+        { "p": "You are paid through Stripe, to your own Stripe account. {name} never sees your bank details." },
+        { "ol": [
+          "Open [Account, Payouts](#/account/payouts) and press Set up payouts.",
+          "Stripe asks who you are and where to pay you. Answer its questions and come back to the site.",
+          "If Stripe needs more details, the page says so. Press Continue with Stripe to finish.",
+          "When the page says Payouts are set up, you can charge for addons and take paid jobs."
+        ] },
+        { "p": "Stripe may take a day or two to check your details." }
+      ]
+    },
+    {
+      "h": "When you are paid",
+      "blocks": [
+        { "p": "Each payment is held first, then released to your Stripe account." },
+        { "ul": [
+          "An addon sale is released {refund_days} days after the sale. This is the buyer's refund window.",
+          "A job payment is released when the client releases it, or by itself {release_days} days after you deliver.",
+          "A payment with an open refund request or dispute stays held until that is settled."
+        ] },
+        { "p": "You get an email for each sale and each payout. [Account, Sales](#/account/sales) shows each addon sale, what is held for you and what has been paid out." }
+      ]
+    },
+    {
+      "h": "Reply to reviews",
+      "blocks": [
+        { "p": "Only people who have your addon can review it. Each person has one review, which they can change later." },
+        { "p": "You can reply once to each review, from the Reviews section of your addon's page. Your reply shows under the review for everyone, so keep it useful: say what you fixed or how to solve the problem." }
+      ]
+    },
+    {
+      "h": "Refund requests on your addons",
+      "blocks": [
+        { "p": "A buyer can ask for a refund within {refund_days} days of buying. You get an email, and the refund request appears under [Account, Disputes](#/account/disputes). The payment stays held while it is open." },
+        { "ol": [
+          "Open the refund request and read what the buyer wrote. You can use Add a message to ask questions or explain a fix.",
+          "Under Make an offer, enter the percent to refund, from 0 to 100, and press Offer. 100 refunds everything and closes the refund request at once. 0 means you think nothing is owed.",
+          "The buyer accepts your offer or asks staff to decide. If the buyer does not answer within {offer_days} days, your offer stands.",
+          "If staff are asked, they read both sides and decide how much is refunded. Their decision is final."
+        ] },
+        { "note": "You have {answer_days} days to make an offer. A message alone does not count. If you make no offer in time, the buyer is refunded in full." },
+        { "p": "You can change your offer until the buyer answers it. A buyer who is refunded in full loses the addon. A buyer who is refunded in part keeps it. For how this looks from the buyer's side, see [Refunds and disputes](#/help/refunds)." },
+        { "p": "If a buyer reverses a held payment through their bank, that payment is frozen and is not paid out." }
+      ]
+    },
+    {
+      "h": "Take paid jobs from the request board",
+      "blocks": [
+        { "p": "On [Requests](#/requests), people say what they want made and name a budget. You apply, and the client, the person who posted the request, picks one creator." },
+        { "ol": [
+          "Open a request and fill in the Apply form: your price, the days you need (1 to 180) and why you are the right person, in at least 20 characters.",
+          "Press Apply. Only the client and staff can read your application. You can change it or press Withdraw while it is still waiting.",
+          "If you are picked, the job appears under [Account, Jobs](#/account/jobs) as Waiting for payment. The client pays first. The payment is held by {name}, not sent to you yet.",
+          "You get an email when the client has paid and the job is yours."
+        ] },
+        { "ul": [
+          "A job is either free or priced from {min_price} to {max_job_price}.",
+          "Your price can be different from the budget.",
+          "To name a price above 0, you need payouts set up.",
+          "You can't apply to your own request."
+        ] },
+        { "note": "Don't start work while the job says Waiting for payment. If the client does not pay within a day, the job is cancelled and the request opens again." }
+      ]
+    },
+    {
+      "h": "Deliver a job",
+      "blocks": [
+        { "ol": [
+          "Open the job from [Account, Jobs](#/account/jobs).",
+          "Under Deliver, choose the work as a .zip, add a note to the client, and press Deliver. The file can be at most {max_file}.",
+          "The client is emailed and can download the work at once.",
+          "The client checks the work and releases the payment. If the client does nothing, it is released by itself {release_days} days after delivery."
+        ] },
+        { "p": "You can deliver again to fix something, until the payment is released. Each new delivery replaces the last one and starts the {release_days} days again." },
+        { "p": "From the time the client pays until the payment is released, the client can open a dispute. It works like a refund request: you have {answer_days} days to make an offer, and if you make none the client is refunded in full." },
+        { "p": "After the job is paid out, the client can leave a rating and review. It appears on your creator page, along with the number of jobs you have done." }
+      ]
+    },
+    {
+      "h": "Hide a listing",
+      "blocks": [
+        { "p": "To stop offering an addon, open its edit page and, under Visibility, press Hide from the marketplace. Press Show it again to bring it back. The option appears once the addon has an approved version." },
+        { "p": "A hidden addon no longer appears in browse or search and can't be bought. People who already have it can still download it from [Account, Purchases](#/account/purchases)." },
+        { "p": "You can't delete a listing yourself. Hide it instead. Payments already held for a hidden addon are still paid out as normal." }
+      ]
+    },
+    {
+      "h": "If staff remove your listing",
+      "blocks": [
+        { "p": "Staff can remove a listing that breaks the [content rules](#/help/content-rules). You get an email with their reason. A removed listing can't be seen, bought or downloaded by anyone else, and you can't edit it." },
+        { "p": "If you think a removal was a mistake, see [Contact support](#/help/contact). Staff can put a listing back." }
+      ]
+    }
+  ]
+}

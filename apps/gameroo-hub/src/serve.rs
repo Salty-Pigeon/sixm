@@ -496,6 +496,8 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/supporter/cancelled", get(crate::supporter::cancelled))
         .route("/addons", get(crate::addons::page))
         .route("/addons.js", get(crate::addons::script))
+        .route("/addons-font/{name}", get(crate::addons::font))
+        .route("/addons-doc/{slug}", get(crate::addons::doc))
         .route("/v1/market/upload/{kind}", put(crate::addons::upload).layer(DefaultBodyLimit::max(crate::addons::MAX_IMAGE)))
         .route("/v1/market/chunk/{upload}", put(crate::addons::chunk).layer(DefaultBodyLimit::max(crate::addons::CHUNK)))
         .route("/v1/market/file/{kind}/{id}", get(crate::addons::download))

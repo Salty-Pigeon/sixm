@@ -420,7 +420,9 @@ impl Db {
                     .mk_one(&format!("SELECT a.description, a.note, a.shots, a.version_id, a.created, l.* FROM ({ADDON_LIST}) l JOIN mk_addons a ON a.id = l.id WHERE l.id = ?1"), [id])?
                     .ok_or_else(|| no(404, "No such addon."))?;
                 let owner = uid != 0 && uid == n(&a, "creator");
-                if s(&a, "state") != "live" && !owner && !is_staff {
+                // Someone who has it still sees a page that was hidden or removed: their refund is asked for there.
+                let bought = uid != 0 && self.mk_int("SELECT COUNT(*) FROM mk_purchases WHERE user_id = ?1 AND addon_id = ?2 AND state IN ('paid', 'released', 'split', 'settling')", [uid, id])? > 0;
+                if s(&a, "state") != "live" && !owner && !is_staff && !(bought && matches!(s(&a, "state"), "hidden" | "removed")) {
                     return Err(no(404, "No such addon."));
                 }
                 a["shots"] = serde_json::from_str(s(&a, "shots")).unwrap_or_else(|_| json!([]));
@@ -1432,7 +1434,9 @@ mod tests {
         // Staff take it down: buyers can't download it any more.
         act(&db, &u[2], "staff.addon", json!({ "id": id, "removed": true, "note": "Malware" }), 17).unwrap();
         assert!(db.mk_file(&u[1], "addon", id).is_err());
-        assert!(db.mk_read(Some(&u[1]), "addon", &one).is_err());
+        // They still see its page, where a refund is asked for. Nobody else does.
+        assert_eq!(db.mk_read(Some(&u[1]), "addon", &one).unwrap()["addon"]["state"], "removed");
+        assert!(db.mk_read(None, "addon", &one).is_err());
     }
 
     #[test]

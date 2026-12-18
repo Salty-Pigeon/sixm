@@ -1,0 +1,97 @@
+{
+  "title": "How buying works",
+  "intro": "This page covers finding an addon, getting it free or paying for it, downloading it, and what to do afterwards.",
+  "sections": [
+    {
+      "h": "Finding an addon",
+      "blocks": [
+        { "p": "The [Browse](#/) page lists the addons that are live. Type in the search box at the top of the site to look for words in an addon's name or its one-line summary. Narrow the list with the filters:" },
+        { "ul": [
+          "Category, at the left: All addons, Gamemodes, Maps, Vehicles, Weapons, Scripts, UI, Tools or Other.",
+          "Price, at the left: Any price, Free or Paid.",
+          "Order, in the menu above the list: Newest, Most downloaded or Best rated."
+        ] },
+        { "p": "Open an addon to read its description and see its pictures, versions and reviews. The creator's name links to their page, which lists their other addons and reviews of jobs they have done." }
+      ]
+    },
+    {
+      "h": "Free and paid addons",
+      "blocks": [
+        { "p": "You need to [sign in](#/signin) to get any addon. It is the same {name} account you use in the launcher." },
+        { "p": "The price box is at the right of the addon's page." },
+        { "ul": [
+          "A free addon: press Get it free. It is yours at once.",
+          "A paid addon: press the Buy button, which shows the price in US dollars. You are sent to Stripe to pay."
+        ] },
+        { "p": "Paid addons cost from {min_price} to {max_addon_price}. Once an addon is yours you can download it as often as you like." }
+      ]
+    },
+    {
+      "h": "Paying",
+      "blocks": [
+        { "ol": [
+          "Press the Buy button.",
+          "Pay by card on Stripe's checkout page.",
+          "You come back to the addon's page. When Stripe confirms the payment, the page says Payment received and the Download button appears."
+        ] },
+        { "note": "The addon becomes yours only when Stripe confirms the payment. The page checks every few seconds and updates by itself." },
+        { "p": "All payments are in US dollars. If you choose another currency in the menu at the top of the site, the amount shown is a rough conversion. Your bank decides the exact amount in your own currency." },
+        { "p": "{name} never sees your card number. Stripe takes the payment and tells {name} when the money has arrived." }
+      ]
+    },
+    {
+      "h": "Downloading",
+      "blocks": [
+        { "p": "There are two places to download an addon you have:" },
+        { "ul": [
+          "The addon's own page: press Download in the price box.",
+          "[Account, Purchases](#/account/purchases): press Download beside the addon. Free addons you got are listed here too, marked Owned."
+        ] },
+        { "p": "To open your account, press your name at the top right. The file is a zip. Your browser saves it like any other download." }
+      ]
+    },
+    {
+      "h": "Updates",
+      "blocks": [
+        { "p": "When a creator uploads a new version and staff approve it, it becomes the version you get when you press Download. The Versions list on the addon's page shows each approved version, when it was added, its size and what changed." },
+        { "p": "Updates are included in what you paid. To update, download the addon again and replace your old copy." }
+      ]
+    },
+    {
+      "h": "Installing",
+      "blocks": [
+        { "p": "Addons are made for {name} game servers. How to install one depends on what it is, so the creator writes the steps in the addon's description." },
+        { "ol": [
+          "Download the zip.",
+          "Unzip it.",
+          "Follow the creator's steps in the description on the addon's page."
+        ] },
+        { "p": "If an addon you paid for does not work and the creator's steps do not help, you can ask for a refund within {refund_days} days. See [Refunds and disputes](#/help/refunds)." }
+      ]
+    },
+    {
+      "h": "Reviews",
+      "blocks": [
+        { "p": "Only people who have an addon can review it. On the addon's page, under Reviews, choose 1 to 5 stars, write what you think and press Post review." },
+        { "ul": [
+          "You get one review per addon. You can change it later with Change review.",
+          "The creator can reply to your review once.",
+          "You cannot review your own addon."
+        ] }
+      ]
+    },
+    {
+      "h": "Reporting an addon",
+      "blocks": [
+        { "p": "If an addon is harmful, stolen, or breaks the [content rules](#/help/content-rules), tell staff:" },
+        { "ol": [
+          "Sign in and open the addon's page.",
+          "Press Report this addon. It is at the right, under the creator's box.",
+          "Say what is wrong with it, in at least 10 characters, and press Report to staff."
+        ] },
+        { "p": "Staff look at every report and can remove a listing. A removed addon can no longer be downloaded." },
+        { "note": "A report does not refund you. If you paid for the addon, also ask for a refund from the Your payment box on the addon's page. Do it soon: you have {refund_days} days from buying. If staff remove the addon, you can still open its page from [Account, Purchases](#/account/purchases)." }
+      ]
+    }
+  ]
+}

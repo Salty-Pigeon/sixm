@@ -1,0 +1,117 @@
+{
+  "title": "Privacy",
+  "intro": "What {name} Addons knows about you, why, who else sees it, and how to ask for a copy or have it deleted.",
+  "sections": [
+    {
+      "h": "About this page",
+      "blocks": [
+        { "note": "Draft: not yet reviewed by a lawyer." },
+        { "p": "{name} Addons is run by [LEGAL NAME], in Australia. This page covers the addons site. It uses the same {name} account as the launcher." }
+      ]
+    },
+    {
+      "h": "What we collect and why",
+      "blocks": [
+        { "ul": [
+          "Your account name. It is shown publicly beside your listings, reviews, requests and applications.",
+          "Your email address. We use it to sign you in, reset your password, and send receipts and notices about your purchases, sales, jobs and disputes. It is not shown to other users.",
+          "Your password, stored only as a hash. We cannot read it.",
+          "Your purchases and sales: what was bought, when, the amount, and the payment reference from Stripe. We need these to give you your downloads, pay creators and handle refunds.",
+          "What you upload and write: listings, files, pictures, reviews, requests, applications, job deliveries, dispute messages and reports.",
+          "Your IP address. We use it to limit how fast requests can be made and to keep security logs."
+        ] },
+        { "p": "We do not collect more than the site needs to work. We do not sell your information and we do not use it for advertising." }
+      ]
+    },
+    {
+      "h": "Who can see what you write",
+      "blocks": [
+        { "ul": [
+          "Public: your account name, your listings, your creator profile, your reviews and replies, and your requests.",
+          "Only the person who posted the request: applications to it.",
+          "Only the two sides and staff: jobs, deliveries and disputes.",
+          "Only staff: reports, and versions waiting for approval."
+        ] }
+      ]
+    },
+    {
+      "h": "Card details",
+      "blocks": [
+        { "p": "We hold no card numbers. You type your card details on Stripe's own checkout page, and they go to Stripe, not to us. We get back a payment reference and whether the payment succeeded." },
+        { "p": "If you sell, Stripe asks who you are and where to pay you. You give those details to Stripe directly. We never see your bank details." }
+      ]
+    },
+    {
+      "h": "Who we share information with",
+      "blocks": [
+        { "p": "We share only what each service needs to do its job:" },
+        { "ul": [
+          "Stripe, for payments, refunds and payouts. We send Stripe the amount, what the payment is for, and your account's ID number. What you type at Stripe's checkout or payout setup is handled under Stripe's own privacy policy.",
+          "An email delivery provider, to send account and receipt emails. It receives your email address and the text of the email. [EMAIL PROVIDER]",
+          "A content delivery network and proxy that sits in front of the site. Your requests, including your IP address, pass through it, and it may keep copies of free addon files to serve them faster. [CDN PROVIDER]",
+          "File scanning services. Files uploaded for listing may be sent to an outside scanning service, which may share them with its security partners. Files are sent without your name or email. [SCANNING PROVIDER]"
+        ] },
+        { "p": "Some of these services store information outside Australia. [COUNTRIES TO BE CONFIRMED]" },
+        { "p": "We may also disclose information when the law requires it, or when it is needed to deal with fraud or a payment dispute at a bank." }
+      ]
+    },
+    {
+      "h": "Cookies and what your browser keeps",
+      "blocks": [
+        { "p": "The site sets no tracking cookies and has no advertising or analytics trackers." },
+        { "p": "Your browser keeps three small things for the site:" },
+        { "ul": [
+          "A sign-in token, in the browser's local storage, so you stay signed in. Sign out removes it.",
+          "The currency you chose to show prices in, in local storage.",
+          "The page to return to after you sign in, kept only until you close the tab."
+        ] },
+        { "p": "Stripe's checkout page, and the network in front of the site, may set their own cookies that are needed for security and fraud prevention. Those are theirs, not ours." }
+      ]
+    },
+    {
+      "h": "How long we keep it",
+      "blocks": [
+        { "p": "We keep your account information for as long as you have an account. [RETENTION PERIOD AFTER AN ACCOUNT IS CLOSED]" },
+        { "p": "Records of purchases, sales, refunds and disputes may need to be kept longer for tax and accounting reasons, even after an account is deleted. [RETENTION PERIOD FOR PAYMENT RECORDS]" },
+        { "p": "Security logs are kept for [RETENTION PERIOD FOR LOGS]." }
+      ]
+    },
+    {
+      "h": "Seeing, correcting or deleting your information",
+      "blocks": [
+        { "p": "You can ask us for a copy of the information we hold about you, ask us to correct it, or ask us to delete your account." },
+        { "ol": [
+          "Write to [CONTACT EMAIL] from the email address on your account.",
+          "Say what you want: a copy, a correction or deletion.",
+          "We will answer within [RESPONSE TIME]. We may ask you to confirm that the account is yours."
+        ] },
+        { "p": "When an account is deleted, things you posted that other people rely on, such as reviews or a listing someone has bought, may stay on the site without your name. Payment records are kept as described above." }
+      ]
+    },
+    {
+      "h": "Security",
+      "blocks": [
+        { "p": "Passwords are stored only as hashes, and so are sign-in tokens on our side. No system is perfectly safe. [DATA BREACH NOTICE COMMITMENT TO BE CONFIRMED]" }
+      ]
+    },
+    {
+      "h": "Australian privacy law",
+      "blocks": [
+        { "p": "We aim to handle personal information in line with the Australian Privacy Principles. [WHETHER THE PRIVACY ACT APPLIES TO BE CONFIRMED]" },
+        { "p": "If you think we have mishandled your information, write to us first so we can put it right. If you are not satisfied with our answer, you can complain to the Office of the Australian Information Commissioner." }
+      ]
+    },
+    {
+      "h": "Changes to this page",
+      "blocks": [
+        { "p": "If we change how we handle your information, we will update this page. Last updated: [DATE]." }
+      ]
+    },
+    {
+      "h": "Contact",
+      "blocks": [
+        { "p": "Privacy questions and requests: [CONTACT EMAIL], or see the [Contact](#/help/contact) page." }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,145 @@
+{
+  "title": "Terms of use",
+  "intro": "These are the rules for using {name} Addons: your account, buying, what you may do with what you get, and what we can and cannot promise.",
+  "sections": [
+    {
+      "h": "About these terms",
+      "blocks": [
+        { "note": "Draft: not yet reviewed by a lawyer." },
+        { "p": "{name} Addons is run by [LEGAL NAME], in Australia. In these terms, \"we\" and \"us\" mean [LEGAL NAME], and \"the site\" means {name} Addons." },
+        { "p": "By making an account, getting an addon, posting a request or listing something, you agree to these terms. If you sell or take paid jobs, the [Seller agreement](#/help/seller-agreement) also applies to you." }
+      ]
+    },
+    {
+      "h": "Your account",
+      "blocks": [
+        { "p": "You use the same {name} account here as in the launcher. You can browse without one, but you need one to get, buy, review, request or list anything." },
+        { "ul": [
+          "Give a real email address. We send receipts, password resets and notices about your purchases and sales to it.",
+          "Keep your password to yourself. You are responsible for what is done from your account.",
+          "One person, one account. Do not use an account to get around a removal or a suspension.",
+          "If you are under 18, you need a parent's or guardian's permission to buy or sell. [AGE RULES TO BE CONFIRMED]"
+        ] }
+      ]
+    },
+    {
+      "h": "A marketplace between buyers and creators",
+      "blocks": [
+        { "p": "Most addons on the site are made and listed by independent creators, not by us. When you get or buy one of those, the addon comes from its creator. We run the site, check each uploaded version before it is public, take the payment and pass the creator's part on to them." },
+        { "p": "Some addons are listed by {name} staff. Those are ours, and the payment for them stays with us." },
+        { "p": "Requests and jobs work the same way. A job is an agreement between the person who asked and the creator they accepted. We hold the payment and release it under the rules on the [Refunds and disputes](#/help/refunds) page." }
+      ]
+    },
+    {
+      "h": "Buying",
+      "blocks": [
+        { "ul": [
+          "Prices are in US dollars. Other currencies shown on the site are rough conversions, and your bank decides the final amount.",
+          "You pay by card through Stripe Checkout. We never see or store your card number.",
+          "A paid addon is added to your account when Stripe tells us the payment arrived. Until then you do not have it.",
+          "Free addons are added to your account when you get them. No payment details are needed."
+        ] },
+        { "p": "The [Buying](#/help/buying) page explains each step." }
+      ]
+    },
+    {
+      "h": "What you may do with an addon",
+      "blocks": [
+        { "p": "When you get or buy an addon, its creator gives you a licence to use it. You do not own the addon itself." },
+        { "p": "You may:" },
+        { "ul": [
+          "Download it and install it on game servers that you run.",
+          "Change it for use on your own servers, unless its page says otherwise.",
+          "Keep copies as backups."
+        ] },
+        { "p": "You may not:" },
+        { "ul": [
+          "Resell it, share it, or give it to anyone else, changed or unchanged.",
+          "Upload it to another site or list it here as your own.",
+          "Remove the creator's name or credits from it."
+        ] },
+        { "p": "If an addon's page gives different licence terms, those terms apply to that addon. Work delivered for a job is covered by what you and the creator agreed. [DEFAULT RIGHTS IN JOB WORK TO BE CONFIRMED]" },
+        { "note": "Keep your own copy of what you download. If a listing is removed, it can no longer be downloaded from the site." }
+      ]
+    },
+    {
+      "h": "Refunds",
+      "blocks": [
+        { "p": "You can ask for a refund of a paid addon within {refund_days} days of buying it, and you can open a dispute on a paid job before its payment is released. The [Refunds and disputes](#/help/refunds) page says how, and what happens next. That page is part of these terms." },
+        { "p": "Nothing on that page limits the rights you have under the Australian Consumer Law. See \"Your consumer rights\" below." }
+      ]
+    },
+    {
+      "h": "What you post",
+      "blocks": [
+        { "p": "Listings, files, pictures, reviews, requests, applications and messages are yours, and you are responsible for them. Everything you post must follow the [Content rules](#/help/content-rules), which are part of these terms." },
+        { "p": "You let us store what you post and show it on the site so the site can work. Sellers give a wider licence under the [Seller agreement](#/help/seller-agreement)." },
+        { "p": "If you think something on the site breaks the rules or copies your work, use Report to staff on the addon's page, or see [Contact](#/help/contact)." }
+      ]
+    },
+    {
+      "h": "Removal and suspension",
+      "blocks": [
+        { "p": "Staff check every file before a version is public, and can refuse one with a note that says why. Staff can also remove a listing, a review or a request that breaks these terms or the content rules." },
+        { "p": "We can suspend or close an account that breaks these terms, puts other people at risk, or is used for fraud. Where we reasonably can, we will tell you why." },
+        { "p": "You can stop using the site at any time. To have your account deleted, see [Privacy](#/help/privacy)." }
+      ]
+    },
+    {
+      "h": "Not affiliated with Rockstar Games or Take-Two",
+      "blocks": [
+        { "p": "{name} is an independent project. It is not affiliated with, endorsed by or sponsored by Rockstar Games or Take-Two Interactive. Their names and trademarks belong to them." }
+      ]
+    },
+    {
+      "h": "Your consumer rights",
+      "blocks": [
+        { "p": "If you are a consumer in Australia, you have rights under the Australian Consumer Law that cannot be taken away by these terms. Nothing in these terms excludes, restricts or changes those rights." },
+        { "p": "If you buy from outside Australia, you may have similar rights under your own country's law. These terms do not take those away either." }
+      ]
+    },
+    {
+      "h": "What we do not promise",
+      "blocks": [
+        { "p": "Subject to your consumer rights above:" },
+        { "ul": [
+          "Addons made by independent creators are described by those creators. We check each version before it is public, but we do not promise that an addon is free of faults, that it suits your server, or that it will keep working after the game or {name} is updated.",
+          "We do not promise that the site will always be available or free of errors.",
+          "You are responsible for backing up your server before you install anything on it."
+        ] }
+      ]
+    },
+    {
+      "h": "Limit of our liability",
+      "blocks": [
+        { "p": "Subject to your consumer rights above, and as far as the law allows:" },
+        { "ul": [
+          "We are not liable for indirect loss, such as lost profit, lost data or lost players.",
+          "Our total liability to you for an addon or a job is limited to the amount you paid for it.",
+          "Where the law lets us limit what we must do when a consumer guarantee is not met, we limit it to supplying the service again or paying the cost of having it supplied again."
+        ] },
+        { "note": "These limits never apply where the law says they cannot, including under the Australian Consumer Law." }
+      ]
+    },
+    {
+      "h": "Changes to these terms",
+      "blocks": [
+        { "p": "We may change these terms. The current version is always on this page. If a change is significant, we will say so on the site or by email before it takes effect. [NOTICE PERIOD]" },
+        { "p": "A change does not affect a purchase you already made." },
+        { "p": "Last updated: [DATE]." }
+      ]
+    },
+    {
+      "h": "Governing law",
+      "blocks": [
+        { "p": "These terms are governed by the law of [STATE OR TERRITORY], Australia. This does not take away any protection that the law of the place where you live gives you as a consumer." }
+      ]
+    },
+    {
+      "h": "Contact",
+      "blocks": [
+        { "p": "Questions about these terms: [CONTACT EMAIL], or see the [Contact](#/help/contact) page." }
+      ]
+    }
+  ]
+}

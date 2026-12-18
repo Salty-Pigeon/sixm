@@ -1,0 +1,159 @@
+{
+  "title": "Seller agreement",
+  "intro": "The rules for listing addons and taking paid jobs on {name} Addons: what you promise, what we may do with your files, and how and when you are paid.",
+  "sections": [
+    {
+      "h": "About this agreement",
+      "blocks": [
+        { "note": "Draft: not yet reviewed by a lawyer." },
+        { "p": "This agreement is between you and [LEGAL NAME], which runs {name} Addons. It applies when you list an addon, free or paid, or apply for a job. It adds to the [Terms of use](#/help/terms) and the [Content rules](#/help/content-rules), which also apply." }
+      ]
+    },
+    {
+      "h": "What you promise about your work",
+      "blocks": [
+        { "ul": [
+          "You made what you list, or you have the rights to list it and to sell it.",
+          "It does not copy anyone else's work without permission, and it does not include game files or other material you have no right to share.",
+          "It does what its page says, and its description, pictures and version notes are accurate.",
+          "It contains nothing harmful or hidden: no malware, no backdoors, and nothing that collects data without saying so.",
+          "It follows the [Content rules](#/help/content-rules)."
+        ] },
+        { "p": "You keep ownership of your work. Listing it here does not transfer it to us." }
+      ]
+    },
+    {
+      "h": "The licence you give us",
+      "blocks": [
+        { "p": "So the site can do its job, you give us a non-exclusive, worldwide, royalty-free licence to:" },
+        { "ul": [
+          "Store your files, pictures and text.",
+          "Show your listing, pictures and account name on the site and when we promote the site.",
+          "Distribute your files to people who got or bought the addon, including through a content delivery network.",
+          "Make the copies needed to check files, including sending them to outside file scanning services.",
+          "Keep an addon available to people who already have it for as long as the listing stays up."
+        ] },
+        { "p": "This licence is not exclusive. You can sell or share the same work anywhere else. [WHETHER THE LICENCE CONTINUES FOR EXISTING BUYERS AFTER YOU LEAVE]" }
+      ]
+    },
+    {
+      "h": "The licence buyers get",
+      "blocks": [
+        { "p": "Each person who gets or buys your addon receives a licence from you to use it on servers they run, as set out in the [Terms of use](#/help/terms). They may not resell or redistribute it. If you want different terms, state them clearly on the addon's page." }
+      ]
+    },
+    {
+      "h": "Review and removal",
+      "blocks": [
+        { "ul": [
+          "Every version you upload waits for staff approval before it is public. Staff check every file.",
+          "Staff can refuse a version. You get a note that says why, and you can fix it and upload a new version.",
+          "Staff can remove a listing that breaks this agreement, the terms or the content rules. You get a note that says why.",
+          "Once a version is approved, you can hide your own listing with Hide from the marketplace on its edit page under [Sell](#/sell). People who already have it can still download it."
+        ] },
+        { "note": "A removed addon can no longer be downloaded, including by people who already bought it. Sales still inside their refund window can be refunded." }
+      ]
+    },
+    {
+      "h": "The fee",
+      "blocks": [
+        { "p": "Listing is free. On each paid sale and each paid job, {name} keeps {fee}% and you keep {keep}%." },
+        { "ul": [
+          "The fee is taken only from money that is released to you. Nothing is charged on any part that is refunded.",
+          "The fee on a sale or a job is the fee that applied when it was made. A later change does not reach back.",
+          "Free addons and free jobs have no fee."
+        ] },
+        { "p": "We may change the fee. We will tell you before a change takes effect. [NOTICE PERIOD]" }
+      ]
+    },
+    {
+      "h": "When you are paid",
+      "blocks": [
+        { "p": "The buyer's payment goes to {name}'s Stripe account and is held there first." },
+        { "ul": [
+          "An addon sale is held for {refund_days} days, the time in which the buyer can ask for a refund. After that your part is sent to your Stripe account.",
+          "A job's payment is held until the client releases it. If the client does nothing, it is released by itself {release_days} days after your latest delivery.",
+          "While a refund request or a dispute is open, the payment stays held until it is settled."
+        ] },
+        { "p": "You can see what is held and what has been paid out under [Account, Sales](#/account/sales)." }
+      ]
+    },
+    {
+      "h": "Refunds and disputes",
+      "blocks": [
+        { "p": "Refunds come out of the sale they belong to. The full process is on the [Refunds and disputes](#/help/refunds) page. The main points for sellers:" },
+        { "ul": [
+          "When a buyer asks for a refund, or a client opens a dispute, you are told by email and you have {answer_days} days to answer under [Account, Disputes](#/account/disputes).",
+          "You answer by offering a refund of 0 to 100 percent. Offering 100 percent refunds the buyer straight away.",
+          "If you do not answer in time, the buyer is refunded in full.",
+          "If the buyer does not accept your offer, they can ask staff to decide. Staff read both sides, and their decision on the held payment is final.",
+          "If the buyer does not answer your offer in the time shown on the dispute, the offer stands.",
+          "After a part refund, you are paid your {keep}% of what is left."
+        ] }
+      ]
+    },
+    {
+      "h": "Chargebacks",
+      "blocks": [
+        { "p": "A chargeback is when a buyer's bank takes a payment back. If that happens while the payment is still held, it is frozen, nothing is paid out for it, and staff look at it." },
+        { "p": "If a payment is charged back after your part was paid out, or we must refund a buyer because the law requires it, you agree to pay that amount back. We may take it from later payouts. [RECOVERY OF PAID-OUT AMOUNTS AND CHARGEBACK FEES TO BE CONFIRMED]" }
+      ]
+    },
+    {
+      "h": "Payouts through Stripe",
+      "blocks": [
+        { "p": "You are paid through Stripe. Before you can set a price or apply for paid work, you set up a Stripe account under [Account, Payouts](#/account/payouts). Stripe asks who you are and where to pay you. We never see your bank details." },
+        { "ul": [
+          "Stripe's own terms apply to your Stripe account. You accept them with Stripe when you set it up.",
+          "Stripe decides whether your account can be paid and how fast money reaches your bank. We cannot speed that up.",
+          "If Stripe cannot pay you, for example because your account is not finished or is restricted, we cannot send your part until that is fixed. [WHAT HAPPENS TO MONEY THAT CANNOT BE PAID OUT]",
+          "Payouts are in US dollars. Stripe or your bank may convert them and charge for it."
+        ] }
+      ]
+    },
+    {
+      "h": "Taxes",
+      "blocks": [
+        { "p": "You are responsible for your own taxes on what you earn here, including income tax and any GST, VAT or sales tax you owe, and for any registration you need. We do not give tax advice. [WHETHER GST IS COLLECTED ON SALES OR ON THE FEE]" }
+      ]
+    },
+    {
+      "h": "Jobs",
+      "blocks": [
+        { "p": "When you apply to a [request](#/requests), you name a price, a number of days and what you will do. If the client accepts and pays, that is your agreement with them." },
+        { "ul": [
+          "Deliver what you offered, inside the days you gave, from the job's page under [Account, Jobs](#/account/jobs).",
+          "The delivered work must be yours to give, the same as for a listing.",
+          "The client can open a dispute at any time before the payment is released. The dispute rules above apply.",
+          "Keep the job and its payment on the site. Do not ask a client to pay you another way.",
+          "Unless you and the client agreed otherwise in writing, the client may use the delivered work on servers they run. [DEFAULT RIGHTS IN JOB WORK TO BE CONFIRMED]"
+        ] }
+      ]
+    },
+    {
+      "h": "Your responsibility to us",
+      "blocks": [
+        { "p": "If someone makes a claim against us because your work copies theirs, harms their server, or breaks a promise in this agreement, you agree to cover our reasonable loss from that claim, as far as the law allows. [INDEMNITY WORDING TO BE CONFIRMED]" }
+      ]
+    },
+    {
+      "h": "Ending this agreement",
+      "blocks": [
+        { "ul": [
+          "You can stop selling at any time by hiding your listings with Hide from the marketplace. Write to [CONTACT EMAIL] to have them taken down for good.",
+          "We can end this agreement and remove your listings if you break it, the terms or the content rules.",
+          "Payments already held when the agreement ends still follow the rules above: refund windows run out, open disputes are settled, and what is then due to you is paid.",
+          "The promises you made about your work, and the parts about refunds, chargebacks and taxes, still apply to sales made before the end."
+        ] }
+      ]
+    },
+    {
+      "h": "Changes, law and contact",
+      "blocks": [
+        { "p": "We may change this agreement. We will tell sellers by email or on the site before a change takes effect. Last updated: [DATE]." },
+        { "p": "This agreement is governed by the law of [STATE OR TERRITORY], Australia." },
+        { "p": "Questions: [CONTACT EMAIL], or see the [Contact](#/help/contact) page." }
+      ]
+    }
+  ]
+}
