@@ -274,7 +274,7 @@ fn calls(seen: &Arc<Mutex<Vec<String>>>, line: &str) -> Vec<String> {
 }
 
 #[test]
-fn an_addon_is_sold_refunded_and_a_job_is_paid_out() {
+fn an_addon_is_sold_and_paid_out_and_a_job_is_paid_out() {
     let (stripe, seen) = fake_stripe();
     let hub = start("flow", &stripe, true);
     let (maker, maker_id) = hub.register("Maker");
@@ -347,23 +347,19 @@ fn an_addon_is_sold_refunded_and_a_job_is_paid_out() {
     let (s, file) = hub.send("GET", &format!("/v1/market/file/addon/{addon}"), Some(&buyer), &[], b"");
     assert_eq!((s, file), (200, zip(1)));
     let me = hub.get("/v1/market/me", Some(&buyer)).1;
-    assert_eq!((me["purchases"].as_array().unwrap().len(), me["purchases"][0]["state"].as_str()), (1, Some("paid")));
-    assert_eq!(hub.get("/v1/market/me", Some(&maker)).1["creator"]["pending"], 450);
+    // The creator is paid at once: nothing is held, and there is no refund to ask for.
+    assert_eq!((me["purchases"].as_array().unwrap().len(), me["purchases"][0]["state"].as_str()), (1, Some("released")));
+    let sale = calls(&seen, "POST /v1/transfers");
+    assert_eq!(sale.len(), 1, "paid out once, though Stripe told us twice");
+    for part in ["amount=450", "destination=acct_maker", "source_transaction=ch_test_1"] {
+        assert!(sale[0].contains(part), "{part} in {}", sale[0]);
+    }
+    assert!(sale[0].to_ascii_lowercase().contains("idempotency-key: mk-purchase-1-pay"));
+    let seller = hub.get("/v1/market/me", Some(&maker)).1;
+    assert_eq!((seller["creator"]["pending"].as_i64(), seller["creator"]["paid_out"].as_i64()), (Some(0), Some(450)));
     assert_eq!(hub.act("addon.review", &buyer, json!({ "id": addon, "rating": 4, "body": "Slides well." })).0, 200);
-
-    // A refund through a dispute: the creator gives in, Stripe refunds once, the addon goes back.
-    let (s, d) = hub.act("addon.refund", &buyer, json!({ "id": addon, "reason": "It crashes my server on start." }));
-    assert_eq!(s, 200, "{d}");
-    let dispute = d["dispute"].as_i64().unwrap();
-    assert_eq!(hub.get(&format!("/v1/market/dispute?id={dispute}"), Some(&warden)).0, 200);
-    assert_eq!(hub.get(&format!("/v1/market/dispute?id={dispute}"), None).0, 404);
-    assert_eq!(hub.act("dispute.offer", &maker, json!({ "id": dispute, "refund_percent": 100 })).1["closed"], true);
-    let refunds = calls(&seen, "POST /v1/refunds");
-    assert_eq!(refunds.len(), 1);
-    assert!(refunds[0].contains("payment_intent=pi_a") && refunds[0].contains("amount=500") && refunds[0].to_ascii_lowercase().contains("idempotency-key: mk-purchase-1-refund"), "{}", refunds[0]);
-    assert!(calls(&seen, "POST /v1/transfers").is_empty(), "nothing is paid out for a refunded sale");
-    assert_eq!(hub.send("GET", &format!("/v1/market/file/addon/{addon}"), Some(&buyer), &[], b"").0, 403);
-    assert_eq!(hub.get("/v1/market/me", Some(&buyer)).1["purchases"][0]["state"], "refunded");
+    assert_eq!(hub.act("addon.refund", &buyer, json!({ "id": addon, "reason": "It crashes my server on start." })).0, 409);
+    assert!(calls(&seen, "POST /v1/refunds").is_empty());
 
     // A request, an application, a paid job, a delivery, and the release that pays the creator.
     let (s, r) = hub.act("request.save", &buyer, json!({ "title": "A taxi job", "body": "Drive passengers around the city for fares.", "category": "script", "budget": 5000 }));
@@ -389,7 +385,7 @@ fn an_addon_is_sold_refunded_and_a_job_is_paid_out() {
     assert_eq!(hub.act("job.release", &maker, json!({ "id": job })).0, 403, "the client releases");
     let (s, done) = hub.act("job.release", &buyer, json!({ "id": job }));
     assert_eq!((s, done["settling"].is_null()), (200, true), "{done}");
-    let transfers = calls(&seen, "POST /v1/transfers");
+    let transfers = calls(&seen, "POST /v1/transfers").split_off(1);
     assert_eq!(transfers.len(), 1);
     for part in ["amount=3600", "destination=acct_maker", "source_transaction=ch_test_1", "currency=usd"] {
         assert!(transfers[0].contains(part), "{part} in {}", transfers[0]);
@@ -397,8 +393,8 @@ fn an_addon_is_sold_refunded_and_a_job_is_paid_out() {
     assert!(transfers[0].to_ascii_lowercase().contains("idempotency-key: mk-job-1-pay"));
     assert_eq!(hub.get(&format!("/v1/market/job?id={job}"), Some(&buyer)).1["job"]["state"], "released");
     assert_eq!(hub.act("job.release", &buyer, json!({ "id": job })).0, 409, "once");
-    assert_eq!(calls(&seen, "POST /v1/transfers").len(), 1);
-    assert_eq!(hub.get("/v1/market/me", Some(&maker)).1["creator"]["paid_out"], 3600);
+    assert_eq!(calls(&seen, "POST /v1/transfers").len(), 2);
+    assert_eq!(hub.get("/v1/market/me", Some(&maker)).1["creator"]["paid_out"], 450 + 3600);
     assert_eq!(hub.act("job.review", &buyer, json!({ "id": job, "rating": 5, "body": "Fast and tidy." })).0, 200);
     assert_eq!(hub.get(&format!("/v1/market/creator?id={maker_id}"), None).1["job_reviews"][0]["rating"], 5);
     assert_eq!(hub.get("/v1/market/staff", Some(&buyer)).0, 403);
@@ -438,7 +434,7 @@ fn nothing_can_be_charged_while_payments_are_off_and_free_addons_still_work() {
     assert!(hub.act("file.ticket", &warden, json!({ "kind": "version", "id": version })).1["ticket"].is_string(), "one version is still by link");
     assert_eq!(hub.act("addon.state", &maker, json!({ "id": addon, "hidden": true })).0, 200);
     assert_eq!(hub.send("GET", &url, None, &[], b"").0, 404, "hidden: no longer public");
-    // Whoever has it still sees its page (a refund is asked for there); nobody else does.
+    // Whoever has it still sees its page; nobody else does.
     assert_eq!(hub.get(&format!("/v1/market/addon?id={addon}"), Some(&buyer)).1["addon"]["state"], "hidden");
     assert_eq!(hub.get(&format!("/v1/market/addon?id={addon}"), None).0, 404);
     assert_eq!(hub.act("addon.state", &maker, json!({ "id": addon, "hidden": false })).0, 200);

@@ -33,16 +33,15 @@
       ]
     },
     {
-      "h": "How money is held",
+      "h": "How money moves",
       "blocks": [
         { "p": "Payments are made by card in US dollars on Stripe's checkout page. {name} never sees card numbers." },
-        { "p": "Your payment does not go straight to the creator. {name} holds it first:" },
         { "ul": [
-          "For an addon, the payment is held for {refund_days} days. In that time the buyer can ask for a refund.",
-          "For a job, the payment is held until the client releases it, or until {release_days} days after the work is delivered.",
-          "If there is a refund request or a dispute, the payment stays held until it is settled."
+          "For an addon, the creator's part goes to their own Stripe account as soon as you pay. There is no automatic refund window. If something is wrong with an addon, report it and [contact support](#/help/contact).",
+          "For a job, {name} holds the payment until the client releases it, or until {release_days} days after the work is delivered.",
+          "If there is a dispute on a job, the payment stays held until it is settled."
         ] },
-        { "p": "When a payment is released, the creator's part goes to their own Stripe account and {name} keeps {fee}%. No fee is taken on money that is refunded. Addons and jobs by {name} staff are {name}'s own, so those payments stay with {name}." },
+        { "p": "The creator keeps {keep}% and {name} keeps {fee}%. Addons and jobs by {name} staff are {name}'s own, so those payments stay with {name}." },
         { "p": "More on this is in [Refunds and disputes](#/help/refunds)." }
       ]
     },

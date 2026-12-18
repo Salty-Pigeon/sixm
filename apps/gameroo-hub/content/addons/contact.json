@@ -5,14 +5,13 @@
     {
       "h": "A problem with something you bought",
       "blocks": [
-        { "p": "If a paid addon does not work or is not what was described, ask for a refund from the site. You have {refund_days} days from the day you bought it." },
+        { "p": "Addons have no automatic refund window. If a paid addon does not work or is not what was described:" },
         { "ol": [
           "Go to [Account, Purchases](#/account/purchases) and open the addon.",
-          "In the Your payment box, press Ask for a refund.",
-          "Say what is wrong and press Ask for a refund again."
+          "Press Report this addon and say what is wrong.",
+          "Email us at the address under Everything else, below, with the addon's name and what happened."
         ] },
-        { "p": "The creator answers first, and staff decide if you cannot agree. You can follow the refund request under [Account, Disputes](#/account/disputes). The steps are explained in [Refunds and disputes](#/help/refunds)." },
-        { "note": "Use the refund request, not email, while you are inside the {refund_days} days. It holds the payment so it is not paid out while the problem is open." }
+        { "p": "Staff look at it. They can remove the addon and can refund a payment by hand. More is in [Refunds and disputes](#/help/refunds)." }
       ]
     },
     {
@@ -24,7 +23,7 @@
           "Press Report this addon, under the creator's box.",
           "Say what is wrong with it and press Report to staff."
         ] },
-        { "p": "The report goes straight to staff, with the addon attached. A report does not refund you: if you paid for the addon, ask for a refund as well." }
+        { "p": "The report goes straight to staff, with the addon attached. A report alone does not refund you: if you paid for the addon, email us as well." }
       ]
     },
     {
@@ -43,7 +42,7 @@
     {
       "h": "A problem with payouts",
       "blocks": [
-        { "p": "Check [Account, Payouts](#/account/payouts) first. It shows whether Stripe still needs details from you or is still checking them. Stripe, not {name}, asks for and checks those details. [Account, Sales](#/account/sales) shows what is held for you and when each addon sale is paid out." }
+        { "p": "Check [Account, Payouts](#/account/payouts) first. It shows whether Stripe still needs details from you or is still checking them. Stripe, not {name}, asks for and checks those details. [Account, Sales](#/account/sales) shows each addon sale and what has been paid to you." }
       ]
     },
     {
@@ -53,7 +52,7 @@
         { "ul": [
           "You cannot sign in, and Forgot your password? on the [sign-in page](#/signin) did not help.",
           "You paid and the addon or job still does not show as paid after a few minutes.",
-          "A problem with an addon you paid for that you found after the {refund_days}-day refund window closed.",
+          "A problem with an addon you paid for.",
           "A question about your account, your data, or the [terms](#/help/terms)."
         ] },
         { "contact": true },

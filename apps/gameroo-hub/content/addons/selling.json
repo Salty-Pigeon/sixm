@@ -1,6 +1,6 @@
 {
   "title": "Seller guide",
-  "intro": "How to list an addon on {name} Addons, get it approved, set a price and get paid. It also covers refund requests and paid jobs from the request board.",
+  "intro": "How to list an addon on {name} Addons, get it approved, set a price and get paid. It also covers paid jobs from the request board.",
   "sections": [
     {
       "h": "Before you start",
@@ -84,8 +84,8 @@
     {
       "h": "The fee and what you keep",
       "blocks": [
-        { "p": "{name} keeps {fee}% of each addon sale or job payment that is released to you. You keep {keep}%. There is no fee to list, and no fee on free addons." },
-        { "p": "The fee is taken only on money you are paid. If a payment is refunded in part, no fee is taken on the refunded part." }
+        { "p": "{name} keeps {fee}% of each addon sale or job payment. You keep {keep}%. There is no fee to list, and no fee on free addons." },
+        { "p": "The fee is taken only on money you are paid. If a job payment is refunded in part, no fee is taken on the refunded part." }
       ]
     },
     {
@@ -104,13 +104,13 @@
     {
       "h": "When you are paid",
       "blocks": [
-        { "p": "Each payment is held first, then released to your Stripe account." },
         { "ul": [
-          "An addon sale is released {refund_days} days after the sale. This is the buyer's refund window.",
-          "A job payment is released when the client releases it, or by itself {release_days} days after you deliver.",
-          "A payment with an open refund request or dispute stays held until that is settled."
+          "An addon sale: your {keep}% is sent to your Stripe account as soon as the buyer pays. Nothing is held.",
+          "A job payment is held first. It is released when the client releases it, or by itself {release_days} days after you deliver.",
+          "A job payment with an open dispute stays held until that is settled."
         ] },
-        { "p": "You get an email for each sale and each payout. [Account, Sales](#/account/sales) shows each addon sale, what is held for you and what has been paid out." }
+        { "p": "Stripe then pays your bank on its own schedule." },
+        { "p": "You get an email for each sale and each payout. [Account, Sales](#/account/sales) shows each addon sale and what has been paid to you." }
       ]
     },
     {
@@ -121,18 +121,10 @@
       ]
     },
     {
-      "h": "Refund requests on your addons",
+      "h": "If a buyer has a problem",
       "blocks": [
-        { "p": "A buyer can ask for a refund within {refund_days} days of buying. You get an email, and the refund request appears under [Account, Disputes](#/account/disputes). The payment stays held while it is open." },
-        { "ol": [
-          "Open the refund request and read what the buyer wrote. You can use Add a message to ask questions or explain a fix.",
-          "Under Make an offer, enter the percent to refund, from 0 to 100, and press Offer. 100 refunds everything and closes the refund request at once. 0 means you think nothing is owed.",
-          "The buyer accepts your offer or asks staff to decide. If the buyer does not answer within {offer_days} days, your offer stands.",
-          "If staff are asked, they read both sides and decide how much is refunded. Their decision is final."
-        ] },
-        { "note": "You have {answer_days} days to make an offer. A message alone does not count. If you make no offer in time, the buyer is refunded in full." },
-        { "p": "You can change your offer until the buyer answers it. A buyer who is refunded in full loses the addon. A buyer who is refunded in part keeps it. For how this looks from the buyer's side, see [Refunds and disputes](#/help/refunds)." },
-        { "p": "If a buyer reverses a held payment through their bank, that payment is frozen and is not paid out." }
+        { "p": "Addon sales have no refund window, and buyers cannot ask for a refund on the site. A buyer with a faulty addon can report it and contact support. Staff can remove the addon and can refund a payment by hand." },
+        { "p": "If staff refund a sale, or the buyer's bank reverses it, you have already been paid. Staff look at it and may ask you to pay your part back." }
       ]
     },
     {
@@ -164,7 +156,7 @@
           "The client checks the work and releases the payment. If the client does nothing, it is released by itself {release_days} days after delivery."
         ] },
         { "p": "You can deliver again to fix something, until the payment is released. Each new delivery replaces the last one and starts the {release_days} days again." },
-        { "p": "From the time the client pays until the payment is released, the client can open a dispute. It works like a refund request: you have {answer_days} days to make an offer, and if you make none the client is refunded in full." },
+        { "p": "From the time the client pays until the payment is released, the client can open a dispute. It appears under [Account, Disputes](#/account/disputes). You have {answer_days} days to offer a refund of 0 to 100 percent, and if you make no offer the client is refunded in full. A message alone does not count. See [Refunds and disputes](#/help/refunds)." },
         { "p": "After the job is paid out, the client can leave a rating and review. It appears on your creator page, along with the number of jobs you have done." }
       ]
     },
@@ -173,7 +165,7 @@
       "blocks": [
         { "p": "To stop offering an addon, open its edit page and, under Visibility, press Hide from the marketplace. Press Show it again to bring it back. The option appears once the addon has an approved version." },
         { "p": "A hidden addon no longer appears in browse or search and can't be bought. People who already have it can still download it from [Account, Purchases](#/account/purchases)." },
-        { "p": "You can't delete a listing yourself. Hide it instead. Payments already held for a hidden addon are still paid out as normal." }
+        { "p": "You can't delete a listing yourself. Hide it instead." }
       ]
     },
     {

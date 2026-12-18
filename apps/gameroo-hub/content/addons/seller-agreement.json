@@ -51,7 +51,7 @@
           "Staff can remove a listing that breaks this agreement, the terms or the content rules. You get a note that says why.",
           "Once a version is approved, you can hide your own listing with Hide from the marketplace on its edit page under [Sell](#/sell). People who already have it can still download it."
         ] },
-        { "note": "A removed addon can no longer be downloaded, including by people who already bought it. Sales still inside their refund window can be refunded." }
+        { "note": "A removed addon can no longer be downloaded, including by people who already bought it. We may refund people who bought it. See \"Refunds and disputes\" below." }
       ]
     },
     {
@@ -59,7 +59,7 @@
       "blocks": [
         { "p": "Listing is free. On each paid sale and each paid job, {name} keeps {fee}% and you keep {keep}%." },
         { "ul": [
-          "The fee is taken only from money that is released to you. Nothing is charged on any part that is refunded.",
+          "The fee is taken only from money that is paid to you. Nothing is charged on any part of a job payment that is refunded.",
           "The fee on a sale or a job is the fee that applied when it was made. A later change does not reach back.",
           "Free addons and free jobs have no fee."
         ] },
@@ -69,25 +69,26 @@
     {
       "h": "When you are paid",
       "blocks": [
-        { "p": "The buyer's payment goes to {name}'s Stripe account and is held there first." },
+        { "p": "The buyer's payment goes to {name}'s Stripe account." },
         { "ul": [
-          "An addon sale is held for {refund_days} days, the time in which the buyer can ask for a refund. After that your part is sent to your Stripe account.",
+          "For an addon sale, your part is sent to your Stripe account at once. Nothing is held, and there is no refund window.",
           "A job's payment is held until the client releases it. If the client does nothing, it is released by itself {release_days} days after your latest delivery.",
-          "While a refund request or a dispute is open, the payment stays held until it is settled."
+          "While a dispute on a job is open, the payment stays held until it is settled."
         ] },
-        { "p": "You can see what is held and what has been paid out under [Account, Sales](#/account/sales)." }
+        { "p": "You can see your addon sales and what has been paid to you under [Account, Sales](#/account/sales)." }
       ]
     },
     {
       "h": "Refunds and disputes",
       "blocks": [
-        { "p": "Refunds come out of the sale they belong to. The full process is on the [Refunds and disputes](#/help/refunds) page. The main points for sellers:" },
+        { "p": "Addon sales have no refund request on the site. If an addon is faulty, harmful or not as described, we can remove it and refund the buyer. Your part has already been paid to you, so you agree to pay back your part of any amount we refund. We may take it from later payouts. [RECOVERY OF PAID-OUT AMOUNTS AND CHARGEBACK FEES TO BE CONFIRMED]" },
+        { "p": "A refund on a job comes out of the held job payment. The full process is on the [Refunds and disputes](#/help/refunds) page. The main points for sellers:" },
         { "ul": [
-          "When a buyer asks for a refund, or a client opens a dispute, you are told by email and you have {answer_days} days to answer under [Account, Disputes](#/account/disputes).",
-          "You answer by offering a refund of 0 to 100 percent. Offering 100 percent refunds the buyer straight away.",
-          "If you do not answer in time, the buyer is refunded in full.",
-          "If the buyer does not accept your offer, they can ask staff to decide. Staff read both sides, and their decision on the held payment is final.",
-          "If the buyer does not answer your offer in the time shown on the dispute, the offer stands.",
+          "When a client opens a dispute, you are told by email and you have {answer_days} days to answer under [Account, Disputes](#/account/disputes).",
+          "You answer by offering a refund of 0 to 100 percent. Offering 100 percent refunds the client straight away.",
+          "If you do not answer in time, the client is refunded in full.",
+          "If the client does not accept your offer, they can ask staff to decide. Staff read both sides, and their decision on the held payment is final.",
+          "If the client does not answer your offer in the time shown on the dispute, the offer stands.",
           "After a part refund, you are paid your {keep}% of what is left."
         ] }
       ]
@@ -95,8 +96,8 @@
     {
       "h": "Chargebacks",
       "blocks": [
-        { "p": "A chargeback is when a buyer's bank takes a payment back. If that happens while the payment is still held, it is frozen, nothing is paid out for it, and staff look at it." },
-        { "p": "If a payment is charged back after your part was paid out, or we must refund a buyer because the law requires it, you agree to pay that amount back. We may take it from later payouts. [RECOVERY OF PAID-OUT AMOUNTS AND CHARGEBACK FEES TO BE CONFIRMED]" }
+        { "p": "A chargeback is when a buyer's bank takes a payment back. If that happens to a job payment that is still held, it is frozen, nothing is paid out for it, and staff look at it." },
+        { "p": "If a payment is charged back after your part was paid out, as it always is for an addon sale, or we must refund a buyer because the law requires it, you agree to pay that amount back. We may take it from later payouts. [RECOVERY OF PAID-OUT AMOUNTS AND CHARGEBACK FEES TO BE CONFIRMED]" }
       ]
     },
     {
@@ -142,7 +143,7 @@
         { "ul": [
           "You can stop selling at any time by hiding your listings with Hide from the marketplace. Write to [CONTACT EMAIL] to have them taken down for good.",
           "We can end this agreement and remove your listings if you break it, the terms or the content rules.",
-          "Payments already held when the agreement ends still follow the rules above: refund windows run out, open disputes are settled, and what is then due to you is paid.",
+          "Job payments already held when the agreement ends still follow the rules above: open disputes are settled, and what is then due to you is paid.",
           "The promises you made about your work, and the parts about refunds, chargebacks and taxes, still apply to sales made before the end."
         ] }
       ]

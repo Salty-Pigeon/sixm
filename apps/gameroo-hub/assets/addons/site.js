@@ -119,7 +119,9 @@ const STATES = {
   unpaid: ["Waiting for payment", "warn"], working: ["Being made", "warn"], delivered: ["Delivered", "good"], cancelled: ["Cancelled", ""],
   offer: ["Offer made", "warn"], review: ["With staff", "warn"],
 };
-const tag = (state, free) => { const s = STATES[state] || [cap(state), ""]; return h("span", { class: "tag " + s[1] }, free && state === "released" ? "Owned" : s[0]); };
+const tag = state => { const s = STATES[state] || [cap(state), ""]; return h("span", { class: "tag " + s[1] }, s[0]); };
+// A purchase as its buyer sees it: whether the creator was paid is not their business.
+const bought = p => p.state === "released" ? h("span", { class: "tag good" }, p.amount ? "Paid" : "Owned") : tag(p.state);
 
 // Asks before something that can't be taken back. Cancel has the focus.
 function sure(text, yes) {
@@ -266,7 +268,6 @@ PAGES[""] = async function () {
     h("div", { class: "pic c-gamemode" }, h("span", { class: "blank" }, icon("box", 84)))));
   hero.append(h("ul", { class: "trust" },
     h("li", {}, icon("shield", 18), "Checked by staff"),
-    CFG.paid ? h("li", {}, icon("back", 18), CFG.refund_days + "-day refunds") : null,
     CFG.paid ? h("li", {}, icon("coin", 18), "Creators keep " + (100 - CFG.fee_percent) + "%") : null));
   load();
   return [h("h1", { class: "sr" }, "Addons for " + NAME() + " servers"), hero, h("div", { class: "browse" },
@@ -296,9 +297,8 @@ PAGES.addon = async function (id, flag) {
       h("div", { class: "amount" }, a.price ? usd(a.price) : "Free", a.price ? h("small", {}, "USD", rough(a.price) ? " · about " + rough(a.price) : "") : null),
       mine.owned && !mine.owner ? h("p", { class: "small", style: "margin:8px 0 0;color:var(--good)" }, "You have this addon.") : null,
       h("div", { style: "display:grid;gap:10px;margin-top:16px" }, buy),
-      h("ul", { class: "checks" }, check("Checked by staff"), a.price ? check(CFG.refund_days + "-day refunds") : null, check("Updates included"))),
-    p && p.amount > 0 ? h("div", { class: "box small" }, h("div", { class: "row" }, h("b", { class: "grow" }, "Your payment"), usd(p.amount), tag(p.state)),
-      p.state === "paid" && !mine.dispute ? [h("p", { class: "hint", style: "margin:10px 0" }, "The refund window ends " + left(p.release_at) + "."), refundForm(a.id)] : null,
+      h("ul", { class: "checks" }, check("Checked by staff"), check("Updates included"))),
+    p && p.amount > 0 ? h("div", { class: "box small" }, h("div", { class: "row" }, h("b", { class: "grow" }, "Your payment"), usd(p.amount), bought(p)),
       mine.dispute ? h("p", { style: "margin:10px 0 0" }, h("a", { href: "#/dispute/" + mine.dispute }, "See the refund request")) : null) : null,
     h("div", { class: "box" }, h("dl", { class: "facts" },
       h("dt", {}, "Category"), h("dd", {}, kind(a.category)),
@@ -331,11 +331,6 @@ PAGES.addon = async function (id, flag) {
     h("div", { class: "cols" }, body, side));
   return out;
 };
-function refundForm(id) {
-  const box = h("div", {});
-  box.append(h("button", { type: "button", class: "ghost sm", on: { click: () => { box.replaceChildren(form([{ k: "reason", label: "What is wrong with it?", type: "textarea", rows: 3, }], "Ask for a refund", async v => { const d = await act("addon.refund", { id, reason: v.reason }); go("/dispute/" + d.dispute); })); box.querySelector("textarea").focus(); } } }, "Ask for a refund"));
-  return box;
-}
 function reportBox(id) {
   const box = h("div", { class: "small" });
   box.append(h("button", { type: "button", class: "link quiet", on: { click: () => { const f = form([{ k: "reason", label: "What is wrong with this addon?", type: "textarea", rows: 3, }], "Report to staff", async v => { await act("addon.report", { id, reason: v.reason }); box.replaceChildren(h("div", { class: "ok", role: "status" }, "Thanks. Staff will look at it.")); }); box.replaceChildren(f); f.querySelector("textarea").focus(); } } }, "Report this addon"));
@@ -371,7 +366,7 @@ PAGES.creator = async function (id) {
 PAGES.sell = async function () {
   if (!need()) return [];
   const me = await get("me");
-  return [head("Your addons", CFG.paid ? ME && ME.staff ? "Staff listings: no fee, no payout." : "You keep " + (100 - CFG.fee_percent) + "% of each sale, paid " + CFG.refund_days + " days later." : "Free addons only for now.", h("a", { class: "btn ghost", href: "#/help/selling" }, "Seller guide"), h("a", { class: "btn", href: "#/edit/new" }, "List an addon")),
+  return [head("Your addons", CFG.paid ? ME && ME.staff ? "Staff listings: no fee, no payout." : "You keep " + (100 - CFG.fee_percent) + "% of each sale." : "Free addons only for now.", h("a", { class: "btn ghost", href: "#/help/selling" }, "Seller guide"), h("a", { class: "btn", href: "#/edit/new" }, "List an addon")),
     CFG.paid && !me.creator.ready && !(ME && ME.staff) ? h("div", { class: "note" }, "To charge for addons or take paid jobs, ", h("a", { href: "#/account/payouts" }, "set up payouts"), " first.") : null,
     table(["Addon", "Price", "Status", "Downloads", ""], me.addons.map(a => [h("a", { href: "#/addon/" + a.id }, h("b", {}, a.title)), money(a.price), h("span", { class: "row", style: "gap:6px" }, tag(a.state), a.pending ? tag("pending") : null), a.got, h("a", { class: "btn ghost sm", href: "#/edit/" + a.id }, "Edit")]),
       empty("box", "Nothing listed yet", null, h("a", { class: "btn", href: "#/edit/new" }, "List an addon")))];
@@ -528,14 +523,14 @@ PAGES.account = async function (tab) {
   const tabs = [["purchases", "Purchases"], ["jobs", "Jobs"], ["requests", "Requests"], ["sales", "Sales"], ["disputes", "Disputes"], ["payouts", "Payouts"]];
   const out = [h("div", { class: "who" }, h("span", { class: "ava big", "aria-hidden": "true" }, (me.name || "?")[0].toUpperCase()), h("div", {}, h("h1", { class: "tight" }, me.name), h("a", { class: "small dim", href: "#/creator/" + me.id }, "See your public page"))),
     h("div", { class: "tabs", role: "navigation", "aria-label": "Account" }, tabs.map(t => h("a", { href: "#/account/" + t[0], class: t[0] === tab ? "on" : "", "aria-current": t[0] === tab ? "page" : null }, t[1])))];
-  if (tab === "purchases") out.push(table(["Addon", "Paid", "Status", "When", ""], me.purchases.map(p => [h("a", { href: "#/addon/" + p.addon_id }, h("b", {}, p.title || "(gone)")), money(p.amount), tag(p.state, !p.amount), when(p.created), ["paid", "released", "split", "settling"].includes(p.state) ? doer("Download", () => download("addon", p.addon_id), "ghost sm") : null]),
+  if (tab === "purchases") out.push(table(["Addon", "Paid", "Status", "When", ""], me.purchases.map(p => [h("a", { href: "#/addon/" + p.addon_id }, h("b", {}, p.title || "(gone)")), money(p.amount), bought(p), when(p.created), ["paid", "released", "split", "settling"].includes(p.state) ? doer("Download", () => download("addon", p.addon_id), "ghost sm") : null]),
     empty("box", "No addons yet", null, h("a", { class: "btn", href: "#/" }, "Browse addons"))));
   if (tab === "jobs") out.push(table(["Job", "You are", "Amount", "Status", "When"], me.jobs.map(j => [h("a", { href: "#/job/" + j.id }, h("b", {}, j.title || "(gone)")), j.client_id === me.id ? "Client" : "Creator", j.amount ? usd(j.amount) : "Free", h("span", { class: "row", style: "gap:6px" }, tag(j.state), j.dispute ? tag("review") : null), when(j.created)]),
     empty("chat", "No jobs yet", null, h("a", { class: "btn ghost", href: "#/requests" }, "See requests"))));
   if (tab === "requests") out.push(h("h2", { style: "margin-top:0" }, "Your requests"), table(["Request", "Budget", "Status", "When"], me.requests.map(q => [h("a", { href: "#/request/" + q.id }, h("b", {}, q.title)), money(q.budget), tag(q.state), when(q.created)]), "No requests."),
     h("h2", {}, "Your applications"), table(["Request", "Your price", "Days", "Status"], me.applications.map(p => [h("a", { href: "#/request/" + p.request_id }, h("b", {}, p.title || "(gone)")), money(p.price), p.days, tag(p.state)]), "No applications."));
   if (tab === "sales") out.push(h("div", { class: "row", style: "margin-bottom:18px" }, h("div", { class: "stat" }, h("span", { class: "dim small" }, "Held for you"), h("b", {}, usd(me.creator.pending))), h("div", { class: "stat" }, h("span", { class: "dim small" }, "Paid out"), h("b", {}, usd(me.creator.paid_out)))),
-    table(["Addon", "Paid", "Your part", "Status", "When"], me.sales.map(p => [h("a", { href: "#/addon/" + p.addon_id }, h("b", {}, p.title || "(gone)")), usd(p.amount), usd(Math.floor((p.amount - p.refunded) * (100 - p.fee_percent) / 100)), [tag(p.state), p.state === "paid" ? h("div", { class: "small dim" }, "paid out " + left(p.release_at)) : null], when(p.created)]), "No sales yet."));
+    table(["Addon", "Paid", "Your part", "Status", "When"], me.sales.map(p => [h("a", { href: "#/addon/" + p.addon_id }, h("b", {}, p.title || "(gone)")), usd(p.amount), usd(Math.floor((p.amount - p.refunded) * (100 - p.fee_percent) / 100)), tag(p.state), when(p.created)]), "No sales yet."));
   if (tab === "disputes") out.push(table(["About", "Amount", "You are", "Status", ""], me.disputes.map(d => [h("b", {}, d.title || "(gone)"), usd(d.amount), d.opener_id === me.id ? "Asking" : "Answering", tag(d.state), h("a", { class: "btn ghost sm", href: "#/dispute/" + d.id }, "Open")]), "No disputes."));
   if (tab === "payouts") {
     const box = h("div", { class: "box", "aria-live": "polite" }, h("p", { class: "dim" }, "Checking..."));
@@ -617,7 +612,7 @@ const legal = () => !!(CFG.legal || (ME && ME.staff));
 const DOCS = {};
 // Fills the `{tokens}` in help text from this hub's own settings.
 function fill(s) {
-  const t = { name: NAME(), fee: CFG.fee_percent, keep: 100 - CFG.fee_percent, refund_days: CFG.refund_days, release_days: CFG.release_days, answer_days: CFG.answer_days, offer_days: CFG.offer_days,
+  const t = { name: NAME(), fee: CFG.fee_percent, keep: 100 - CFG.fee_percent, release_days: CFG.release_days, answer_days: CFG.answer_days, offer_days: CFG.offer_days,
     max_file: size(CFG.max_file_mib * 1048576), min_price: usd(CFG.min_price), max_addon_price: usd(CFG.max_addon_price), max_job_price: usd(CFG.max_job_price) };
   s = String(s).replace(/\{([a-z_]+)\}/g, (all, k) => t[k] == null ? all : t[k]);
   return CFG.support_email ? s.split("[CONTACT EMAIL]").join(CFG.support_email) : s;

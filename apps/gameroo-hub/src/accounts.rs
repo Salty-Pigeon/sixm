@@ -133,6 +133,8 @@ const MIGRATIONS: &[&str] = &[
     crate::market::SCHEMA,
     // 10: the marketplace's chunked uploads, virus scans, and held files that run out.
     crate::market::SCHEMA_UPLOADS,
+    // 11: addon payments are paid out at once, the waiting ones too.
+    crate::market::SCHEMA_INSTANT,
 ];
 
 /// A tier is earned every this many levels.
