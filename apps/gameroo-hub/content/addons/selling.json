@@ -15,8 +15,8 @@
       "blocks": [
         { "ol": [
           "Open [Sell](#/sell) and press List an addon.",
-          "Fill in the details: Name (3 to 80 characters), One line about it (10 to 160 characters, shown on the card), Category, Price in US dollars (0 is free) and Description.",
-          "Press Save and continue. The listing is now a draft that only you and staff can see.",
+          "Enter an addon name (3 to 80 characters), category and short summary (10 to 160 characters). Choose Free or Paid and optionally add a description.",
+          "Press Save draft and continue. The listing is now a draft that only you and staff can see.",
           "Add pictures and upload the file, as described below.",
           "When staff approve the first version, the listing goes live."
         ] },
@@ -38,7 +38,7 @@
     {
       "h": "Upload a version",
       "blocks": [
-        { "p": "Your addon goes up as one .zip file. On the edit page, under File, choose the .zip, give it a version such as 1.0.0, say what changed, and press Upload version." },
+        { "p": "Your addon goes up as one .zip file. On the edit page, under Versions, choose the .zip, give it a version such as 1.0.0, say what changed, and press Upload for review." },
         { "ul": [
           "The file can be at most {max_file}.",
           "It must be a real .zip file with a name that ends in .zip and is at most 64 characters. Anything else is refused.",

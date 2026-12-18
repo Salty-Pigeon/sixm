@@ -244,11 +244,15 @@ pub fn front(
 
 /// A labelled input. `peek`: a Show/Hide switch for a password.
 fn field(id: &str, label: &str, kind: &str, auto: &str, extra: &str, hint: &str, peek: bool) -> String {
-    let peek = if peek { format!("<button type=\"button\" class=\"peek\" data-for=\"{id}\">Show</button>") } else { String::new() };
-    let hint = if hint.is_empty() { String::new() } else { format!("<p class=\"hint\">{hint}</p>") };
+    let peek = if peek { format!("<button type=\"button\" class=\"peek\" data-for=\"{id}\" aria-controls=\"{id}\" aria-pressed=\"false\">Show</button>") } else { String::new() };
+    let (described, hint) = if hint.is_empty() {
+        (String::new(), String::new())
+    } else {
+        (format!(" aria-describedby=\"{id}-hint\""), format!("<p class=\"hint\" id=\"{id}-hint\">{hint}</p>"))
+    };
     format!(
         "<div class=\"field\"><div class=\"lrow\"><label for=\"{id}\">{label}</label>{peek}</div>\
-<input id=\"{id}\" type=\"{kind}\" autocomplete=\"{auto}\" {extra} required>{hint}</div>"
+<input id=\"{id}\" type=\"{kind}\" autocomplete=\"{auto}\" {extra}{described} required>{hint}</div>"
     )
 }
 
@@ -573,6 +577,7 @@ if ($("account")) {
     const show = i.type === "password";
     i.type = show ? "text" : "password";
     b.textContent = show ? "Hide" : "Show";
+    b.setAttribute("aria-pressed", String(show));
   }));
   if ($("tab-signin")) $("tab-signin").addEventListener("click", () => mode(false));
   if ($("tab-create")) $("tab-create").addEventListener("click", () => mode(true));
