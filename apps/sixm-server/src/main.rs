@@ -306,8 +306,9 @@ enum Command {
         /// Play a recorded path (csv) in a loop.
         #[arg(long)]
         path: Option<String>,
-        /// The ped model to show as (a 64-bit hash, hex; default: the receiver's own).
-        #[arg(long)]
+        /// The ped model to show as (64-bit hex). GameRoo defaults to Local Guy.
+        // With zero, a peer waits for a first model that a headless bot never sends.
+        #[arg(long, default_value_if("gameroo", "true", "13bb5f7616899f6d"))]
         model: Option<String>,
         /// Cycle one worn item every ten seconds (hex; requires --stand and --model).
         #[arg(long, requires_all = ["stand", "model"], conflicts_with_all = ["walk", "path"])]
@@ -512,6 +513,30 @@ fn the_check_takes_a_bind_as_the_start_does() {
     for bad in ["::1:30120", "0.0.0.0:99999", "0.0.0.0:port"] {
         assert!(!bind_problems(bad).is_empty(), "{bad}");
     }
+}
+
+#[test]
+fn gameroo_bot_advertises_a_ped_unless_overridden() {
+    let model = |flags: &[&str]| {
+        let args = Args::parse_from(
+            ["sixm-server", "bot", "localhost"]
+                .into_iter()
+                .chain(flags.iter().copied()),
+        );
+        let Some(Command::Bot { model, .. }) = args.command else {
+            unreachable!()
+        };
+        model
+    };
+    assert_eq!(
+        model(&["--gameroo", "--ping", "0"]).as_deref(),
+        Some("13bb5f7616899f6d")
+    );
+    assert_eq!(
+        model(&["--gameroo", "--model", "2d0764b63ae0cb7e"]).as_deref(),
+        Some("2d0764b63ae0cb7e")
+    );
+    assert_eq!(model(&["--stand"]), None);
 }
 
 fn main() {
