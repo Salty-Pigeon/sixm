@@ -802,9 +802,24 @@ pub(crate) fn shell(hub: &Hub) -> Response {
 }
 
 /// `GET /addons`.
-pub async fn page(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
-    if let Err(r) = hub.admit(peer, &headers, Class::Read).and_then(|_| market(&hub).map(drop)) {
+pub async fn page(
+    State(hub): State<Arc<Hub>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if let Err(r) = hub.admit(peer, &headers, Class::Read) {
         return r;
+    }
+    // Keep launcher visits in the same browser session as visits from the homepage.
+    let launcher = uri.query() == Some("from=launcher");
+    match market(&hub) {
+        Ok((_, site)) if launcher => {
+            return axum::response::Redirect::to(&format!("{}/", site.public_url)).into_response();
+        }
+        Err(_) if launcher => return axum::response::Redirect::to("/").into_response(),
+        Err(r) => return r,
+        Ok(_) => {}
     }
     shell(&hub)
 }

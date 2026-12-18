@@ -66,212 +66,172 @@ pub fn ping_origins(m: &Channel) -> Vec<String> {
     all
 }
 
-const STYLE: &str = "
-*{box-sizing:border-box;border-radius:0}
-[hidden]{display:none!important}
-body{margin:0;background:#0b0b0c;color:#e8e8e8;font-family:Bahnschrift,'DIN Alternate','Arial Narrow',sans-serif;font-stretch:condensed}
-main{max-width:960px;margin:0 auto;padding:40px 20px 48px}
-.top{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:8px}
-h1{margin:0;font-size:56px;line-height:1;letter-spacing:1px;text-transform:uppercase;color:#f5c518}
-.chip{display:inline-flex;align-items:center;gap:10px;padding:8px 14px;border:1px solid #f5c518;color:#f5c518;text-decoration:none;font-size:15px;text-transform:uppercase;letter-spacing:1px}
-.chip:hover{background:#f5c518;color:#0b0b0c}
-.chip.in{border-color:#3a3a3e;color:#e8e8e8;text-transform:none;letter-spacing:0;font-size:16px}
-.chip.in:hover{border-color:#f5c518;background:none;color:#e8e8e8}
-.chip i{font-style:normal;width:22px;height:22px;background:#f5c518;color:#0b0b0c;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:13px}
-h2{margin:44px 0 14px;font-size:20px;text-transform:uppercase;letter-spacing:2px;color:#f5c518;border-bottom:2px solid #f5c518;padding-bottom:6px}
-p{color:#a8a8a8}
-.lead{font-size:18px;margin:12px 0 8px}
-a.button{display:inline-block;margin-top:8px;padding:14px 28px;background:#f5c518;color:#0b0b0c;font-weight:700;font-size:20px;text-decoration:none;text-transform:uppercase;letter-spacing:1px}
-a.button:hover{background:#ffd84d}
-.about{margin-top:14px;color:#8a8a8a;font-size:13px;line-height:1.6}
-.about code{color:#d0d0d0;word-break:break-all}
-.about a{color:#f5c518}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:28px 0 8px}
-.stat{background:#151517;padding:12px 14px;border-top:3px solid #333}
-.stat.hot{border-top-color:#f5c518}
-.stat b{display:block;font-size:28px;color:#e8e8e8;font-variant-numeric:tabular-nums}
-.stat span{font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#a8a8a8}
-.notes{background:#151517;padding:14px 16px;border-left:4px solid #f5c518;color:#d0d0d0;line-height:1.45}
-.notes small{display:block;margin-top:8px;color:#6c6c6c}
-.server{display:flex;justify-content:space-between;gap:16px;padding:14px 16px;margin-bottom:8px;background:#151517;border-left:4px solid #333}
-.server.on{border-left-color:#f5c518}
-.name{font-size:20px;font-weight:700}
-.region{font-size:12px;padding:1px 6px;margin-left:8px;background:#2a2a2d;color:#ccc;text-transform:uppercase;letter-spacing:1px;vertical-align:middle}
-.about{color:#a8a8a8;font-size:14px;margin-top:4px}
-.who{color:#6c6c6c;font-size:13px;margin-top:6px}
-.tags{margin-top:6px}
-.tags span{display:inline-block;font-size:11px;padding:1px 6px;margin:0 4px 4px 0;border:1px solid #333;color:#a8a8a8;text-transform:uppercase;letter-spacing:1px}
-.status{text-align:right;white-space:nowrap;font-size:16px}
-.status small{display:block;color:#6c6c6c;font-size:12px;margin-top:4px;font-family:Consolas,monospace}
-.on .status{color:#f5c518}
-.off .status{color:#6c6c6c}
-.ping{display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-size:14px;color:#a8a8a8;font-variant-numeric:tabular-nums}
-.ping::before{content:'';width:8px;height:8px;background:#555}
-.ping.good::before{background:#7bd88f}.ping.ok::before{background:#f5c518}.ping.slow::before{background:#ff6b6b}
-.acct{display:grid;grid-template-columns:1fr minmax(0,420px);gap:40px;align-items:start}
-@media (max-width:760px){.acct{grid-template-columns:1fr;gap:20px}h1{font-size:44px}.server{flex-direction:column;gap:8px}.status{text-align:left}}
-.perks{list-style:none;margin:0;padding:0;display:grid;gap:18px}
-.perks li{padding-left:18px;border-left:3px solid #f5c518}
-.perks b{display:block;font-size:18px;color:#e8e8e8;margin-bottom:2px}
-.perks span{color:#a8a8a8;font-size:15px;line-height:1.4}
-.pitch .lead{margin:0 0 22px;color:#e8e8e8;font-size:22px}
-.card{background:#151517;border:1px solid #232326;padding:24px}
-.seg{display:grid;grid-template-columns:1fr 1fr;background:#0b0b0c;border:1px solid #2a2a2d;padding:3px;margin-bottom:22px}
-.seg button{background:none;border:0;padding:10px 0;color:#8a8a8a;font:inherit;font-size:15px;text-transform:uppercase;letter-spacing:1px;cursor:pointer}
-.seg button:hover{color:#e8e8e8}
-.seg button.on{background:#f5c518;color:#0b0b0c;font-weight:700}
-.card h3{margin:0 0 18px;font-size:22px;text-transform:uppercase;letter-spacing:1px}
-form{display:grid;gap:16px}
-.field{display:grid;gap:6px}
-.lrow{display:flex;justify-content:space-between;align-items:baseline}
-label{font-size:12px;text-transform:uppercase;letter-spacing:1.5px;color:#a8a8a8}
-.peek{background:none;border:0;padding:0;color:#8a8a8a;font:inherit;font-size:12px;text-transform:uppercase;letter-spacing:1px;cursor:pointer}
-.peek:hover{color:#f5c518}
-input{width:100%;height:46px;padding:0 14px;background:#0b0b0c;border:1px solid #333;color:#e8e8e8;font:inherit;font-size:17px}
-input::placeholder{color:#555}
-input:hover{border-color:#444}
-input:focus{outline:none;border-color:#f5c518;box-shadow:0 0 0 1px #f5c518}
-.hint{font-size:13px;color:#6c6c6c;margin:0;line-height:1.35}
-button.go{height:50px;margin-top:4px;background:#f5c518;color:#0b0b0c;border:0;font:inherit;font-weight:700;font-size:17px;text-transform:uppercase;letter-spacing:1.5px;cursor:pointer}
-button.go:hover{background:#ffd84d}
-button.ghost{height:42px;padding:0 18px;background:transparent;color:#e8e8e8;border:1px solid #444;font:inherit;font-size:14px;text-transform:uppercase;letter-spacing:1px;cursor:pointer}
-button.ghost:hover{border-color:#f5c518}
-button.ghost.danger:hover{border-color:#ff6b6b;color:#ff6b6b}
-button:disabled{opacity:.5;cursor:default}
-.err{background:#2a1416;border-left:3px solid #ff6b6b;padding:10px 12px;color:#f0d0d0;font-size:14px}
-.ok{background:#14261a;border-left:3px solid #7bd88f;padding:10px 12px;color:#d0f0d8;font-size:14px;margin-bottom:16px}
-.textlink{align-self:center;background:none;border:0;padding:8px;color:#a8a8a8;font:inherit;font-size:14px;text-decoration:underline;cursor:pointer}
-.textlink:hover{color:#f5c518}
-.row button.go{flex:1;height:42px;margin:0;font-size:15px}
-.foot{margin-top:18px;padding-top:16px;border-top:1px solid #262629;text-align:center}
-.me{display:flex;gap:16px;align-items:center;margin-bottom:20px}
-.avatar{flex:none;width:60px;height:60px;background:#f5c518;color:#0b0b0c;display:flex;align-items:center;justify-content:center;font-size:32px;font-weight:700}
-.me b{display:block;font-size:26px;line-height:1.1;word-break:break-word}
-.me span{color:#a8a8a8;font-size:14px;word-break:break-all}
-.minis{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px}
-.minis div{background:#0b0b0c;border:1px solid #232326;padding:10px 12px}
-.minis span{display:block;font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#8a8a8a}
-.minis b{font-size:18px}
-.row{display:flex;gap:8px;flex-wrap:wrap}
-.row>*{flex:1;height:48px;margin:0}
-.sup{margin:0 0 16px;padding:14px;background:#0b0b0c;border:1px solid #232326;border-left:3px solid #f5c518}
-.sup>b{display:block;font-size:18px;margin-bottom:6px}
-.sup .hint{margin-top:6px}
-.buy{display:flex;gap:8px;align-items:center;margin:12px 0 4px}
-.buy button.ghost{width:42px;padding:0;font-size:18px}
-.buy span{min-width:48px;text-align:center;font-size:17px;font-variant-numeric:tabular-nums}
-.buy button.go{flex:1;height:42px;margin:0;font-size:15px}
-#pw{margin-top:20px;padding-top:20px;border-top:1px solid #262629}
-footer{margin-top:56px;color:#555;font-size:13px}
-footer a{color:#8a8a8a}
-";
+const STYLE: &str = include_str!("../assets/hub.css");
+
+pub(crate) const COMMON: &str = include_str!("../assets/common.css");
+
+/// Both destinations come from the hub configuration. An empty hub URL means
+/// the marketplace has no known return address.
+pub(crate) fn navigation(
+    name: &str,
+    hub: &str,
+    addons: Option<&str>,
+    in_market: bool,
+    chip: &str,
+) -> String {
+    let mut links = String::new();
+    for (label, url, active) in [
+        ("Hub", Some(hub), !in_market),
+        ("Addons", addons, in_market),
+    ] {
+        if let Some(url) = url.filter(|v| !v.is_empty()) {
+            let current = if active { " aria-current=\"page\"" } else { "" };
+            links.push_str(&format!("<a href=\"{}\"{current}>{label}</a>", escape(url)));
+        }
+    }
+    let logo = if name == "GameRoo" {
+        "Game<strong>Roo</strong>".into()
+    } else {
+        escape(name)
+    };
+    format!(
+        "<div class=\"mast\"><div class=\"rail\"><span class=\"logo\">{logo}</span><nav aria-label=\"Sites\">{links}</nav>{chip}</div></div>"
+    )
+}
 
 /// The page for the `stable` manifest (if there is one) and the live listings.
 /// `queued`: how many wait for the server with that key.
 /// `accounts`: `None` when accounts are off, else whether new ones may be made.
-pub fn front(name: &str, stable: Option<&Channel>, live: &[LiveEntry], queued: &dyn Fn(&str) -> usize, accounts: Option<bool>, email: bool, source: Option<&str>) -> String {
+pub fn front(
+    name: &str,
+    stable: Option<&Channel>,
+    live: &[LiveEntry],
+    queued: &dyn Fn(&str) -> usize,
+    accounts: Option<bool>,
+    email: bool,
+    source: Option<&str>,
+    addons: Option<&str>,
+) -> String {
+    let chip = if accounts.is_some() {
+        "<a class=\"chip\" id=\"chip\" href=\"#account\">Sign in</a>"
+    } else {
+        ""
+    };
+    let market = addons.map(|url| format!("{url}/"));
+    let nav = navigation(name, "/", market.as_deref(), false, chip);
     let name = escape(name);
-    let chip = if accounts.is_some() { "<a class=\"chip\" id=\"chip\" href=\"#account\">Sign in</a>" } else { "" };
     let mut html = format!(
         "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-<title>{name}</title><style>{STYLE}</style></head><body><main>\n<div class=\"top\"><h1>{name}</h1>{chip}</div>\n"
+<title>{name}</title><style>{COMMON}{STYLE}</style></head><body>{nav}<main>\
+<div class=\"intro\"><section><h1>Play {name}</h1>\n"
     );
-    match stable {
-        Some(m) => {
-            if let Some(p) = &m.package {
-                // The launcher alone installs itself; a zip is unpacked first.
-                let how = if p.file.name.to_ascii_lowercase().ends_with(".zip") {
-                    "Download the launcher, unzip it anywhere, and run it: it keeps the game up to date."
-                } else {
-                    "GameRoo Launcher for Windows installs itself when you run it. It downloads and updates the multiplayer mod and Forge."
-                };
-                html.push_str(&format!("<p class=\"lead\">{how}</p>\n<a class=\"button\" href=\"/download\">Download GameRoo Launcher</a>\n"));
-                // What a careful player checks before running a download.
-                html.push_str(&format!(
-                    "<p class=\"about\">SHA-256 of {}: <code>{}</code><br>This download is not digitally signed by a Windows publisher. If your browser flags it, stop and check the warning before running the file. A matching hash confirms the file matches this release, but cannot prove it is safe.",
+    if let Some(m) = stable {
+        if let Some(p) = &m.package {
+            // The launcher alone installs itself; a zip is unpacked first.
+            let how = if p.file.name.to_ascii_lowercase().ends_with(".zip") {
+                "Download the launcher, unzip it anywhere, and run it: it keeps the game up to date."
+            } else {
+                "GameRoo Launcher for Windows installs itself when you run it. It downloads and updates the multiplayer mod and Forge."
+            };
+            html.push_str(&format!("<p class=\"lead\">{how}</p>\n<a class=\"button\" href=\"/download\">Download GameRoo Launcher</a><p class=\"notice\">Unsigned Windows download. Check any browser warning before running it.</p>\n"));
+            // What a careful player checks before running a download.
+            html.push_str(&format!(
+                    "<details><summary>Verify this download</summary><p class=\"about\">SHA-256 of {}: <code>{}</code><br>This download is not digitally signed by a Windows publisher. If your browser flags it, stop and check the warning before running the file. A matching hash confirms the file matches this release, but cannot prove it is safe.",
                     escape(&p.file.name),
                     escape(&p.file.sha256)
                 ));
-                // An outside check of this exact file: VirusTotal looks a file up by its hash.
-                if gameroo_channel::is_hex64(&p.file.sha256) {
-                    html.push_str(&format!(
+            // An outside check of this exact file: VirusTotal looks a file up by its hash.
+            if gameroo_channel::is_hex64(&p.file.sha256) {
+                html.push_str(&format!(
                         "<br>Scanned by antivirus engines: <a href=\"https://www.virustotal.com/gui/file/{}\" target=\"_blank\" rel=\"noopener noreferrer\">see this file's VirusTotal report</a>.",
                         p.file.sha256.to_ascii_lowercase()
                     ));
-                }
-                if let Some(source) = source.filter(|s| s.starts_with("https://")) {
-                    html.push_str(&format!("<br>Open source (GPL-3.0-or-later): <a href=\"{}\" rel=\"noopener\">the source code</a>.", escape(source)));
-                }
-                html.push_str("</p>\n");
-            } else {
-                html.push_str("<p class=\"lead\">No download yet.</p>\n");
             }
-
-            // The numbers at a glance.
-            let official: Vec<(&gameroo_channel::Server, Option<&LiveEntry>)> = m.servers.iter().map(|s| (s, live.iter().find(|l| l.key == s.key))).collect();
-            let up = official.iter().filter(|(_, l)| l.is_some()).count();
-            let players: usize = official.iter().filter_map(|(_, l)| l.map(|l| l.live.players.len())).sum();
-            let stat = |hot: bool, value: String, what: &str| format!("<div class=\"stat{}\"><b>{value}</b><span>{what}</span></div>", if hot { " hot" } else { "" });
-            html.push_str("<div class=\"stats\">");
-            html.push_str(&stat(players > 0, players.to_string(), "Players online"));
-            html.push_str(&stat(up > 0, format!("{up}/{}", m.servers.len()), "Servers online"));
-            if let Some(c) = &m.client {
-                html.push_str(&stat(false, format!("#{}", c.release), "Game build"));
+            if let Some(source) = source.filter(|s| s.starts_with("https://")) {
+                html.push_str(&format!("<br>Open source (GPL-3.0-or-later): <a href=\"{}\" rel=\"noopener\">the source code</a>.", escape(source)));
             }
-            html.push_str(&stat(false, date(m.published), "Last update"));
-            html.push_str("</div>\n");
-
-            if !m.notes.is_empty() {
-                html.push_str(&format!(
-                    "<h2>What's new</h2>\n<div class=\"notes\">{}<small>Release {} · {}</small></div>\n",
-                    escape(&m.notes).replace('\n', "<br>"),
-                    m.seq,
-                    date(m.published)
-                ));
-            }
-
-            html.push_str("<h2>Servers</h2>\n");
-            if m.servers.is_empty() {
-                html.push_str("<p>No servers yet.</p>\n");
-            }
-            for (s, on) in &official {
-                let region = s.region.as_deref().map(|r| format!("<span class=\"region\">{}</span>", escape(r))).unwrap_or_default();
-                let (class, status, about) = match on {
-                    Some(l) => {
-                        let mut about = String::new();
-                        if !l.live.description.is_empty() {
-                            about.push_str(&format!("<div class=\"about\">{}</div>", escape(&l.live.description)));
-                        }
-                        if !l.live.tags.is_empty() {
-                            let tags: String = l.live.tags.iter().take(8).map(|t| format!("<span>{}</span>", escape(t))).collect();
-                            about.push_str(&format!("<div class=\"tags\">{tags}</div>"));
-                        }
-                        if !l.live.players.is_empty() {
-                            const SHOWN: usize = 12;
-                            let mut who: Vec<String> = l.live.players.iter().take(SHOWN).map(|p| escape(p)).collect();
-                            if l.live.players.len() > SHOWN {
-                                who.push(format!("and {} more", l.live.players.len() - SHOWN));
-                            }
-                            about.push_str(&format!("<div class=\"who\">Playing: {}</div>", who.join(", ")));
-                        }
-                        let waiting = match queued(&l.key) {
-                            0 => String::new(),
-                            n => format!(" · {n} in queue"),
-                        };
-                        ("server on", format!("Online · {}/{}{waiting}", l.live.players.len(), l.live.max_players), about)
-                    }
-                    None => ("server off", "Offline".to_owned(), String::new()),
-                };
-                // Filled in by the script once timed; hidden if it can't be.
-                let ping = ping_origin(&s.join).map(|o| format!("<div><span class=\"ping\" data-ping=\"{}/ping\" hidden></span></div>", escape(&o))).unwrap_or_default();
-                html.push_str(&format!(
-                    "<div class=\"{class}\"><div><div class=\"name\">{}{region}</div>{about}</div><div class=\"status\">{status}<small>{}</small>{ping}</div></div>\n",
-                    escape(&s.name),
-                    escape(&s.join)
-                ));
-            }
+            html.push_str("</p></details>\n");
+        } else {
+            html.push_str("<p class=\"lead\">No download yet.</p>\n");
         }
-        None => html.push_str("<p>Nothing released yet.</p>\n"),
+    } else {
+        html.push_str("<p>Nothing released yet.</p>");
+    }
+    html.push_str("</section>");
+    if let Some(url) = &market {
+        let url = escape(url);
+        html.push_str(&format!(
+            "<section class=\"market\"><h2>Community addons</h2>\
+             <p>Find gamemodes, maps, vehicles and scripts for your server.</p>\
+             <a class=\"browse\" href=\"{url}\">Browse addons <span aria-hidden=\"true\">&#8599;</span></a>\
+             <div class=\"more\"><a href=\"{url}#/requests\">View requests</a><a href=\"{url}#/sell\">Sell an addon</a></div></section>"
+        ));
+    }
+    html.push_str("</div>");
+    if let Some(m) = stable {
+        // The numbers at a glance.
+        let official: Vec<(&gameroo_channel::Server, Option<&LiveEntry>)> = m.servers.iter().map(|s| (s, live.iter().find(|l| l.key == s.key))).collect();
+        let up = official.iter().filter(|(_, l)| l.is_some()).count();
+        let players: usize = official.iter().filter_map(|(_, l)| l.map(|l| l.live.players.len())).sum();
+        let stat = |hot: bool, value: String, what: &str| format!("<div class=\"stat{}\"><b>{value}</b><span>{what}</span></div>", if hot { " hot" } else { "" });
+        html.push_str("<div class=\"stats\">");
+        html.push_str(&stat(players > 0, players.to_string(), "Players online"));
+        html.push_str(&stat(up > 0, format!("{up}/{}", m.servers.len()), "Servers online"));
+        if let Some(c) = &m.client {
+            html.push_str(&stat(false, format!("#{}", c.release), "Game build"));
+        }
+        html.push_str(&stat(false, date(m.published), "Last update"));
+        html.push_str("</div>\n");
+
+        if !m.notes.is_empty() {
+            html.push_str(&format!(
+                "<h2>What's new</h2>\n<div class=\"notes\">{}<small>Release {} · {}</small></div>\n",
+                escape(&m.notes).replace('\n', "<br>"),
+                m.seq,
+                date(m.published)
+            ));
+        }
+
+        html.push_str("<h2>Servers</h2>\n");
+        if m.servers.is_empty() {
+            html.push_str("<p>No servers yet.</p>\n");
+        }
+        for (s, on) in &official {
+            let region = s.region.as_deref().map(|r| format!("<span class=\"region\">{}</span>", escape(r))).unwrap_or_default();
+            let (class, status, about) = match on {
+                Some(l) => {
+                    let mut about = String::new();
+                    if !l.live.description.is_empty() {
+                        about.push_str(&format!("<div class=\"about\">{}</div>", escape(&l.live.description)));
+                    }
+                    if !l.live.tags.is_empty() {
+                        let tags: String = l.live.tags.iter().take(8).map(|t| format!("<span>{}</span>", escape(t))).collect();
+                        about.push_str(&format!("<div class=\"tags\">{tags}</div>"));
+                    }
+                    if !l.live.players.is_empty() {
+                        const SHOWN: usize = 12;
+                        let mut who: Vec<String> = l.live.players.iter().take(SHOWN).map(|p| escape(p)).collect();
+                        if l.live.players.len() > SHOWN {
+                            who.push(format!("and {} more", l.live.players.len() - SHOWN));
+                        }
+                        about.push_str(&format!("<div class=\"who\">Playing: {}</div>", who.join(", ")));
+                    }
+                    let waiting = match queued(&l.key) {
+                        0 => String::new(),
+                        n => format!(" · {n} in queue"),
+                    };
+                    ("server on", format!("Online · {}/{}{waiting}", l.live.players.len(), l.live.max_players), about)
+                }
+                None => ("server off", "Offline".to_owned(), String::new()),
+            };
+            // Filled in by the script once timed; hidden if it can't be.
+            let ping = ping_origin(&s.join).map(|o| format!("<div><span class=\"ping\" data-ping=\"{}/ping\" hidden></span></div>", escape(&o))).unwrap_or_default();
+            html.push_str(&format!(
+                "<div class=\"{class}\"><div><div class=\"name\">{}{region}</div>{about}</div><div class=\"status\">{status}<small>{}</small>{ping}</div></div>\n",
+                escape(&s.name),
+                escape(&s.join)
+            ));
+        }
     }
 
     if let Some(open) = accounts {
@@ -692,7 +652,7 @@ mod tests {
         let mut m = Channel::new("stable", 1, 1);
         m.servers.push(gameroo_channel::Server { key: "a".repeat(64), name: "<script>&\"x'".into(), region: Some("<EU>".into()), join: "a.example.com:1".into(), fingerprint: "b".repeat(64) });
         m.notes = "<i>new</i>".into();
-        let html = front("Roo <b>", Some(&m), &[], &|_| 0, Some(true), false, None);
+        let html = front("Roo <b>", Some(&m), &[], &|_| 0, Some(true), false, None, None);
         assert!(!html.contains("<script>&") && !html.contains("Roo <b>") && !html.contains("<EU>") && !html.contains("<i>new"));
         assert!(html.contains("Roo &lt;b&gt;") && html.contains("&lt;script&gt;&amp;&quot;x&#39;") && html.contains("Offline") && html.contains("0/1"));
         assert!(html.contains("data-ping=\"https://a.example.com/ping\""));
@@ -703,39 +663,40 @@ mod tests {
         let mut m = Channel::new("stable", 1, 1);
         m.package = Some(gameroo_channel::Package { file: gameroo_channel::FileRef { name: "Roo.zip".into(), sha256: "c".repeat(64), size: 1 } });
         // The file's hash, the unsigned-app note, and the source when it is an https address.
-        let html = front("Roo", Some(&m), &[], &|_| 0, None, false, Some("https://example.com/roo?a=1&b=2"));
+        let html = front("Roo", Some(&m), &[], &|_| 0, None, false, Some("https://example.com/roo?a=1&b=2"), None);
         assert!(html.contains(&format!("SHA-256 of Roo.zip: <code>{}</code>", "c".repeat(64))) && !html.contains("Run anyway"));
         assert!(html.contains("href=\"https://example.com/roo?a=1&amp;b=2\""));
         // The outside scan is looked up by the file's hash, so it follows each new download.
         assert!(html.contains(&format!("href=\"https://www.virustotal.com/gui/file/{}\"", "c".repeat(64))));
         m.package.as_mut().unwrap().file.sha256 = "\"><script>".into();
-        assert!(!front("Roo", Some(&m), &[], &|_| 0, None, false, None).contains("virustotal"));
+        assert!(!front("Roo", Some(&m), &[], &|_| 0, None, false, None, None).contains("virustotal"));
         m.package.as_mut().unwrap().file.sha256 = "c".repeat(64);
         // A zip is unpacked; the launcher alone is just run.
         assert!(html.contains("unzip it anywhere") && html.contains("not digitally signed"));
         m.package.as_mut().unwrap().file.name = "Roo.exe".into();
-        let alone = front("Roo", Some(&m), &[], &|_| 0, None, false, None);
+        let alone = front("Roo", Some(&m), &[], &|_| 0, None, false, None, None);
         assert!(alone.contains("installs itself") && alone.contains("Download GameRoo Launcher") && !alone.contains("unzip") && alone.contains("SHA-256 of Roo.exe"));
         m.package.as_mut().unwrap().file.name = "Roo.zip".into();
         for none in [None, Some("javascript:alert(1)"), Some("http://example.com")] {
-            assert!(!front("Roo", Some(&m), &[], &|_| 0, None, false, none).contains("Open source"));
+            assert!(!front("Roo", Some(&m), &[], &|_| 0, None, false, none, None).contains("Open source"));
         }
         // No download: nothing to say about it.
-        assert!(!front("Roo", Some(&Channel::new("stable", 1, 1)), &[], &|_| 0, None, false, None).contains("SHA-256"));
+        assert!(!front("Roo", Some(&Channel::new("stable", 1, 1)), &[], &|_| 0, None, false, None, None).contains("SHA-256"));
     }
 
     #[test]
     fn the_account_section_follows_the_config() {
         let m = Channel::new("stable", 1, 1);
-        let off = front("Roo", Some(&m), &[], &|_| 0, None, false, None);
+        let off = front("Roo", Some(&m), &[], &|_| 0, None, false, None, None);
+        assert!(!off.contains("Browse addons"));
         assert!(!off.contains("id=\"signin\"") && !off.contains("id=\"chip\""));
-        let closed = front("Roo", Some(&m), &[], &|_| 0, Some(false), false, None);
+        let closed = front("Roo", Some(&m), &[], &|_| 0, Some(false), false, None, None);
         assert!(closed.contains("id=\"signin\"") && !closed.contains("id=\"create\"") && !closed.contains("tab-create"));
-        let open = front("Roo", Some(&m), &[], &|_| 0, Some(true), false, None);
+        let open = front("Roo", Some(&m), &[], &|_| 0, Some(true), false, None, None);
         assert!(open.contains("id=\"create\" hidden") && open.contains("/page.js") && open.contains("id=\"chip\""));
         // A forgotten password is asked for here only when the hub sends email.
         assert!(!open.contains("id=\"forgot\"") && open.contains("A GameRoo admin can reset it"));
-        let mailed = front("Roo", Some(&m), &[], &|_| 0, Some(true), true, None);
+        let mailed = front("Roo", Some(&m), &[], &|_| 0, Some(true), true, None, None);
         assert!(mailed.contains("id=\"forgot\" hidden") && mailed.contains("id=\"s-forgot\"") && !mailed.contains("admin can reset") && !mailed.contains("class=\"hint foot\""));
         assert!(PAGE_JS.contains("/v1/auth/forgot") && RESET_JS.contains("/v1/auth/reset") && reset("Roo").contains("/reset.js"));
         // Supporting is there for the script to show, when the hub takes payments.
