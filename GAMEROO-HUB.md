@@ -295,6 +295,10 @@ Setting it up in Postmark: verify the sender's domain (its DKIM and Return-Path 
 
 ### Addons
 
+Sellers verify a Discord account in Account > Discord before staff approve a version, before restoring a listing or when applying for a job. Drafts remain available. This verifies access to a Discord account only. The ID stays private and can link to one seller. To configure the bot, supply a systemd service credential with `LoadCredential=discord-seller:/etc/gameroo-secrets/discord-seller` and keep the source file readable by root only. The bot profile and support invite in the marketplace site must match your community.
+
+The signed-in endpoints `discord.start` and `discord.check` under `/v1/market/` issue a 15-minute code and check the bot's ten most recent direct messages with the specified Discord user. The hub stores the link and verification time, clears the used code and does not store message history.
+
 With an `[addons]` table in `hub.toml`, the hub is also an addons marketplace: a site where people list addons (gamemodes, maps, vehicles, scripts) free or for a price, and where people ask for an addon to be made and creators apply for the job. It uses the hub's accounts. Without the table every route below answers `404`.
 
 The site is one page (`/addons`, and `/` for requests that come to the `[addons]` address). Its script draws everything from the routes below and puts what people wrote on the page as text, never as HTML. Its style and script are `apps/gameroo-hub/assets/addons/`, its two typefaces `assets/fonts/` (see the notice there), and the words of its help pages `content/addons/` (one JSON file a page: text, lists and notes, with `{tokens}` the script fills from this hub's settings). The help pages are at `#/help`. The terms, privacy and seller agreement pages are drafts: only staff see them until `legal = true`. The contact page shows `support_email`.

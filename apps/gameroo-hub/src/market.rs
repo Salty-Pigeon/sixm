@@ -374,7 +374,7 @@ impl Db {
         Ok(self.mk_all(sql, p)?.into_iter().next())
     }
 
-    fn mk_run<P: Params>(&self, sql: &str, p: P) -> Result<usize, Fail> {
+    pub(crate) fn mk_run<P: Params>(&self, sql: &str, p: P) -> Result<usize, Fail> {
         self.conn.execute(sql, p).map_err(Fail::db)
     }
 
@@ -397,6 +397,13 @@ impl Db {
     /// Whether `user` may download `addon`: a payment that stands, or a free one got.
     fn mk_owns(&self, user: i64, addon: i64) -> Result<bool, Fail> {
         Ok(self.mk_int("SELECT COUNT(*) FROM mk_purchases WHERE user_id = ?1 AND addon_id = ?2 AND state IN ('paid', 'released', 'split', 'settling')", [user, addon])? > 0)
+    }
+
+    fn require_discord(&self, seller: i64) -> Result<(), Fail> {
+        if self.mk_int("SELECT COUNT(*) FROM mk_discord WHERE user_id = ?1 AND verified > 0", [seller])? == 0 {
+            return Err(no(409, "The seller must verify Discord under Account > Discord first."));
+        }
+        Ok(())
     }
 
     /// The creator's row: `{stripe_account, ready, bio}`.
@@ -706,6 +713,7 @@ impl Db {
                     "id": uid,
                     "name": me.display_name,
                     "staff": is_staff,
+                    "discord": self.mk_one("SELECT discord_id, code, expires, verified FROM mk_discord WHERE user_id = ?1", [uid])?,
                     "creator": { "account": !c["stripe_account"].is_null(), "ready": n(&c, "ready") > 0, "sells": n(&c, "sells") > 0, "bio": s(&c, "bio"), "wallet": c["wallet"], "wallet_network": c["wallet_network"],
                         "crypto_owed": self.mk_crypto_owed(uid)?, "crypto_sent": self.mk_int("SELECT SUM(amount) FROM mk_crypto_payouts WHERE user_id = ?1 AND state IN ('sent', 'confirmed')", [uid])?, "pending": pending, "paid_out": paid_out },
                     "addons": self.mk_all(&format!("SELECT l.*, (SELECT COUNT(*) FROM mk_versions v WHERE v.addon_id = l.id AND v.state = 'pending') AS pending FROM ({ADDON_LIST}) l WHERE l.creator = ?1 ORDER BY l.id DESC"), [uid])?,
@@ -753,7 +761,7 @@ impl Db {
                 Ok(json!({
                     "versions": self.mk_all(
                         "SELECT v.id, v.addon_id, v.version, v.notes, v.size, v.name, v.created, v.sha256, a.title, a.price, COALESCE(u.display_name, '(deleted)') AS by,
-                         s.state AS scan, s.malicious, s.suspicious, s.harmless, s.undetected, s.checked
+                         EXISTS(SELECT 1 FROM mk_discord d WHERE d.user_id = a.user_id AND d.verified > 0) AS verified, s.state AS scan, s.malicious, s.suspicious, s.harmless, s.undetected, s.checked
                          FROM mk_versions v JOIN mk_addons a ON a.id = v.addon_id LEFT JOIN users u ON u.id = a.user_id LEFT JOIN mk_scans s ON s.sha256 = v.sha256
                          WHERE v.state = 'pending' AND a.state != 'removed' ORDER BY v.id",
                         [],
@@ -812,7 +820,7 @@ impl Db {
                 if a["version_id"].is_null() {
                     return Err(no(409, "This addon has no approved version yet."));
                 }
-                let state = if v["hidden"].as_bool() == Some(true) { "hidden" } else { "live" };
+                let state = if v["hidden"].as_bool() == Some(true) { "hidden" } else { self.require_discord(me.id)?; "live" };
                 self.mk_run("UPDATE mk_addons SET state = ?2, updated = ?3 WHERE id = ?1", params![id, state, now])?;
                 ok(json!({ "ok": true, "state": state }))
             }
@@ -976,6 +984,7 @@ impl Db {
                 if cost > 0 && !staff(me) && !self.mk_ready(me.id)? {
                     return Err(Fail::new(400, Some("price"), "Set up payouts first (Account, Payouts), then you can apply for paid work."));
                 }
+                self.require_discord(me.id)?;
                 let days = n(v, "days");
                 if !(1..=180).contains(&days) {
                     return Err(Fail::new(400, Some("days"), "How many days you need: 1 to 180."));
@@ -1173,6 +1182,7 @@ impl Db {
                 let note = text(v, "note", if approve { 0 } else { 5 }, 1000)?;
                 let (subject, body);
                 if approve {
+                    self.require_discord(n(&ver, "user_id"))?;
                     self.mk_run("UPDATE mk_versions SET state = 'live', note = ?2 WHERE id = ?1", params![id, note])?;
                     self.mk_run("UPDATE mk_addons SET version_id = ?2, state = CASE state WHEN 'draft' THEN 'live' ELSE state END, updated = ?3 WHERE id = ?1", [n(&ver, "addon_id"), id, now])?;
                     subject = format!("\"{}\" {} is approved", s(&ver, "title"), s(&ver, "version"));
@@ -1193,6 +1203,7 @@ impl Db {
                 } else if a["version_id"].is_null() {
                     "draft"
                 } else {
+                    self.require_discord(n(&a, "user_id"))?;
                     "live"
                 };
                 self.mk_run("UPDATE mk_addons SET state = ?2, note = ?3, updated = ?4 WHERE id = ?1", params![id, state, note, now])?;
@@ -1676,6 +1687,7 @@ mod tests {
         let staffer = db.user(users[2].id).unwrap().unwrap();
         db.mk_set_account(users[0].id, "acct_seller", 1).unwrap();
         db.mk_set_ready(users[0].id, true, 1).unwrap();
+        db.mk_run("INSERT INTO mk_discord VALUES (?1, '10001', '', 0, 0, 1)", [users[0].id]).unwrap();
         (db, vec![users[0].clone(), users[1].clone(), staffer])
     }
 
@@ -1891,6 +1903,7 @@ mod upload_tests {
         db.set_role(boss.id, Role::Admin, 1).unwrap();
         let boss = db.user(boss.id).unwrap().unwrap();
         let rules = Rules { fee_percent: 10, paid: false, direct: false, crypto: false, crypto_payout: 2000, max_bytes: 1000, free: Some(10_000), reserve_bytes: 5_000 };
+        db.mk_run("INSERT INTO mk_discord VALUES (?1, '10003', '', 0, 0, 1)", [boss.id]).unwrap();
         let save = |who: &User, title: &str| n(&db.mk_tx(|| db.mk_act(who, &rules, "addon.save", &json!({ "title": title, "summary": "Ten tuned drift cars.", "description": "", "category": "vehicle", "price": 0 }), 1)).unwrap().reply, "id");
         let (one, two, three) = (save(&maker, "One pack"), save(&maker, "Two pack"), save(&boss, "Staff pack"));
         // A creator's file has a size limit; staff's has none.
@@ -1970,6 +1983,8 @@ mod staff_tests {
         assert_eq!(db.mk_tx(|| db.mk_act(&maker, &rules, "addon.save", &draft, 1)).unwrap_err().field, Some("price"));
         let id = n(&db.mk_tx(|| db.mk_act(&boss, &rules, "addon.save", &draft, 1)).unwrap().reply, "id");
         let ver = db.mk_new_version(&boss, id, "1.0", "", &"a".repeat(64), 100, "house.zip", 2).unwrap();
+        assert_eq!(db.mk_tx(|| db.mk_act(&boss, &rules, "staff.version", &json!({ "id": ver, "approve": true }), 3)).unwrap_err().status, 409);
+        db.mk_run("INSERT INTO mk_discord VALUES (?1, '10002', '', 0, 0, 1)", [boss.id]).unwrap();
         db.mk_tx(|| db.mk_act(&boss, &rules, "staff.version", &json!({ "id": ver, "approve": true }), 3)).unwrap();
         let notes = db.mk_paid("addon", id, buyer.id, 1000, "cs_1", "pi_1", None, &rules, 10).unwrap();
         assert!(notes[1].text.contains("stays in the hub's Stripe account"), "{}", notes[1].text);

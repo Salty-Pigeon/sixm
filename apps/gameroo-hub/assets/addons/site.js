@@ -381,7 +381,7 @@ PAGES.addon = async function (id, flag) {
     gallery = [big, pics.length > 1 ? h("div", { class: "thumbs" }, thumbs) : null];
   }
   const body = h("div", {}, gallery,
-    h("h2", {}, "About this addon"), h("p", { class: "pre" }, a.description || a.summary),
+    h("h2", {}, "About this addon"), h("p", { class: "pre" }, listingText(a.description || a.summary)),
     h("h2", {}, "Versions"), r.versions.length ? h("div", { class: "box" }, r.versions.map(v => h("div", { class: "ver" },
       h("div", {}, h("b", {}, v.version), " ", v.state !== "live" ? tag(v.state) : v.id === a.version_id ? h("span", { class: "tag good" }, "Latest") : null, h("div", { class: "small dim" }, when(v.created), " · ", size(v.size))),
       h("div", { class: "grow" }, h("div", { class: "pre" }, v.notes || h("span", { class: "dim" }, "No notes.")), v.note ? h("div", { class: "small dim" }, "Staff: ", v.note) : null)))) : h("p", { class: "dim" }, "No version is approved yet."),
@@ -424,10 +424,42 @@ PAGES.creator = async function (id) {
     h("h2", {}, "Job reviews"), c.job_reviews.length ? c.job_reviews.map(x => h("div", { class: "box" }, h("div", { class: "row" }, h("b", {}, x.by), stars(x.rating), h("span", { class: "dim small right" }, x.title)), x.review ? h("p", { class: "pre", style: "margin:10px 0 0" }, x.review) : null)) : h("p", { class: "dim" }, "None yet.")];
 };
 
+const SUPPORT_INVITE = "https://discord.gg/fxKZf9PeEx";
+function listingText(text) {
+  return text.split("\n").map((line, i) => [i ? "\n" : "",
+    line.trim() === SUPPORT_INVITE ? h("a", { href: SUPPORT_INVITE, target: "_blank", rel: "noopener noreferrer" }, "Join GameRoo support on Discord") : line]);
+}
+
+function verifySeller() {
+  return h("div", { class: "note" }, h("a", { href: "#/account/discord" }, "Verify your Discord account"),
+    " before publishing an addon or applying for work. You can save drafts now.");
+}
+
+function discordPanel(link) {
+  const support = h("a", { href: SUPPORT_INVITE, target: "_blank", rel: "noopener noreferrer" }, "GameRoo Discord");
+  if (link?.verified) return h("section", { class: "box" }, h("h2", {}, "Discord verified"),
+    h("p", {}, "Linked user ID ", link.discord_id), h("p", { class: "dim" }, "For account changes, contact staff in the ", support, "."));
+  const active = link && link.expires * 1000 > Date.now();
+  return h("section", { class: "box", style: "max-width:680px" },
+    h("h2", {}, "Verify your Discord account"),
+    h("p", {}, "Join the ", support, " and allow direct messages. Your Discord ID stays private. Each Discord account can verify one seller."),
+    active ? h("div", { class: "note", style: "margin:20px 0" },
+      h("p", {}, "From Discord ID ", link.discord_id, ", send this code in a private message to ",
+        h("a", { href: "https://discord.com/users/1582692645132836957", target: "_blank", rel: "noopener noreferrer" }, "the GameRoo bot"), "."),
+      h("p", { style: "font-family:monospace;overflow-wrap:anywhere;user-select:all;margin:14px 0" }, link.code),
+      h("p", {}, "Expires ", new Date(link.expires * 1000).toLocaleTimeString(), ". Only send a code from your own account. Never post it in a channel."),
+      doer("Check my message", async () => { await act("discord.check", {}); render(); })) : null,
+    h("p", { class: "dim", style: "margin:16px 0" }, "In Discord, enable Developer Mode in Settings under Advanced. Open your profile menu and choose Copy User ID."),
+    form([{ k: "discord_id", label: "Discord user ID", value: link?.discord_id || "", check: id => /^\d{17,20}$/.test(id) ? "" : "Paste your numeric Discord user ID." }],
+      active ? "Replace code" : "Get verification code", async v => { await act("discord.start", v); render(); }),
+    h("p", { class: "hint" }, "When you check, the bot looks for your code in the last ten messages in your private chat with it. We keep your linked ID and verification time."));
+}
+
 PAGES.sell = async function () {
   if (!need()) return [];
   const me = await get("me");
   return [head("Your addons", CFG.paid ? ME && ME.staff ? "Staff listings: no fee, no payout." : "You keep " + (100 - CFG.fee_percent) + "% of each sale." : "Free addons only for now.", h("a", { class: "btn ghost", href: "#/help/selling" }, "Seller guide"), h("a", { class: "btn", href: "#/edit/new" }, "List an addon")),
+    !me.discord?.verified ? verifySeller() : null,
     CFG.paid && !(CFG.direct ? me.creator.sells : me.creator.ready) && !(CFG.crypto && me.creator.wallet) && !(ME && ME.staff) ? h("div", { class: "note" }, "To charge for addons or take paid jobs, ", h("a", { href: "#/account/payouts" }, "set up payouts"), " first.") : null,
     table(["Addon", "Price", "Status", "Downloads", ""], me.addons.map(a => [h("a", { href: "#/addon/" + a.id }, h("b", {}, a.title)), money(a.price), h("span", { class: "row", style: "gap:6px" }, tag(a.state), a.pending ? tag("pending") : null), a.got, h("a", { class: "btn ghost sm", href: "#/edit/" + a.id }, "Edit")]),
       empty("box", "Nothing listed yet", null, h("a", { class: "btn", href: "#/edit/new" }, "List an addon")))];
@@ -639,6 +671,7 @@ PAGES.edit = async function (id, section) {
     h("a", { class: "back-link", href: "#/sell" }, "← Your addons"),
     h("div", { class: "head" }, h("div", {}, title, fresh ? h("p", { class: "dim" }, "Save a draft, add pictures and submit a ZIP for review.") : state),
       fresh ? null : [visibility, h("a", { class: "btn ghost sm", href: "#/addon/" + a.id }, "View listing")]),
+    !fresh && !(await get("me")).discord?.verified ? verifySeller() : null,
     !fresh && a.state === "draft" ? h("p", { class: "dim" }, "Draft saved. Pictures are optional. Submit a ZIP under Versions for staff review.") : null,
     a.state === "removed" ? h("div", { class: "err" }, "Staff removed this addon. ", a.note) : null,
     h("div", { class: "workspace" }, h("div", { class: "editor-body" }, fresh ? null : tabs, Object.values(panels)),
@@ -689,6 +722,7 @@ PAGES.request = async function (id) {
       r.mine.asker && q.state === "open" && p.state === "sent" ? doer(p.price ? "Accept and pay " + usd(p.price) : "Accept", async () => { const d = await act("application.accept", { id: p.id }); if (d.url) location.href = d.url; else go("/job/" + d.job); }, "", p.price ? null : "Accept this application?", "Accept") : null));
     if (r.mine.asker && q.state === "open") out.push(doer("Close this request", async () => { await act("request.close", { id: q.id }); render(); }, "ghost", "Close this request? Nobody can apply after that.", "Close it"));
   } else {
+    if (token() && !(await get("me")).discord?.verified) return [...out, verifySeller()];
     out.push(h("h2", {}, "Apply"), h("p", { class: "dim" }, r.count, r.count === 1 ? " creator has applied." : " creators have applied."));
     if (own) out.push(h("div", { class: "box" }, h("div", { class: "row" }, h("b", {}, "Your application"), h("span", { class: "price" }, money(own.price)), many(own.days, "day"), tag(own.state)), h("p", { class: "pre", style: "margin:12px 0" }, own.message),
       own.state === "sent" ? doer("Withdraw", async () => { await act("application.withdraw", { id: own.id }); render(); }, "ghost sm") : null));
@@ -764,9 +798,10 @@ PAGES.account = async function (tab) {
   if (!need()) return [];
   tab = tab || "purchases";
   const me = await get("me");
-  const tabs = [["purchases", "Purchases"], ["jobs", "Jobs"], ["requests", "Requests"], ["sales", "Sales"], ["disputes", "Disputes"], ["payouts", "Payouts"]];
+  const tabs = [["purchases", "Purchases"], ["jobs", "Jobs"], ["requests", "Requests"], ["sales", "Sales"], ["disputes", "Disputes"], ["payouts", "Payouts"], ["discord", "Discord"]];
   const out = [h("div", { class: "who" }, h("span", { class: "ava big", "aria-hidden": "true" }, (me.name || "?")[0].toUpperCase()), h("div", {}, h("h1", { class: "tight" }, me.name), h("a", { class: "small dim", href: "#/creator/" + me.id }, "See your public page"))),
     h("div", { class: "tabs", role: "navigation", "aria-label": "Account" }, tabs.map(t => h("a", { href: "#/account/" + t[0], class: t[0] === tab ? "on" : "", "aria-current": t[0] === tab ? "page" : null }, t[1])))];
+  if (tab === "discord") out.push(discordPanel(me.discord));
   if (tab === "purchases") out.push(table(["Addon", "Paid", "Status", "When", ""], me.purchases.map(p => [h("a", { href: "#/addon/" + p.addon_id }, h("b", {}, p.title || "(gone)")), money(p.amount), bought(p), when(p.created), ["paid", "released", "split", "settling"].includes(p.state) ? doer("Download", () => download("addon", p.addon_id), "ghost sm") : null]),
     empty("box", "No addons yet", null, h("a", { class: "btn", href: "#/" }, "Browse addons"))));
   if (tab === "jobs") out.push(table(["Job", "You are", "Amount", "Status", "When"], me.jobs.map(j => [h("a", { href: "#/job/" + j.id }, h("b", {}, j.title || "(gone)")), j.client_id === me.id ? "Client" : "Creator", j.amount ? usd(j.amount) : "Free", h("span", { class: "row", style: "gap:6px" }, tag(j.state), j.dispute ? tag("review") : null), when(j.created)]),
@@ -823,7 +858,7 @@ PAGES.staff = async function () {
       u.free != null ? h("div", { class: "stat" }, h("span", { class: "dim small" }, "Disk free"), h("b", {}, size(u.free))) : null),
     u.free != null ? h("p", { class: "hint" }, size(u.reserve || 0) + " is always kept free: when an upload needs the room, the biggest waiting files are removed first.") : null,
     h("h2", {}, "Versions waiting (" + s.versions.length + ")"), s.versions.length ? s.versions.map(v => h("div", { class: "box" }, h("div", { class: "row" }, h("a", { href: "#/addon/" + v.addon_id }, h("b", {}, v.title)), "version " + v.version, h("span", { class: "dim small" }, "by ", v.by, " · ", v.name, " · ", size(v.size), " · ", money(v.price))),
-      v.notes ? h("p", { class: "pre small", style: "margin:10px 0" }, v.notes) : null, scan(v), h("div", { class: "row", style: "margin:10px 0" }, doer("Download to check", () => download("version", v.id), "ghost"), doer("Approve", async () => { await act("staff.version", { id: v.id, approve: true, note: "" }); render(); }, v.scan === "done" && v.malicious + v.suspicious ? "ghost" : "", "Approve this version? Open the zip first: people will run it on their servers.", "Approve")),
+      v.notes ? h("p", { class: "pre small", style: "margin:10px 0" }, v.notes) : null, scan(v), h("div", { class: "row", style: "margin:10px 0" }, doer("Download to check", () => download("version", v.id), "ghost"), !v.verified ? h("span", { class: "dim" }, "Waiting for Discord verification") : doer("Approve", async () => { await act("staff.version", { id: v.id, approve: true, note: "" }); render(); }, v.scan === "done" && v.malicious + v.suspicious ? "ghost" : "", "Approve this version? Open the zip first: people will run it on their servers.", "Approve")),
       form([{ k: "note", label: "Or say why not (the creator is told)", type: "textarea", rows: 2 }], "Reject", async x => { await act("staff.version", { id: v.id, approve: false, note: x.note }); render(); }, null, "danger"))) : h("div", { class: "empty plain" }, "Nothing waiting."),
     h("h2", {}, "Reports (" + s.reports.length + ")"), table(["Addon", "By", "Reason", ""], s.reports.map(x => [h("a", { href: "#/addon/" + x.addon_id }, x.title || "(gone)"), x.by, h("span", { class: "pre" }, x.reason), doer("Done", async () => { await act("staff.report", { id: x.id }); render(); }, "ghost sm")]), "No open reports."),
     h("h2", {}, "Disputes (" + s.disputes.length + ")"), table(["About", "Amount", "Between", "Status", ""], s.disputes.map(d => [d.title || "(gone)", usd(d.amount), d.opener + " and " + d.other, tag(d.state), h("a", { class: "btn ghost sm", href: "#/dispute/" + d.id }, "Open")]), "No open disputes."),
