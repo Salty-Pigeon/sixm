@@ -250,8 +250,8 @@ PAGES[""] = async function () {
     const n = r.addons.length;
     found.textContent = FILTER.q ? many(n, "result") + " for \"" + FILTER.q + "\"" : FILTER.category ? kind(FILTER.category, true) + " (" + n + ")" : on ? many(n, "addon") : "All addons (" + n + ")";
     if (n) list.replaceChildren(...r.addons.map(addonCard));
-    else if (on) list.replaceChildren(empty("search", "Nothing matches that", "Try other words or fewer filters. If it doesn't exist yet, you can ask a creator to make it.", h("div", { class: "row", style: "justify-content:center" }, h("button", { type: "button", class: "ghost", on: { click: () => clear.click() } }, "Clear filters"), h("a", { class: "btn", href: "#/new-request" }, "Ask for an addon"))));
-    else list.replaceChildren(empty("box", "No addons yet", "Be the first to list one. Listing is free.", h("a", { class: "btn", href: "#/edit/new" }, "List an addon")));
+    else if (on) list.replaceChildren(empty("search", "Nothing found", null, h("div", { class: "row", style: "justify-content:center" }, h("button", { type: "button", class: "ghost", on: { click: () => clear.click() } }, "Clear filters"), h("a", { class: "btn", href: "#/new-request" }, "Ask for an addon"))));
+    else list.replaceChildren(empty("box", "No addons yet", null, h("a", { class: "btn", href: "#/edit/new" }, "List an addon")));
   }
   if (drawn !== drawing) return [];
   HOME = load;
@@ -261,20 +261,20 @@ PAGES[""] = async function () {
       h("div", { class: "row" }, h("a", { class: "btn", href: "#/addon/" + best.id }, best.price ? "See it · " + usd(best.price) : "See it · Free"), h("span", { class: "dim small" }, "by " + best.by))),
     cover(best, "", 72)));
   else hero.append(h("section", { class: "feat" },
-    h("div", { class: "txt" }, h("div", { class: "eyebrow" }, "Community marketplace"), h("h2", {}, "Addons for " + NAME() + " servers"), h("p", {}, "Gamemodes, maps, vehicles and scripts made by the community. Free and paid."),
-      h("div", { class: "row" }, h("a", { class: "btn", href: "#/edit/new" }, "List an addon"), h("a", { class: "btn ghost", href: "#/help/selling" }, "How selling works"))),
+    h("div", { class: "txt" }, h("div", { class: "eyebrow" }, "Community marketplace"), h("h2", {}, "Addons for " + NAME() + " servers"),
+      h("div", { class: "row" }, h("a", { class: "btn", href: "#/edit/new" }, "List an addon"), h("a", { class: "btn ghost", href: "#/help/selling" }, "Seller guide"))),
     h("div", { class: "pic c-gamemode" }, h("span", { class: "blank" }, icon("box", 84)))));
   hero.append(h("ul", { class: "trust" },
-    h("li", {}, icon("shield", 22), h("span", {}, h("b", {}, "Checked by staff"), "Every version is looked at before anyone can download it.")),
-    CFG.paid ? h("li", {}, icon("back", 22), h("span", {}, h("b", {}, CFG.refund_days + "-day refunds"), "If a paid addon doesn't work, ask for your money back.")) : null,
-    CFG.paid ? h("li", {}, icon("coin", 22), h("span", {}, h("b", {}, "Creators keep " + (100 - CFG.fee_percent) + "%"), "Most of what you pay goes to the person who made it.")) : h("li", {}, icon("coin", 22), h("span", {}, h("b", {}, "Free to use"), "Everything here is free for now. Paid addons open later."))));
+    h("li", {}, icon("shield", 18), "Checked by staff"),
+    CFG.paid ? h("li", {}, icon("back", 18), CFG.refund_days + "-day refunds") : null,
+    CFG.paid ? h("li", {}, icon("coin", 18), "Creators keep " + (100 - CFG.fee_percent) + "%") : null));
   load();
   return [h("h1", { class: "sr" }, "Addons for " + NAME() + " servers"), hero, h("div", { class: "browse" },
     h("aside", { class: "filters", "aria-label": "Filters" }, h("div", { class: "eyebrow" }, "Category"), cat, h("div", { class: "eyebrow", id: "price-h" }, "Price"), h("div", { role: "radiogroup", "aria-labelledby": "price-h", class: "opts" }, price)),
     h("div", {}, h("div", { class: "found" }, found, clear, sort), list)),
     h("div", { class: "cta" },
-      h("div", {}, icon("chat", 26), h("h2", {}, "Can't find what you need?"), h("p", {}, "Say what you want made and what you'd pay. Creators apply and you pick one. Your money is held until the work is delivered."), h("a", { class: "btn ghost", href: "#/requests" }, "See requests")),
-      h("div", {}, icon("coin", 26), h("h2", {}, "Made something good?"), h("p", {}, "Listing is free." + (CFG.paid ? " On paid addons you keep " + (100 - CFG.fee_percent) + "% of every sale." : " Share it with every " + NAME() + " server.")), h("a", { class: "btn ghost", href: "#/help/selling" }, "Read the seller guide")))];
+      h("div", {}, h("h2", {}, "Can't find it?"), h("a", { class: "btn ghost", href: "#/requests" }, "Request an addon")),
+      h("div", {}, h("h2", {}, "Made something?"), h("a", { class: "btn ghost", href: "#/sell" }, "Sell an addon")))];
 };
 
 PAGES.addon = async function (id, flag) {
@@ -284,7 +284,7 @@ PAGES.addon = async function (id, flag) {
   if (flag === "paid" && !mine.owned) { out.push(h("div", { class: "ok", role: "status" }, "Thanks! Your payment is on its way. This page updates when it arrives.")); setTimeout(() => { if (location.hash === "#/addon/" + id + "/paid") render(true); }, 4000); }
   if (flag === "paid" && mine.owned) out.push(h("div", { class: "ok", role: "status" }, "Payment received. You can download it now."));
   if (a.state !== "live") out.push(h("div", { class: "note" }, mine.owner || mine.staff ? ["Only you and staff see this page: ", STATES[a.state] ? STATES[a.state][0] : a.state, a.note ? ". Staff wrote: " + a.note : "."]
-    : a.state === "removed" ? "Staff removed this addon from the marketplace, so it can't be downloaded any more. You see this page because you got it." : "The creator has hidden this addon from the marketplace. You see this page because you have it, and you can still download it."));
+    : a.state === "removed" ? "Removed by staff. It can't be downloaded any more." : "Hidden by its creator. You can still download it."));
   const buy = [];
   if (mine.owned || mine.owner || mine.staff) { if (a.version_id && (a.state !== "removed" || mine.owner || mine.staff)) buy.push(doer([icon("download", 18), "Download"], () => download("addon", a.id), "wide")); }
   else buy.push(doer(a.price ? "Buy for " + usd(a.price) : "Get it free", async () => { if (!need()) return; const d = await act("addon.get", { id: a.id }); if (d.url) location.href = d.url; else render(); }, "wide"));
@@ -296,7 +296,7 @@ PAGES.addon = async function (id, flag) {
       h("div", { class: "amount" }, a.price ? usd(a.price) : "Free", a.price ? h("small", {}, "USD", rough(a.price) ? " · about " + rough(a.price) : "") : null),
       mine.owned && !mine.owner ? h("p", { class: "small", style: "margin:8px 0 0;color:var(--good)" }, "You have this addon.") : null,
       h("div", { style: "display:grid;gap:10px;margin-top:16px" }, buy),
-      h("ul", { class: "checks" }, check("Checked by staff before it went live"), a.price ? check("Refund within " + CFG.refund_days + " days if it doesn't work") : null, a.price ? check("Paid safely through Stripe") : null, check("New versions are yours at no extra cost"))),
+      h("ul", { class: "checks" }, check("Checked by staff"), a.price ? check(CFG.refund_days + "-day refunds") : null, check("Updates included"))),
     p && p.amount > 0 ? h("div", { class: "box small" }, h("div", { class: "row" }, h("b", { class: "grow" }, "Your payment"), usd(p.amount), tag(p.state)),
       p.state === "paid" && !mine.dispute ? [h("p", { class: "hint", style: "margin:10px 0" }, "The refund window ends " + left(p.release_at) + "."), refundForm(a.id)] : null,
       mine.dispute ? h("p", { style: "margin:10px 0 0" }, h("a", { href: "#/dispute/" + mine.dispute }, "See the refund request")) : null) : null,
@@ -306,7 +306,7 @@ PAGES.addon = async function (id, flag) {
       h("dt", {}, "Updated"), h("dd", {}, when(a.updated)),
       h("dt", {}, "First listed"), h("dd", {}, when(a.created)),
       h("dt", {}, "Downloads"), h("dd", {}, a.got))),
-    h("div", { class: "box who" }, h("span", { class: "ava big", "aria-hidden": "true" }, (a.by || "?")[0].toUpperCase()), h("div", {}, h("div", { class: "eyebrow" }, "Made by"), h("a", { href: "#/creator/" + a.creator }, h("b", {}, a.by)), h("div", { class: "small" }, h("a", { class: "dim", href: "#/creator/" + a.creator }, "See everything they made")))),
+    h("div", { class: "box who" }, h("span", { class: "ava big", "aria-hidden": "true" }, (a.by || "?")[0].toUpperCase()), h("div", {}, h("div", { class: "eyebrow" }, "Made by"), h("a", { href: "#/creator/" + a.creator }, h("b", {}, a.by)))),
     token() && !mine.owner ? reportBox(a.id) : null,
     mine.staff ? h("div", { class: "box small", style: "margin-top:16px" }, h("h3", {}, "Staff"), a.state === "removed"
       ? doer("Put back", async () => { await act("staff.addon", { id: a.id, removed: false, note: "" }); render(); }, "ghost")
@@ -333,12 +333,12 @@ PAGES.addon = async function (id, flag) {
 };
 function refundForm(id) {
   const box = h("div", {});
-  box.append(h("button", { type: "button", class: "ghost sm", on: { click: () => { box.replaceChildren(form([{ k: "reason", label: "What is wrong with it?", type: "textarea", rows: 3, hint: "The creator answers first. If you can't agree, staff decide." }], "Ask for a refund", async v => { const d = await act("addon.refund", { id, reason: v.reason }); go("/dispute/" + d.dispute); })); box.querySelector("textarea").focus(); } } }, "Ask for a refund"));
+  box.append(h("button", { type: "button", class: "ghost sm", on: { click: () => { box.replaceChildren(form([{ k: "reason", label: "What is wrong with it?", type: "textarea", rows: 3, }], "Ask for a refund", async v => { const d = await act("addon.refund", { id, reason: v.reason }); go("/dispute/" + d.dispute); })); box.querySelector("textarea").focus(); } } }, "Ask for a refund"));
   return box;
 }
 function reportBox(id) {
   const box = h("div", { class: "small" });
-  box.append(h("button", { type: "button", class: "link quiet", on: { click: () => { const f = form([{ k: "reason", label: "What is wrong with this addon?", type: "textarea", rows: 3, hint: "Staff read every report. See the content rules in Help." }], "Report to staff", async v => { await act("addon.report", { id, reason: v.reason }); box.replaceChildren(h("div", { class: "ok", role: "status" }, "Thanks. Staff will look at it.")); }); box.replaceChildren(f); f.querySelector("textarea").focus(); } } }, "Report this addon"));
+  box.append(h("button", { type: "button", class: "link quiet", on: { click: () => { const f = form([{ k: "reason", label: "What is wrong with this addon?", type: "textarea", rows: 3, }], "Report to staff", async v => { await act("addon.report", { id, reason: v.reason }); box.replaceChildren(h("div", { class: "ok", role: "status" }, "Thanks. Staff will look at it.")); }); box.replaceChildren(f); f.querySelector("textarea").focus(); } } }, "Report this addon"));
   return box;
 }
 function reviews(a, r) {
@@ -351,7 +351,7 @@ function reviews(a, r) {
   const mineForm = () => form([{ k: "rating", label: "Stars", type: "select", int: true, value: own ? String(own.rating) : "5", options: [5, 4, 3, 2, 1].map(x => [String(x), x + (x === 1 ? " star" : " stars")]) }, { k: "body", label: "What did you think?", type: "textarea", rows: 3, value: own ? own.body : "" }],
       own ? "Change review" : "Post review", async v => { await act("addon.review", { id: a.id, rating: v.rating, body: v.body }); render(); });
   if (mine.owned && !mine.owner) out.push(own ? h("details", { class: "box fold" }, h("summary", {}, "Change your review"), mineForm()) : h("div", { class: "box" }, h("h3", {}, "Write a review"), mineForm()));
-  if (!r.reviews.length) out.push(h("p", { class: "dim" }, "No reviews yet. Only people who have the addon can review it."));
+  if (!r.reviews.length) out.push(h("p", { class: "dim" }, "No reviews yet."));
   for (const x of r.reviews) {
     out.push(h("div", { class: "box" }, h("div", { class: "row" }, h("span", { class: "ava", "aria-hidden": "true" }, (x.by || "?")[0].toUpperCase()), h("b", {}, x.by), stars(x.rating), h("span", { class: "dim small right" }, when(x.updated))), x.body ? h("p", { class: "pre", style: "margin:12px 0 0" }, x.body) : null,
       x.reply ? h("div", { class: "reply" }, h("div", { class: "eyebrow" }, "Reply from " + a.by), h("div", { class: "pre" }, x.reply)) : null,
@@ -371,10 +371,10 @@ PAGES.creator = async function (id) {
 PAGES.sell = async function () {
   if (!need()) return [];
   const me = await get("me");
-  return [head("Your addons", "Listing is free. " + (CFG.paid ? ME && ME.staff ? "You are staff: what your paid addons and jobs earn stays in " + NAME() + "'s own Stripe account, with no fee and no payout." : "On paid addons " + NAME() + " keeps " + CFG.fee_percent + "% and you get the rest, " + CFG.refund_days + " days after each sale." : "Paid addons open later: for now everything is free."), h("a", { class: "btn ghost", href: "#/help/selling" }, "Seller guide"), h("a", { class: "btn", href: "#/edit/new" }, "List an addon")),
+  return [head("Your addons", CFG.paid ? ME && ME.staff ? "Staff listings: no fee, no payout." : "You keep " + (100 - CFG.fee_percent) + "% of each sale, paid " + CFG.refund_days + " days later." : "Free addons only for now.", h("a", { class: "btn ghost", href: "#/help/selling" }, "Seller guide"), h("a", { class: "btn", href: "#/edit/new" }, "List an addon")),
     CFG.paid && !me.creator.ready && !(ME && ME.staff) ? h("div", { class: "note" }, "To charge for addons or take paid jobs, ", h("a", { href: "#/account/payouts" }, "set up payouts"), " first.") : null,
     table(["Addon", "Price", "Status", "Downloads", ""], me.addons.map(a => [h("a", { href: "#/addon/" + a.id }, h("b", {}, a.title)), money(a.price), h("span", { class: "row", style: "gap:6px" }, tag(a.state), a.pending ? tag("pending") : null), a.got, h("a", { class: "btn ghost sm", href: "#/edit/" + a.id }, "Edit")]),
-      empty("box", "You haven't listed anything yet", "An addon needs a name, a few words about it and a .zip file. Staff check it, then it goes live.", h("a", { class: "btn", href: "#/edit/new" }, "List your first addon")))];
+      empty("box", "Nothing listed yet", null, h("a", { class: "btn", href: "#/edit/new" }, "List an addon")))];
 };
 
 PAGES.edit = async function (id) {
@@ -385,19 +385,19 @@ PAGES.edit = async function (id) {
   if (!fresh && !r.mine.owner) throw new Error("That addon isn't yours.");
   const details = form([
     { k: "title", label: "Name", value: a.title },
-    { k: "summary", label: "One line about it", type: "textarea", rows: 2, value: a.summary, hint: "Shown on the card. 10 to 160 characters." },
+    { k: "summary", label: "One line about it", type: "textarea", rows: 2, value: a.summary, hint: "10 to 160 characters." },
     { k: "category", label: "Category", type: "select", options: cats(false), value: a.category },
-    { k: "price", label: "Price in US dollars (0 is free)", type: "money", value: a.price, hint: CFG.paid ? ME && ME.staff ? "A staff listing: each sale stays in " + NAME() + "'s Stripe account." : "You get " + (100 - CFG.fee_percent) + "% of each sale." : "Paid addons aren't open yet: leave it at 0." },
-    { k: "description", label: "Description", type: "textarea", rows: 10, value: a.description, hint: "What it does, how to install it, what it needs." },
+    { k: "price", label: "Price in US dollars (0 is free)", type: "money", value: a.price, hint: CFG.paid ? ME && ME.staff ? "Staff listing: no fee, no payout." : "You get " + (100 - CFG.fee_percent) + "%." : "Paid addons aren't open yet." },
+    { k: "description", label: "Description", type: "textarea", rows: 10, value: a.description },
   ], fresh ? "Save and continue" : "Save", async v => { const d = await act("addon.save", Object.assign({ id: fresh ? 0 : a.id }, v)); if (fresh) go("/edit/" + d.id); else render(); });
-  if (fresh) return [head("List an addon", "First the details, then the pictures and the file. Nothing is shown to anyone until staff approve the file."), h("div", { class: "box", style: "max-width:700px" }, details),
-    h("p", { class: "small dim" }, "New to selling? Read the ", h("a", { href: "#/help/selling" }, "seller guide"), " and the ", h("a", { href: "#/help/content-rules" }, "content rules"), ".")];
-  const pic = (kind, label) => form([{ k: "file", label, type: "file", accept: "image/png,image/jpeg,image/webp", need: "Choose a picture.", hint: "PNG, JPEG or WebP, at most 2 MB. 4:3 or 16:9 looks best." }], "Upload", async v => { await upload(kind, { id: a.id }, v.file); render(); }, null, "ghost");
+  if (fresh) return [head("List an addon"), h("div", { class: "box", style: "max-width:700px" }, details),
+    h("p", { class: "small dim" }, h("a", { href: "#/help/selling" }, "Seller guide"), " · ", h("a", { href: "#/help/content-rules" }, "Content rules"))];
+  const pic = (kind, label) => form([{ k: "file", label, type: "file", accept: "image/png,image/jpeg,image/webp", need: "Choose a picture.", hint: "PNG, JPEG or WebP. 2 MB at most." }], "Upload", async v => { await upload(kind, { id: a.id }, v.file); render(); }, null, "ghost");
   return [h("div", { class: "head" }, h("div", {}, h("h1", {}, a.title), h("p", { class: "tight" }, tag(a.state))), h("a", { class: "btn ghost", href: "#/addon/" + a.id }, "View page")),
-    a.state === "draft" ? h("div", { class: "note" }, "This addon is a draft. Upload its file below: once staff approve it, it goes live.") : null,
+    a.state === "draft" ? h("div", { class: "note" }, "Draft. It goes live once staff approve its file.") : null,
     a.state === "removed" ? h("div", { class: "err" }, "Staff removed this addon. ", a.note) : null,
     h("h2", {}, "File"), table(["Version", "Added", "Size", "Status", ""], r.versions.map(v => [h("b", {}, v.version), when(v.created), size(v.size), [tag(v.state), v.note ? h("div", { class: "small dim" }, v.note) : null], doer("Download", () => download("version", v.id), "ghost sm")]), "No file yet."),
-    h("div", { class: "box", style: "max-width:700px" }, h("h3", {}, r.versions.length ? "Upload a new version" : "Upload the file"), form([{ k: "file", label: "The addon, as a .zip", type: "file", accept: ".zip,application/zip", need: "Choose the .zip file.", hint: limit() + " Staff check every version before people can download it." },
+    h("div", { class: "box", style: "max-width:700px" }, h("h3", {}, r.versions.length ? "Upload a new version" : "Upload the file"), form([{ k: "file", label: "The addon, as a .zip", type: "file", accept: ".zip,application/zip", need: "Choose the .zip file.", hint: limit() },
       { k: "version", label: "Version", value: r.versions.length ? "" : "1.0.0", need: "Give it a version, like 1.0.0." }, { k: "notes", label: "What changed", type: "textarea", rows: 3 }],
       "Upload version", async (v, say) => { await sendZip("version", { id: a.id, version: v.version, notes: v.notes }, v.file, say); render(); })),
     h("h2", {}, "Pictures"), a.cover || a.shots.length ? h("div", { class: "grid", style: "margin-bottom:16px;grid-template-columns:repeat(auto-fill,minmax(150px,200px))" }, a.cover ? h("div", { class: "card" }, h("div", { class: "pic", style: "aspect-ratio:4/3" }, img(a.cover)), h("div", { class: "in small dim" }, "Cover")) : null,
@@ -406,7 +406,7 @@ PAGES.edit = async function (id) {
     h("h2", {}, "Details"), h("div", { class: "box", style: "max-width:700px" }, details),
     a.version_id && a.state !== "removed" ? [h("h2", {}, "Visibility"), a.state === "hidden"
       ? doer("Show it again", async () => { await act("addon.state", { id: a.id, hidden: false }); render(); })
-      : doer("Hide from the marketplace", async () => { await act("addon.state", { id: a.id, hidden: true }); render(); }, "ghost"), h("p", { class: "hint", style: "margin-top:10px" }, "People who already have it can still download it.")] : null];
+      : doer("Hide from the marketplace", async () => { await act("addon.state", { id: a.id, hidden: true }); render(); }, "ghost"), ] : null];
 };
 
 PAGES.requests = async function () {
@@ -418,21 +418,21 @@ PAGES.requests = async function () {
     if (mine !== turn) return;
     list.replaceChildren(...(r.requests.length ? r.requests.map(q => h("a", { class: "card", style: "margin-bottom:14px", href: "#/request/" + q.id }, h("div", { class: "in", style: "padding:18px 20px;gap:8px" },
       h("div", { class: "row" }, h("h3", { class: "grow" }, q.title), q.state !== "open" ? tag(q.state) : null, h("span", { class: "tag " + (q.budget ? "warn" : "") }, q.budget ? "Budget " + money(q.budget) : "No budget")),
-      h("p", { class: "sum" }, q.body), h("div", { class: "small dim" }, kind(q.category), " · by ", q.by, " · ", when(q.created), " · ", many(q.applications, "application"))))) : [empty("chat", "No requests here yet", "Need something that isn't in the marketplace? Describe it and creators can apply to make it.", h("a", { class: "btn", href: "#/new-request" }, "Ask for an addon"))]));
+      h("p", { class: "sum" }, q.body), h("div", { class: "small dim" }, kind(q.category), " · by ", q.by, " · ", when(q.created), " · ", many(q.applications, "application"))))) : [empty("chat", "No requests yet", null, h("a", { class: "btn", href: "#/new-request" }, "Ask for an addon"))]));
   }
   const pick = (k, label, options) => { const s = h("select", { "aria-label": label, style: "width:auto", on: { change: () => { state[k] = s.value; load().catch(e => list.replaceChildren(h("div", { class: "err" }, e.message))); } } }, options.map(o => h("option", { value: o[0] }, o[1]))); return s; };
   await load();
-  return [head("Requests", "Say what you want made and what you'd pay. Creators apply, you pick one. Your money is held until the work is delivered.", h("a", { class: "btn", href: "#/new-request" }, "Ask for an addon")),
+  return [head("Requests", null, h("a", { class: "btn", href: "#/new-request" }, "Ask for an addon")),
     h("div", { class: "row pick", style: "margin:0 0 20px" }, pick("category", "Category", cats(true)), pick("state", "Show", [["", "Open requests"], ["all", "All requests"]])), list];
 };
 
 PAGES["new-request"] = async function () {
   if (!need()) return [];
-  return [head("Ask for an addon", "Creators see your request and apply with a price and a time. You only pay when you accept one."), h("div", { class: "box", style: "max-width:700px" }, form([
+  return [head("Ask for an addon"), h("div", { class: "box", style: "max-width:700px" }, form([
     { k: "title", label: "What do you want made?" },
     { k: "category", label: "Category", type: "select", options: cats(false) },
-    { k: "budget", label: "Your budget in US dollars (0 if unpaid)", type: "money", hint: CFG.paid ? "Creators can offer a different price. You pay when you accept one." : "Paid jobs aren't open yet: leave it at 0." },
-    { k: "body", label: "Describe it", type: "textarea", rows: 10, hint: "What it should do, what a finished job looks like, any deadline." },
+    { k: "budget", label: "Your budget in US dollars (0 if unpaid)", type: "money", hint: CFG.paid ? null : "Paid jobs aren't open yet." },
+    { k: "body", label: "Describe it", type: "textarea", rows: 10 },
   ], "Post request", async v => { const d = await act("request.save", v); go("/request/" + d.id); }))];
 };
 
@@ -454,9 +454,9 @@ PAGES.request = async function (id) {
     if (own) out.push(h("div", { class: "box" }, h("div", { class: "row" }, h("b", {}, "Your application"), h("span", { class: "price" }, money(own.price)), many(own.days, "day"), tag(own.state)), h("p", { class: "pre", style: "margin:12px 0" }, own.message),
       own.state === "sent" ? doer("Withdraw", async () => { await act("application.withdraw", { id: own.id }); render(); }, "ghost sm") : null));
     if (q.state === "open" && (!own || own.state === "sent" || own.state === "withdrawn")) out.push(token() ? h("div", { class: "box", style: "max-width:700px" }, form([
-      { k: "price", label: "Your price in US dollars (0 if you'd do it free)", type: "money", value: own ? own.price : q.budget, hint: CFG.paid ? ME && ME.staff ? "Staff work: the payment stays in " + NAME() + "'s Stripe account." : "You get " + (100 - CFG.fee_percent) + "% when the job is released." : "Paid jobs aren't open yet." },
+      { k: "price", label: "Your price in US dollars (0 if you'd do it free)", type: "money", value: own ? own.price : q.budget, hint: CFG.paid ? ME && ME.staff ? "Staff work: no fee, no payout." : "You get " + (100 - CFG.fee_percent) + "%." : "Paid jobs aren't open yet." },
       { k: "days", label: "Days you need", type: "number", value: own ? own.days : 7 },
-      { k: "message", label: "Why you", type: "textarea", rows: 5, value: own ? own.message : "", hint: "How you'd build it and what you've made before." },
+      { k: "message", label: "Message", type: "textarea", rows: 5, value: own ? own.message : "" },
     ], own ? "Change application" : "Apply", async v => { await act("apply", Object.assign({ request: q.id }, v)); render(); })) : h("a", { class: "btn", href: "#/signin", on: { click: () => sessionStorage.setItem("gr-after", location.hash) } }, "Sign in to apply"));
   }
   return out;
@@ -529,23 +529,23 @@ PAGES.account = async function (tab) {
   const out = [h("div", { class: "who" }, h("span", { class: "ava big", "aria-hidden": "true" }, (me.name || "?")[0].toUpperCase()), h("div", {}, h("h1", { class: "tight" }, me.name), h("a", { class: "small dim", href: "#/creator/" + me.id }, "See your public page"))),
     h("div", { class: "tabs", role: "navigation", "aria-label": "Account" }, tabs.map(t => h("a", { href: "#/account/" + t[0], class: t[0] === tab ? "on" : "", "aria-current": t[0] === tab ? "page" : null }, t[1])))];
   if (tab === "purchases") out.push(table(["Addon", "Paid", "Status", "When", ""], me.purchases.map(p => [h("a", { href: "#/addon/" + p.addon_id }, h("b", {}, p.title || "(gone)")), money(p.amount), tag(p.state, !p.amount), when(p.created), ["paid", "released", "split", "settling"].includes(p.state) ? doer("Download", () => download("addon", p.addon_id), "ghost sm") : null]),
-    empty("box", "You haven't got any addons yet", "Free and paid addons you get show up here, ready to download again.", h("a", { class: "btn", href: "#/" }, "Browse addons"))));
+    empty("box", "No addons yet", null, h("a", { class: "btn", href: "#/" }, "Browse addons"))));
   if (tab === "jobs") out.push(table(["Job", "You are", "Amount", "Status", "When"], me.jobs.map(j => [h("a", { href: "#/job/" + j.id }, h("b", {}, j.title || "(gone)")), j.client_id === me.id ? "Client" : "Creator", j.amount ? usd(j.amount) : "Free", h("span", { class: "row", style: "gap:6px" }, tag(j.state), j.dispute ? tag("review") : null), when(j.created)]),
-    empty("chat", "No jobs yet", "A job starts when a request's owner accepts an application.", h("a", { class: "btn ghost", href: "#/requests" }, "See requests"))));
-  if (tab === "requests") out.push(h("h2", { style: "margin-top:0" }, "Your requests"), table(["Request", "Budget", "Status", "When"], me.requests.map(q => [h("a", { href: "#/request/" + q.id }, h("b", {}, q.title)), money(q.budget), tag(q.state), when(q.created)]), "You haven't asked for anything."),
-    h("h2", {}, "Your applications"), table(["Request", "Your price", "Days", "Status"], me.applications.map(p => [h("a", { href: "#/request/" + p.request_id }, h("b", {}, p.title || "(gone)")), money(p.price), p.days, tag(p.state)]), "You haven't applied to anything."));
+    empty("chat", "No jobs yet", null, h("a", { class: "btn ghost", href: "#/requests" }, "See requests"))));
+  if (tab === "requests") out.push(h("h2", { style: "margin-top:0" }, "Your requests"), table(["Request", "Budget", "Status", "When"], me.requests.map(q => [h("a", { href: "#/request/" + q.id }, h("b", {}, q.title)), money(q.budget), tag(q.state), when(q.created)]), "No requests."),
+    h("h2", {}, "Your applications"), table(["Request", "Your price", "Days", "Status"], me.applications.map(p => [h("a", { href: "#/request/" + p.request_id }, h("b", {}, p.title || "(gone)")), money(p.price), p.days, tag(p.state)]), "No applications."));
   if (tab === "sales") out.push(h("div", { class: "row", style: "margin-bottom:18px" }, h("div", { class: "stat" }, h("span", { class: "dim small" }, "Held for you"), h("b", {}, usd(me.creator.pending))), h("div", { class: "stat" }, h("span", { class: "dim small" }, "Paid out"), h("b", {}, usd(me.creator.paid_out)))),
     table(["Addon", "Paid", "Your part", "Status", "When"], me.sales.map(p => [h("a", { href: "#/addon/" + p.addon_id }, h("b", {}, p.title || "(gone)")), usd(p.amount), usd(Math.floor((p.amount - p.refunded) * (100 - p.fee_percent) / 100)), [tag(p.state), p.state === "paid" ? h("div", { class: "small dim" }, "paid out " + left(p.release_at)) : null], when(p.created)]), "No sales yet."));
-  if (tab === "disputes") out.push(table(["About", "Amount", "You are", "Status", ""], me.disputes.map(d => [h("b", {}, d.title || "(gone)"), usd(d.amount), d.opener_id === me.id ? "Asking" : "Answering", tag(d.state), h("a", { class: "btn ghost sm", href: "#/dispute/" + d.id }, "Open")]), "No disputes. Good."));
+  if (tab === "disputes") out.push(table(["About", "Amount", "You are", "Status", ""], me.disputes.map(d => [h("b", {}, d.title || "(gone)"), usd(d.amount), d.opener_id === me.id ? "Asking" : "Answering", tag(d.state), h("a", { class: "btn ghost sm", href: "#/dispute/" + d.id }, "Open")]), "No disputes."));
   if (tab === "payouts") {
     const box = h("div", { class: "box", "aria-live": "polite" }, h("p", { class: "dim" }, "Checking..."));
-    out.push(h("p", { class: "dim", style: "max-width:68ch" }, CFG.paid ? "You are paid through Stripe, straight to your bank. Stripe asks who you are once; " + NAME() + " never sees your bank details." : "Payments aren't open yet. You can still list free addons."), box,
+    out.push(h("p", { class: "dim", style: "max-width:68ch" }, CFG.paid ? "Paid through Stripe, to your bank." : "Payments aren't open yet."), box,
       h("h2", {}, "About you"), h("div", { class: "box", style: "max-width:700px" }, form([{ k: "bio", label: "Shown on your creator page", type: "textarea", rows: 4, value: me.creator.bio }], "Save", async v => { await act("bio.save", v); render(); })));
     if (CFG.paid) act("payouts.refresh").then(s => {
       const start = label => doer(label, async () => { const d = await act("payouts.connect"); location.href = d.url; });
-      if (s.ready) box.replaceChildren(h("div", { class: "row" }, tag("live"), h("b", {}, "Payouts are set up.")), h("p", { class: "dim small", style: "margin:10px 0 0" }, "You can charge for addons and take paid jobs."));
+      if (s.ready) box.replaceChildren(h("div", { class: "row" }, tag("live"), h("b", {}, "Payouts are set up.")), );
       else if (s.account) box.replaceChildren(h("p", {}, s.details_submitted ? "Stripe is still checking your details. This can take a day or two." : "Stripe needs a few more details before it can pay you."), start("Continue with Stripe"));
-      else box.replaceChildren(h("p", {}, "Set up payouts to charge for addons and take paid jobs."), start("Set up payouts"));
+      else box.replaceChildren(start("Set up payouts"));
     }).catch(e => box.replaceChildren(h("div", { class: "err" }, e.message)));
     else box.remove();
   }
@@ -588,13 +588,13 @@ PAGES.signin = async function () {
   const done = async r => { localStorage.setItem(KEY, r.token); await who(); const to = sessionStorage.getItem("gr-after") || "#/"; sessionStorage.removeItem("gr-after"); go(to.replace(/^#/, "") || "/"); };
   const lost = h("div", {});
   if (CFG.email) lost.append(h("button", { type: "button", class: "link", on: { click: () => { const f = form([{ k: "email", label: "Your account's email", type: "email", auto: "email", need: "Enter your email." }], "Send reset link",
-    async v => { await post("/v1/auth/forgot", { email: v.email }); lost.replaceChildren(h("div", { class: "ok", role: "status" }, "If that email has an account, a reset link is on its way. It works for a short time.")); }); lost.replaceChildren(h("h3", { style: "margin-top:8px" }, "Reset your password"), f); f.querySelector("input").focus(); } } }, "Forgot your password?"));
+    async v => { await post("/v1/auth/forgot", { email: v.email }); lost.replaceChildren(h("div", { class: "ok", role: "status" }, "If that email has an account, a reset link is on its way.")); }); lost.replaceChildren(h("h3", { style: "margin-top:8px" }, "Reset your password"), f); f.querySelector("input").focus(); } } }, "Forgot your password?"));
   const terms = CFG.legal ? h("p", { class: "hint", style: "margin-top:12px" }, "By making an account you agree to the ", h("a", { href: "#/help/terms" }, "terms"), " and the ", h("a", { href: "#/help/privacy" }, "privacy policy"), ".") : null;
-  return [h("h1", {}, "Sign in"), h("p", { class: "lead" }, "Use your " + NAME() + " account: the same one as in the launcher."),
+  return [h("h1", {}, "Sign in"), h("p", { class: "dim" }, "Your " + NAME() + " launcher account works here."),
     h("div", { class: "duo" },
-      h("div", { class: "box" }, h("h2", {}, "Welcome back"), form([{ k: "login", label: "Email or name", auto: "username", need: "Enter your email or name." }, { k: "password", label: "Password", type: "password", auto: "current-password", need: "Enter your password." }], "Sign in",
+      h("div", { class: "box" }, form([{ k: "login", label: "Email or name", auto: "username", need: "Enter your email or name." }, { k: "password", label: "Password", type: "password", auto: "current-password", need: "Enter your password." }], "Sign in",
         async v => done(await post("/v1/auth/login", { login: v.login, password: v.password, label: "Addons site" }))), h("div", { style: "margin-top:16px" }, lost)),
-      CFG.registration_open ? h("div", { class: "box" }, h("h2", {}, "New here?"), h("p", { class: "dim small" }, "One account works here and in the launcher."), form([{ k: "display_name", label: "Name", auto: "nickname", hint: "Shown on your addons and reviews." }, { k: "email", label: "Email", type: "email", auto: "email" }, { k: "password", label: "Password", type: "password", auto: "new-password", hint: "At least 10 characters." }], "Make an account",
+      CFG.registration_open ? h("div", { class: "box" }, h("h2", {}, "New account"), form([{ k: "display_name", label: "Name", auto: "nickname" }, { k: "email", label: "Email", type: "email", auto: "email" }, { k: "password", label: "Password", type: "password", auto: "new-password", hint: "At least 10 characters." }], "Make an account",
         async v => done(await post("/v1/auth/register", { display_name: v.display_name, email: v.email, password: v.password, label: "Addons site" })), null, "ghost"), terms) : null)];
 };
 
@@ -626,8 +626,8 @@ function rich(s) {
   return out;
 }
 function contact() {
-  if (!CFG.support_email) return h("div", { class: "box" }, h("h3", {}, "Email"), h("p", { class: "dim" }, "A support address is being set up. Until it is here, use the refund, dispute and report tools described above: they reach staff directly."));
-  return h("div", { class: "box" }, h("h3", {}, "Email us"), h("p", { class: "dim" }, "Write to ", h("b", { style: "color:var(--text)" }, CFG.support_email), ". Say which account, addon or job it is about."), h("a", { class: "btn", href: "mailto:" + CFG.support_email }, icon("mail", 18), "Email support"));
+  if (!CFG.support_email) return h("div", { class: "box" }, h("h3", {}, "Email"), h("p", { class: "dim" }, "A support address is coming. Until then, use the refund, dispute and report tools."));
+  return h("div", { class: "box" }, h("h3", {}, "Email us"), h("p", {}, CFG.support_email), h("a", { class: "btn", href: "mailto:" + CFG.support_email }, icon("mail", 18), "Email support"));
 }
 const blocks = list => list.map(b => b.p != null ? h("p", {}, rich(b.p)) : b.ul ? h("ul", {}, b.ul.map(x => h("li", {}, rich(x)))) : b.ol ? h("ol", {}, b.ol.map(x => h("li", {}, rich(x)))) : b.note != null ? h("div", { class: "note" }, rich(b.note)) : b.contact ? contact() : null);
 
@@ -646,7 +646,7 @@ PAGES.help = async function (slug) {
       const items = t.items.map(i => ({ el: h("details", { class: "qa" }, h("summary", {}, fill(i.q)), h("div", { class: "ans" }, h("p", {}, rich(i.a)))), text: fill(i.q + " " + i.a).replace(/\]\(#\/[^)]*\)/g, " ").toLowerCase() }));
       return { sec: h("section", {}, h("h2", {}, t.name), items.map(i => i.el)), items };
     });
-    const none = h("div", { hidden: true, role: "status", style: "margin-top:24px" }, empty("search", "No answer matches that", "Try other words, or write to us.", h("a", { class: "btn ghost", href: "#/help/contact" }, "Contact support")));
+    const none = h("div", { hidden: true, role: "status", style: "margin-top:24px" }, empty("search", "Nothing found", null, h("a", { class: "btn ghost", href: "#/help/contact" }, "Contact support")));
     const box = h("input", { type: "search", placeholder: "Search the answers", "aria-label": "Search the answers", style: "max-width:520px;margin-top:20px", on: { input: () => {
       const q = box.value.trim().toLowerCase();
       let any = false;
@@ -654,8 +654,8 @@ PAGES.help = async function (slug) {
       none.hidden = any;
     } } });
     const guide = (to, pic, title, text) => h("a", { href: "#/help/" + to }, icon(pic, 24), h("b", {}, title), text);
-    body = h("div", { class: "doc" }, h("h1", {}, "How can we help?"), h("p", { class: "lead" }, "Answers about buying, selling, refunds and your account on " + NAME() + " Addons."), box,
-      h("div", { class: "guides" }, guide("buying", "box", "Buying", "Getting, paying for and downloading addons."), guide("refunds", "back", "Refunds", "Getting money back, and how disputes are settled."), guide("selling", "coin", "Selling", "Listing, review, prices and getting paid."), guide("contact", "mail", "Contact", "Which route to use for which problem.")),
+    body = h("div", { class: "doc" }, h("h1", {}, "Help"), box,
+      h("div", { class: "guides" }, guide("buying", "box", "Buying"), guide("refunds", "back", "Refunds"), guide("selling", "coin", "Selling"), guide("contact", "mail", "Contact")),
       groups.map(g => g.sec), none);
   } else {
     const secs = d.sections.map(s => h("section", { tabindex: "-1" }, h("h2", {}, fill(s.h)), blocks(s.blocks)));
@@ -664,7 +664,7 @@ PAGES.help = async function (slug) {
       h("h1", {}, fill(d.title)), d.intro ? h("p", { class: "lead" }, rich(d.intro)) : null,
       d.sections.length > 3 ? h("div", { class: "toc" }, h("div", { class: "eyebrow" }, "On this page"), d.sections.map((s, i) => h("button", { type: "button", class: "link", on: { click: () => { secs[i].scrollIntoView(); secs[i].focus({ preventScroll: true }); } } }, fill(s.h)))) : null,
       secs,
-      slug !== "contact" ? h("div", { class: "box", style: "margin-top:44px" }, h("h3", {}, "Still stuck?"), h("p", { class: "dim" }, "Look through the ", h("a", { href: "#/help" }, "questions and answers"), " or ", h("a", { href: "#/help/contact" }, "contact support"), ".")) : null);
+      slug !== "contact" ? h("p", { class: "small dim", style: "margin-top:44px" }, h("a", { href: "#/help" }, "All questions"), " · ", h("a", { href: "#/help/contact" }, "Contact support")) : null);
   }
   return [h("div", { class: "help" }, side, body)];
 };
@@ -691,7 +691,7 @@ function frame(page) {
   document.getElementById("side").replaceChildren(...side);
   const col = (title, list) => h("div", {}, h("div", { class: "eyebrow" }, title), list.map(l => h("a", { href: l[0] }, l[1])));
   document.getElementById("foot").replaceChildren(
-    h("div", {}, h("a", { class: "brand", href: "#/" }, NAME() + " ", h("b", {}, "Addons")), h("p", {}, "Gamemodes, maps, vehicles and scripts for " + NAME() + " servers, made by the community.")),
+    h("div", {}, h("a", { class: "brand", href: "#/" }, NAME() + " ", h("b", {}, "Addons"))),
     col("Marketplace", [["#/", "Browse addons"], ["#/requests", "Requests"], ["#/sell", "Sell an addon"], ["#/account", "Your account"]]),
     col("Help", [["#/help", "Questions and answers"], ["#/help/buying", "How buying works"], ["#/help/refunds", "Refunds and disputes"], ["#/help/selling", "Seller guide"], ["#/help/contact", "Contact support"]]),
     col("About", [["#/help/about", "About " + NAME() + " Addons"], ["#/help/content-rules", "Content rules"]].concat(legal() ? LEGAL.map(l => ["#/help/" + l[0], l[1]]) : [])));
@@ -710,7 +710,7 @@ async function render(quiet) {
   const wait = setTimeout(() => { if (mine === drawing && !quiet) main.replaceChildren(h("div", { class: "sk", style: "height:44px;max-width:420px;margin-bottom:18px" }), h("div", { class: "sk", style: "height:18px;max-width:640px;margin-bottom:28px" }), h("div", { class: "sk", style: "height:320px" }), h("p", { class: "sr", role: "status" }, "Loading")); }, 250);
   let kids;
   const back = h("p", {}, h("a", { class: "btn ghost", href: "#/" }, "Back to the addons"));
-  try { kids = f ? await f(...args) : [h("h1", { class: "sr" }, "Page not found"), empty("search", "Page not found", "That address doesn't lead anywhere.", h("a", { class: "btn", href: "#/" }, "Browse addons"))]; }
+  try { kids = f ? await f(...args) : [h("h1", { class: "sr" }, "Page not found"), empty("search", "Page not found", null, h("a", { class: "btn", href: "#/" }, "Browse addons"))]; }
   catch (e) {
     clearTimeout(wait);
     if (e.status === 401) return signedOut();
