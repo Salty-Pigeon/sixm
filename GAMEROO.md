@@ -64,10 +64,11 @@ touch each other.
 
 ## Launcher
 
-`GameRoo Launcher.exe` opens a window with three tabs: PLAY (the official
-servers), FORGE (the map editor and its library) and SETTINGS (updates,
-runner, game, mods folder, Check setup). An Activity log runs along the
-bottom. Enter does the current tab's main action; Ctrl+1/2/3 switch tabs.
+`GameRoo Launcher.exe` opens on the last tab you used. Play lists official
+servers, Forge manages maps, Addons browses the marketplace, and Settings
+configures the game and updates. Supporter appears when available. Without
+a hub, Addons and Supporter are hidden. Ctrl+1 through Ctrl+5 select visible
+tabs in order. The Activity log runs along the bottom.
 
 ### Command line
 

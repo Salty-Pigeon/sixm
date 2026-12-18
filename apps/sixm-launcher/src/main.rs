@@ -80,7 +80,7 @@ struct Profile {
     recent_servers: Option<Vec<String>>,
     /// The window's size when it was last closed (points).
     window: Option<[f32; 2]>,
-    /// The window's tab when it was last closed: "play", "forge" or "settings".
+    /// The last active launcher tab, stored by name.
     tab: Option<String>,
     /// Developer: a hub other than the one built in.
     hub: Option<String>,
