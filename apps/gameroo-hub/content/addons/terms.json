@@ -25,9 +25,9 @@
     {
       "h": "A marketplace between buyers and creators",
       "blocks": [
-        { "p": "Most addons on the site are made and listed by independent creators, not by us. When you get or buy one of those, the addon comes from its creator. We run the site, check each uploaded version before it is public, take the payment and pass the creator's part on to them." },
+        { "p": "Most addons on the site are made and listed by independent creators, not by us. When you get or buy one of those, the addon comes from its creator. We run the site, check each uploaded version before it is public, take the payment and pass the creator's part on to them as soon as you pay." },
         { "p": "Some addons are listed by {name} staff. Those are ours, and the payment for them stays with us." },
-        { "p": "Requests and jobs work the same way. A job is an agreement between the person who asked and the creator they accepted. We hold the payment and release it under the rules on the [Refunds and disputes](#/help/refunds) page." }
+        { "p": "A job is an agreement between the person who asked and the creator they accepted. We hold a job's payment and release it under the rules on the [Refunds and disputes](#/help/refunds) page." }
       ]
     },
     {
@@ -65,7 +65,8 @@
     {
       "h": "Refunds",
       "blocks": [
-        { "p": "You can ask for a refund of a paid addon within {refund_days} days of buying it, and you can open a dispute on a paid job before its payment is released. The [Refunds and disputes](#/help/refunds) page says how, and what happens next. That page is part of these terms." },
+        { "p": "A paid addon has no automatic refund window, because the creator's part is paid to them when you buy. If an addon is faulty, harmful or not as described, report it and [contact us](#/help/contact). We can remove the addon and refund a payment." },
+        { "p": "You can open a dispute on a paid job before its payment is released. The [Refunds and disputes](#/help/refunds) page says how, and what happens next. That page is part of these terms." },
         { "p": "Nothing on that page limits the rights you have under the Australian Consumer Law. See \"Your consumer rights\" below." }
       ]
     },

@@ -6,12 +6,11 @@
 //!   account; paid ones are bought through Stripe Checkout.
 //! - **Requests**: someone asks for an addon and names a budget; creators
 //!   apply with a price; the asker accepts one, which makes a **job**.
-//! - **Money**: a payment is held by the hub's Stripe account. An addon's
-//!   is released to its creator after [`REFUND_DAYS`]; a job's when the
-//!   client releases it, or [`RELEASE_DAYS`] after delivery. The hub keeps
+//! - **Money**: a payment goes to the hub's Stripe account. An addon's is
+//!   released to its creator at once; a job's is held until the client
+//!   releases it, or [`RELEASE_DAYS`] after delivery. The hub keeps
 //!   `fee_percent` of what is released.
-//! - **Disputes**: a buyer (inside the refund window) or a client (before
-//!   release) opens one. The other side has [`ANSWER_DAYS`] to offer a
+//! - **Disputes**: a client (before release) opens one. The other side has [`ANSWER_DAYS`] to offer a
 //!   refund (0-100%); silence refunds everything. The opener accepts the
 //!   offer or asks staff, whose decision is final.
 //!
@@ -61,6 +60,9 @@ CREATE INDEX mk_messages_dispute ON mk_messages(dispute_id);
 CREATE TABLE mk_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, addon_id INTEGER NOT NULL, user_id INTEGER NOT NULL, reason TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open', created INTEGER NOT NULL);
 ";
 
+/// Addon payments are no longer held: the ones still waiting are due now.
+pub const SCHEMA_INSTANT: &str = "UPDATE mk_purchases SET release_at = created WHERE state = 'paid';";
+
 pub const SCHEMA_UPLOADS: &str = "
 CREATE TABLE mk_scans (sha256 TEXT PRIMARY KEY, state TEXT NOT NULL, malicious INTEGER NOT NULL DEFAULT 0, suspicious INTEGER NOT NULL DEFAULT 0, harmless INTEGER NOT NULL DEFAULT 0, undetected INTEGER NOT NULL DEFAULT 0,
     sent INTEGER, checked INTEGER NOT NULL);
@@ -70,8 +72,6 @@ CREATE TABLE mk_uploads (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER N
 
 pub const CATEGORIES: &[&str] = &["gamemode", "map", "vehicle", "weapon", "script", "ui", "tool", "other"];
 const DAY: u64 = 24 * 3600;
-/// How long a buyer may ask for an addon's refund, and its payment is held.
-pub const REFUND_DAYS: u64 = 7;
 /// How long after a delivery a job's payment is released by itself.
 pub const RELEASE_DAYS: u64 = 5;
 /// How long the other side has to answer a dispute before it is refunded in full.
@@ -420,7 +420,7 @@ impl Db {
                     .mk_one(&format!("SELECT a.description, a.note, a.shots, a.version_id, a.created, l.* FROM ({ADDON_LIST}) l JOIN mk_addons a ON a.id = l.id WHERE l.id = ?1"), [id])?
                     .ok_or_else(|| no(404, "No such addon."))?;
                 let owner = uid != 0 && uid == n(&a, "creator");
-                // Someone who has it still sees a page that was hidden or removed: their refund is asked for there.
+                // Someone who has it still sees a page that was hidden or removed.
                 let bought = uid != 0 && self.mk_int("SELECT COUNT(*) FROM mk_purchases WHERE user_id = ?1 AND addon_id = ?2 AND state IN ('paid', 'released', 'split', 'settling')", [uid, id])? > 0;
                 if s(&a, "state") != "live" && !owner && !is_staff && !(bought && matches!(s(&a, "state"), "hidden" | "removed")) {
                     return Err(no(404, "No such addon."));
@@ -666,7 +666,7 @@ impl Db {
                 let reason = text(v, "reason", 10, 2000)?;
                 let p = self
                     .mk_one("SELECT b.id, b.seller_id, b.amount, a.title FROM mk_purchases b JOIN mk_addons a ON a.id = b.addon_id WHERE b.addon_id = ?1 AND b.user_id = ?2 AND b.state = 'paid' AND b.amount > 0 ORDER BY b.id DESC LIMIT 1", [id, me.id])?
-                    .ok_or_else(|| no(409, "There is no payment of yours for this addon inside its refund window."))?;
+                    .ok_or_else(|| no(409, "There is no held payment of yours for this addon."))?;
                 if self.mk_int("SELECT COUNT(*) FROM mk_disputes WHERE kind = 'purchase' AND ref_id = ?1", [n(&p, "id")])? > 0 {
                     return Err(no(409, "A refund was already asked for this payment."));
                 }
@@ -1252,15 +1252,15 @@ impl Db {
         let fee = self.mk_fee(n(&a, "user_id"), rules)?;
         let fresh = self.mk_run(
             "INSERT OR IGNORE INTO mk_purchases (addon_id, user_id, seller_id, amount, fee_percent, checkout, payment, state, created, release_at, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'paid', ?8, ?9, ?8)",
-            params![id, user, n(&a, "user_id"), amount, fee, checkout, payment, now, (at + REFUND_DAYS * DAY) as i64],
+            params![id, user, n(&a, "user_id"), amount, fee, checkout, payment, now, at as i64],
         )?;
         if fresh == 0 {
             return Ok(Vec::new());
         }
         self.mk_run("UPDATE mk_addons SET got = got + 1 WHERE id = ?1", [id])?;
         Ok(vec![
-            Note { to: user, subject: format!("Your receipt: \"{}\"", s(&a, "title")), text: format!("You bought \"{}\" for {}. Download it from its page or from Account, Purchases.\n\nYou can ask for a refund within {REFUND_DAYS} days.\n\nReference: {payment}", s(&a, "title"), usd(amount)) },
-            Note { to: n(&a, "user_id"), subject: format!("Sold: \"{}\"", s(&a, "title")), text: format!("Someone bought \"{}\" for {}. {}", s(&a, "title"), usd(amount), if fee >= 100 { "It is a staff listing, so the payment stays in the hub's Stripe account.".to_owned() } else { format!("Your part is paid out after the {REFUND_DAYS}-day refund window.") }) },
+            Note { to: user, subject: format!("Your receipt: \"{}\"", s(&a, "title")), text: format!("You bought \"{}\" for {}. Download it from its page or from Account, Purchases.\n\nReference: {payment}", s(&a, "title"), usd(amount)) },
+            Note { to: n(&a, "user_id"), subject: format!("Sold: \"{}\"", s(&a, "title")), text: format!("Someone bought \"{}\" for {}. {}", s(&a, "title"), usd(amount), if fee >= 100 { "It is a staff listing, so the payment stays in the hub's Stripe account.".to_owned() } else { "Your part is on its way to your Stripe account.".to_owned() }) },
         ])
     }
 
@@ -1434,13 +1434,13 @@ mod tests {
         // Staff take it down: buyers can't download it any more.
         act(&db, &u[2], "staff.addon", json!({ "id": id, "removed": true, "note": "Malware" }), 17).unwrap();
         assert!(db.mk_file(&u[1], "addon", id).is_err());
-        // They still see its page, where a refund is asked for. Nobody else does.
+        // They still see its page. Nobody else does.
         assert_eq!(db.mk_read(Some(&u[1]), "addon", &one).unwrap()["addon"]["state"], "removed");
         assert!(db.mk_read(None, "addon", &one).is_err());
     }
 
     #[test]
-    fn a_paid_addon_is_held_then_paid_out() {
+    fn a_paid_addon_is_paid_out_at_once() {
         let (db, u) = db("paid");
         assert_eq!(act(&db, &u[1], "addon.save", json!({ "title": "Mine", "summary": "No payouts set up.", "description": "", "category": "tool", "price": 500 }), 1).unwrap_err().field, Some("price"));
         let id = addon(&db, &u, 1000);
@@ -1449,8 +1449,8 @@ mod tests {
         assert_eq!(db.mk_paid("addon", id, u[1].id, 1000, "cs_1", "pi_1", &RULES, 100).unwrap().len(), 2);
         assert!(db.mk_paid("addon", id, u[1].id, 1000, "cs_1", "pi_1", &RULES, 101).unwrap().is_empty(), "told twice, taken once");
         assert!(db.mk_file(&u[1], "addon", id).is_ok());
-        assert!(db.mk_due(100 + REFUND_DAYS * DAY - 1).unwrap().is_empty(), "held through the refund window");
-        let due = db.mk_due(100 + REFUND_DAYS * DAY).unwrap();
+        assert!(db.mk_due(99).unwrap().is_empty());
+        let due = db.mk_due(100).unwrap();
         assert_eq!(due.len(), 1);
         let plan = db.mk_settle_begin(due[0].0, due[0].1, due[0].2, 200).unwrap().unwrap();
         assert_eq!((plan.refund, plan.pay, plan.dest.as_deref(), plan.payment.as_str()), (0, 900, Some("acct_seller"), "pi_1"));

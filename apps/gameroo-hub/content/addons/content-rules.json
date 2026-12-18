@@ -26,7 +26,7 @@
           "Illegal content. Nothing that is against the law where {name} operates or where you live.",
           "Payment outside the site. Do not use a listing, a review, an application or a dispute to ask for payment by another route, or put a paywall, licence key sale or donation demand inside an addon sold or given away here."
         ] },
-        { "note": "Paying outside the site also removes your protection. Refunds, held payments and staff decisions only cover payments made here." }
+        { "note": "Paying outside the site also removes your protection. Refunds, held job payments and staff decisions only cover payments made here." }
       ]
     },
     {
@@ -54,9 +54,9 @@
         { "ul": [
           "Staff can refuse a version. It never becomes public. The creator gets an email with the reason and can upload a fixed version.",
           "Staff can remove a listing. It can no longer be seen, bought or downloaded, including by people who already had it. The creator gets an email with the reason.",
-          "Staff decide refund requests and disputes that the two sides can't settle. Their decision is final."
+          "Staff decide job disputes that the two sides can't settle. Their decision is final."
         ] },
-        { "p": "If you bought an addon that turns out to break the rules, you can ask for a refund within {refund_days} days of buying. Go to [Account, Purchases](#/account/purchases), open the addon and press Ask for a refund. You can still do this after staff have removed the addon. More is in [Refunds and disputes](#/help/refunds)." },
+        { "p": "If you bought an addon that turns out to break the rules, report it and [contact support](#/help/contact). Staff can refund a payment by hand, also after the addon has been removed. More is in [Refunds and disputes](#/help/refunds)." },
         { "p": "A creator who thinks a decision was a mistake can [contact support](#/help/contact). Staff can put a removed listing back." }
       ]
     },

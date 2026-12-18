@@ -1,101 +1,34 @@
 {
   "title": "Refunds and disputes",
-  "intro": "This page covers how to get money back for an addon or a job, what each side can do, and what happens by itself when a deadline passes.",
+  "intro": "This page covers what to do about a bad addon, how a dispute on a job works, and what happens by itself when a deadline passes.",
   "sections": [
     {
       "h": "The short version",
       "blocks": [
         { "ul": [
-          "You can ask for a refund on a paid addon within {refund_days} days of buying it.",
+          "Addons have no automatic refund window. If an addon you bought is faulty, harmful or not as described, report it and contact support.",
           "You can open a dispute on a paid job from the time you pay until its payment is released.",
-          "The creator answers first, with an offer, within {answer_days} days. If they make no offer, you are refunded in full.",
+          "The creator answers a dispute first, with an offer, within {answer_days} days. If they make no offer, you are refunded in full.",
           "If you and the creator cannot agree, staff decide. Their decision is final.",
-          "Your money stays held by {name} until the refund request or dispute is settled."
+          "A job's payment stays held by {name} until the dispute is settled."
         ] }
       ]
     },
     {
-      "h": "The refund window for addons",
+      "h": "A problem with an addon you bought",
       "blocks": [
-        { "p": "When you buy an addon, {name} holds your payment for {refund_days} days. During that time you can ask for a refund. After {refund_days} days the creator's part is paid out and a refund can no longer be asked for on the site." },
-        { "p": "The Your payment box, at the right of the addon's page, says when the refund window ends." },
-        { "note": "You can ask once per payment. If you withdraw a refund request, you cannot open another one for the same payment." }
-      ]
-    },
-    {
-      "h": "How to ask for a refund on an addon",
-      "blocks": [
+        { "p": "When you buy an addon, the creator's part is sent to them at once. Nothing is held, so there is no refund window and no refund request on the site." },
+        { "p": "If the addon is faulty, harmful or not as described:" },
         { "ol": [
-          "Go to [Account, Purchases](#/account/purchases) and open the addon.",
-          "In the Your payment box, press Ask for a refund.",
-          "Say what is wrong with it, in at least 10 characters, and press Ask for a refund again."
+          "Open the addon's page and press Report this addon. Say what is wrong with it.",
+          "See [Contact support](#/help/contact) and email us what happened."
         ] },
-        { "p": "This opens a refund request. You can find it later under [Account, Disputes](#/account/disputes), or through See the refund request on the addon's page. The creator is told, and the payment stays held for as long as the refund request is open, even past the {refund_days} days." }
+        { "p": "Staff look at it. They can remove the addon and can refund a payment by hand." },
+        { "p": "The Your payment box, at the right of the addon's page, shows the amount you paid and its status." }
       ]
     },
     {
-      "h": "What the creator can do",
-      "blocks": [
-        { "p": "The creator has {answer_days} days to answer with an offer. An offer is a percent of the payment to refund, from 0 to 100." },
-        { "ul": [
-          "An offer of 100 refunds everything and closes the refund request at once.",
-          "An offer of less than 100 goes to the buyer, who can accept it or ask staff to decide. An offer of 0 means the creator thinks nothing is owed.",
-          "The creator can change the offer until the buyer accepts it or asks staff to decide.",
-          "If the creator makes no offer within {answer_days} days, the payment is refunded in full. A message alone does not count as an answer."
-        ] }
-      ]
-    },
-    {
-      "h": "What the buyer can do",
-      "blocks": [
-        { "p": "Open the refund request from [Account, Disputes](#/account/disputes). Once the creator has made an offer you have {offer_days} days to choose:" },
-        { "ul": [
-          "Accept the offer. That percent is refunded and the refund request is closed.",
-          "Ask staff to decide. You can do this only after the creator has made an offer.",
-          "Withdraw. The refund request is closed and nothing is refunded. You can withdraw at any time before it is closed."
-        ] },
-        { "note": "If you do not answer an offer within {offer_days} days, the offer stands: it is treated as accepted, even if it is an offer of 0." },
-        { "p": "Both sides can add messages while the refund request is open. Write there what is wrong and what you have tried. Staff read these messages if they are asked to decide." }
-      ]
-    },
-    {
-      "h": "When staff decide",
-      "blocks": [
-        { "p": "Staff decide when the buyer presses Ask staff to decide. Staff read what both sides wrote, then set how much is refunded, from 0 to 100 percent, and write down why. Both sides are told the decision and the reason." },
-        { "p": "A staff decision is final. It cannot be reopened on the site. There is no fixed time limit for staff to decide, and the payment stays held until they do." }
-      ]
-    },
-    {
-      "h": "Deadlines at a glance",
-      "blocks": [
-        { "ul": [
-          "{refund_days} days from the sale: the time you have to ask for a refund on an addon.",
-          "{answer_days} days from the refund request or dispute: the time the creator has to make an offer. No offer refunds everything.",
-          "{offer_days} days from an offer: the time the buyer has to accept it or ask staff. No answer means the offer stands. A changed offer starts the {offer_days} days again.",
-          "{release_days} days from a job's delivery: the time the client has to release the payment or open a dispute. After that it is released by itself."
-        ] }
-      ]
-    },
-    {
-      "h": "What a refund means for the addon",
-      "blocks": [
-        { "ul": [
-          "Full refund: the addon is no longer yours and you cannot download it from the site.",
-          "Part refund: you keep the addon. The rest of the payment goes to the creator.",
-          "No refund: you keep the addon and the payment goes to the creator."
-        ] },
-        { "p": "{name}'s fee is taken only on the part that goes to the creator, never on money that is refunded." }
-      ]
-    },
-    {
-      "h": "How a refund reaches your card",
-      "blocks": [
-        { "p": "A refund goes back through Stripe to the card you paid with. It is sent once the refund request or dispute is settled. Banks take a few days to show it." },
-        { "p": "Refunds are made in US dollars. If your card is in another currency, your bank sets the exchange rate." }
-      ]
-    },
-    {
-      "h": "Disputes on jobs",
+      "h": "Opening a dispute on a job",
       "blocks": [
         { "p": "A job's payment is held from the moment you pay until it is released. It is released when you press Release on the job's page, or by itself {release_days} days after the creator delivers. Releasing cannot be undone." },
         { "p": "If you are the client and something is wrong, open a dispute before the payment is released:" },
@@ -104,12 +37,11 @@
           "Press Something is wrong.",
           "Say what went wrong, in at least 10 characters, and press Open dispute."
         ] },
-        { "p": "From there a dispute works the same way as a refund request on an addon, with the same offers, deadlines and staff decision. These points are different for jobs:" },
+        { "p": "You can find the dispute later under [Account, Disputes](#/account/disputes). The creator is told." },
         { "ul": [
           "Only the client can open a dispute, and only on a paid job that is being made or has been delivered.",
           "You can open a dispute before anything is delivered, for example when the creator has stopped answering. Until work is delivered, the payment is never released by itself.",
           "While a dispute is open the payment cannot be released, by you or by the timer.",
-          "If you withdraw a dispute on a delivered job, the {release_days} days start again from that moment.",
           "A job has one open dispute at a time. After you withdraw one, you can open another while the payment is still held.",
           "Once the payment is released, the job can no longer be disputed on the site."
         ] },
@@ -117,23 +49,72 @@
       ]
     },
     {
+      "h": "What the creator can do",
+      "blocks": [
+        { "p": "The creator has {answer_days} days to answer with an offer. An offer is a percent of the payment to refund, from 0 to 100." },
+        { "ul": [
+          "An offer of 100 refunds everything and closes the dispute at once.",
+          "An offer of less than 100 goes to the client, who can accept it or ask staff to decide. An offer of 0 means the creator thinks nothing is owed.",
+          "The creator can change the offer until the client accepts it or asks staff to decide.",
+          "If the creator makes no offer within {answer_days} days, the payment is refunded in full. A message alone does not count as an answer."
+        ] }
+      ]
+    },
+    {
+      "h": "What the client can do",
+      "blocks": [
+        { "p": "Open the dispute from [Account, Disputes](#/account/disputes). Once the creator has made an offer you have {offer_days} days to choose:" },
+        { "ul": [
+          "Accept the offer. That percent is refunded, the rest goes to the creator, and the dispute is closed.",
+          "Ask staff to decide. You can do this only after the creator has made an offer.",
+          "Withdraw. The dispute is closed and nothing is refunded. You can withdraw at any time before it is closed. On a delivered job, the {release_days} days start again from that moment."
+        ] },
+        { "note": "If you do not answer an offer within {offer_days} days, the offer stands: it is treated as accepted, even if it is an offer of 0." },
+        { "p": "Both sides can add messages while the dispute is open. Write there what is wrong and what you have tried. Staff read these messages if they are asked to decide." }
+      ]
+    },
+    {
+      "h": "When staff decide",
+      "blocks": [
+        { "p": "Staff decide when the client presses Ask staff to decide. Staff read what both sides wrote, then set how much is refunded, from 0 to 100 percent, and write down why. Both sides are told the decision and the reason." },
+        { "p": "A staff decision is final. It cannot be reopened on the site. There is no fixed time limit for staff to decide, and the payment stays held until they do." }
+      ]
+    },
+    {
+      "h": "Deadlines at a glance",
+      "blocks": [
+        { "ul": [
+          "{release_days} days from a job's delivery: the time the client has to release the payment or open a dispute. After that it is released by itself.",
+          "{answer_days} days from the dispute: the time the creator has to make an offer. No offer refunds everything.",
+          "{offer_days} days from an offer: the time the client has to accept it or ask staff. No answer means the offer stands. A changed offer starts the {offer_days} days again."
+        ] }
+      ]
+    },
+    {
+      "h": "How a refund reaches your card",
+      "blocks": [
+        { "p": "A refund goes back through Stripe to the card you paid with. Banks take a few days to show it." },
+        { "p": "Refunds are made in US dollars. If your card is in another currency, your bank sets the exchange rate." }
+      ]
+    },
+    {
       "h": "Chargebacks",
       "blocks": [
-        { "p": "A chargeback is when you ask your bank, not {name}, to take a payment back. Please ask for a refund on the site first." },
-        { "p": "If a payment that is still held is charged back at the bank:" },
+        { "p": "A chargeback is when you ask your bank, not {name}, to take a payment back. Please open a dispute or contact support first." },
+        { "p": "If a job payment that is still held is charged back at the bank:" },
         { "ul": [
           "The payment is frozen and marked Charged back. Nothing is paid out for it.",
-          "Any open refund request or dispute about it is closed.",
-          "If it paid for an addon, the addon is no longer yours and you cannot download it from the site.",
+          "Any open dispute about it is closed.",
           "Staff are shown the payment and look at it."
         ] },
-        { "p": "If a payment is charged back after it was already paid out to the creator, staff look at it by hand." }
+        { "p": "An addon payment has already gone to the creator when it is charged back, so staff look at it by hand." },
+        { "p": "If a job payment is charged back after it was released to the creator, staff look at it by hand." }
       ]
     },
     {
       "h": "If none of this fits",
       "blocks": [
-        { "p": "Free addons and unpaid jobs have nothing to refund. For anything else, such as a problem you found after the refund window closed, see [Contact support](#/help/contact). The full rules are in the [terms](#/help/terms)." }
+        { "p": "Free addons and unpaid jobs have nothing to refund. For anything else, see [Contact support](#/help/contact). The full rules are in the [terms](#/help/terms)." }
       ]
     }
   ]

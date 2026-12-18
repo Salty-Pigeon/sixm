@@ -66,7 +66,7 @@
           "Unzip it.",
           "Follow the creator's steps in the description on the addon's page."
         ] },
-        { "p": "If an addon you paid for does not work and the creator's steps do not help, you can ask for a refund within {refund_days} days. See [Refunds and disputes](#/help/refunds)." }
+        { "p": "If an addon you paid for does not work and the creator's steps do not help, see [Contact support](#/help/contact)." }
       ]
     },
     {
@@ -90,7 +90,7 @@
           "Say what is wrong with it, in at least 10 characters, and press Report to staff."
         ] },
         { "p": "Staff look at every report and can remove a listing. A removed addon can no longer be downloaded." },
-        { "note": "A report does not refund you. If you paid for the addon, also ask for a refund from the Your payment box on the addon's page. Do it soon: you have {refund_days} days from buying. If staff remove the addon, you can still open its page from [Account, Purchases](#/account/purchases)." }
+        { "note": "A report alone does not refund you, and addons have no automatic refund window. If you paid for the addon, also [contact support](#/help/contact). Staff can refund a payment by hand. If staff remove the addon, you can still open its page from [Account, Purchases](#/account/purchases)." }
       ]
     }
   ]

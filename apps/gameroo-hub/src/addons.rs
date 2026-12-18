@@ -284,7 +284,16 @@ pub(crate) fn paid(hub: &Hub, session: &Value) -> Result<(), Fail> {
             if !notes.is_empty() {
                 println!("market: account {user} paid {amount} usd for {kind} {id} (checkout {checkout})");
             }
+            let sold = !notes.is_empty();
             send(hub, a, notes);
+            // An addon's sale is paid out at once. If Stripe fails here, `tick` tries again.
+            if sold && kind == "addon" {
+                for (kind, id, percent) in a.db(|db| db.mk_due(now())).unwrap_or_default() {
+                    if let Err(e) = settle(hub, a, kind, id, percent) {
+                        eprintln!("market: {kind} {id} isn't settled yet: {e}");
+                    }
+                }
+            }
             Ok(())
         }
         Err(e) if e.status == 404 => {
@@ -748,7 +757,7 @@ pub async fn read(State(hub): State<Arc<Hub>>, ConnectInfo(peer): ConnectInfo<So
         return reply(
             StatusCode::OK,
             json!({ "name": hub.config.name, "fee_percent": r.fee_percent, "paid": r.paid, "rates": site.rates, "categories": CATEGORIES, "max_file_mib": site.max_file_mib, "email": hub.config.email.is_some(),
-                "scans": site.virustotal_key.is_some(), "registration_open": hub.config.registration_open, "refund_days": crate::market::REFUND_DAYS, "release_days": crate::market::RELEASE_DAYS, "answer_days": crate::market::ANSWER_DAYS, "offer_days": crate::market::OFFER_DAYS,
+                "scans": site.virustotal_key.is_some(), "registration_open": hub.config.registration_open, "release_days": crate::market::RELEASE_DAYS, "answer_days": crate::market::ANSWER_DAYS, "offer_days": crate::market::OFFER_DAYS,
                 "support_email": site.support_email, "legal": site.legal,
                 "min_price": crate::market::MIN_PRICE, "max_addon_price": crate::market::MAX_ADDON_PRICE, "max_job_price": crate::market::MAX_JOB_PRICE }),
         );

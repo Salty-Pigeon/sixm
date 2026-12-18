@@ -73,7 +73,7 @@ mod tests {
     /// and `{tokens}` are ones the script knows.
     #[test]
     fn the_help_pages_are_well_formed() {
-        const TOKENS: &[&str] = &["name", "fee", "keep", "refund_days", "release_days", "answer_days", "offer_days", "max_file", "min_price", "max_addon_price", "max_job_price"];
+        const TOKENS: &[&str] = &["name", "fee", "keep", "release_days", "answer_days", "offer_days", "max_file", "min_price", "max_addon_price", "max_job_price"];
         const ROUTES: &[&str] = &["", "signin", "sell", "requests", "new-request", "account", "help", "edit"];
         fn text(s: &str, slug: &str) {
             assert!(!s.contains('<') && !s.contains("http"), "{slug}: markup or an outside link in {s:?}");
