@@ -1,10 +1,12 @@
 //! The window a double-click opens, in GameRoo's look: near-black flat
-//! surfaces, one yellow accent, square corners, Bahnschrift. Three tabs:
-//! PLAY (a server to join, and Play), FORGE (the map library and the local
-//! Forge server) and SETTINGS (the runner, the game, VODKA, Forge's files).
+//! surfaces, one yellow accent, square corners, Bahnschrift. Play joins a
+//! server, Forge manages maps, Addons browses the marketplace and Settings
+//! configures the game. Supporter appears on hubs that accept payments.
 //! With a hub, the top bar's account chip opens the (optional) account panel.
 //! Launches run on a thread; what they say (`say!`) comes back to the
 //! activity log at the bottom.
+
+mod addons;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -467,16 +469,18 @@ impl Tone {
 enum Tab {
     Play,
     Forge,
+    Addons,
     Settings,
     /// Supporting the hub: shown while the hub may take payments.
     Supporter,
 }
 impl Tab {
-    const ALL: [Tab; 4] = [Tab::Play, Tab::Forge, Tab::Settings, Tab::Supporter];
+    const ALL: [Tab; 5] = [Tab::Play, Tab::Forge, Tab::Addons, Tab::Settings, Tab::Supporter];
     fn name(self) -> &'static str {
         match self {
             Tab::Play => "play",
             Tab::Forge => "forge",
+            Tab::Addons => "addons",
             Tab::Settings => "settings",
             Tab::Supporter => "supporter",
         }
@@ -747,6 +751,7 @@ struct App {
     forge: Forge,
     /// The GameRoo hub, when this build (or the Developer section) has one.
     hub: Option<Hub>,
+    addons: addons::Catalog,
     /// The player's GameRoo account (optional), when there is a hub.
     account: Option<Account>,
     /// The wait for a full server, while there is one.
@@ -894,6 +899,7 @@ impl App {
                 updated: false,
             },
             hub: None,
+            addons: addons::Catalog::default(),
             account: None,
             pools: None,
             community: None,
@@ -920,6 +926,7 @@ impl App {
 
     /// Starts on the hub the settings name (none: as before the hub).
     fn connect(&mut self) {
+        self.addons = addons::Catalog::default();
         self.hub = hubs::url(&self.profile).map(|url| {
             let mut h = Hub::new(url, hubs::channel(&self.profile), self.local.clone(), launcher_exe());
             h.check();
@@ -1938,10 +1945,15 @@ impl App {
     /// that has accounts, unless the hub has said it takes no payments.
     fn tab_shown(&self, t: Tab) -> bool {
         match (t, &self.account) {
+            (Tab::Addons, _) => self.hub.is_some(),
             (Tab::Supporter, None) => false,
             (Tab::Supporter, Some(a)) => !matches!(&a.who, Who::SignedIn(me) if me.supporter.is_none()),
             _ => true,
         }
+    }
+
+    fn visible_tabs(&self) -> impl Iterator<Item = Tab> + '_ {
+        Tab::ALL.into_iter().filter(|&tab| self.tab_shown(tab))
     }
 
     // ---- drawing ----
@@ -1954,7 +1966,7 @@ impl App {
                 ui.label(display("Roo", 26.0).color(ON_ACCENT));
             });
             ui.add_space(S4);
-            for (i, t) in Tab::ALL.into_iter().enumerate().filter(|(_, t)| self.tab_shown(*t)) {
+            for (i, t) in self.visible_tabs().enumerate() {
                 let resp = tab_button(ui, t.name(), self.tab == t).on_hover_text(format!("Ctrl+{}", i + 1));
                 if resp.clicked() {
                     acts.push(Act::Tab(t));
@@ -1968,17 +1980,6 @@ impl App {
                 if self.account.is_some() {
                     ui.add_space(S1);
                 }
-                match self.build {
-                    Some(b) => pill(ui, GOOD, &format!("FasterMP build {b}")),
-                    None => pill(ui, FAINT, "FasterMP not installed"),
-                }
-                if let Some(h) = &self.hub {
-                    match h.reachable() {
-                        Some(false) => pill(ui, WARN, "Hub offline"),
-                        None if h.checking => pill(ui, FAINT, "Connecting…"),
-                        _ => {}
-                    }
-                }
                 let (color, said) = match self.forge.server.state() {
                     State::Stopped => (FAINT, String::new()),
                     State::Starting => (WARN, "Forge starting…".into()),
@@ -1986,8 +1987,23 @@ impl App {
                     State::Stopping => (WARN, "Forge stopping…".into()),
                     State::Crashed(_) => (BAD, "Forge crashed".into()),
                 };
-                if !said.is_empty() {
+                if !said.is_empty() && ui.available_width() >= 160.0 {
                     pill(ui, color, &said);
+                }
+                if ui.available_width() >= 140.0 {
+                    if let Some(h) = &self.hub {
+                        match h.reachable() {
+                            Some(false) => pill(ui, WARN, "Hub offline"),
+                            None if h.checking => pill(ui, FAINT, "Connecting…"),
+                            _ => {}
+                        }
+                    }
+                }
+                if ui.available_width() >= 190.0 {
+                    match self.build {
+                        Some(b) => pill(ui, GOOD, &format!("FasterMP build {b}")),
+                        None => pill(ui, FAINT, "FasterMP not installed"),
+                    }
                 }
             });
         });
@@ -2077,9 +2093,6 @@ impl App {
                     .on_hover_text("Checks the server list and updates");
                 if b.clicked() {
                     acts.push(Act::CheckUpdates);
-                }
-                if ui.add(ghost("Browse addons")).on_hover_text("Open the GameRoo marketplace in your browser").clicked() {
-                    acts.push(Act::OpenUrl(format!("{}/addons?from=launcher", h.url)));
                 }
             });
         });
@@ -3780,13 +3793,13 @@ impl App {
         }
     }
 
-    /// Enter and Ctrl+1/2/3/4.
+    /// Enter and Ctrl+1 through Ctrl+5 follow the visible tab order.
     fn keys(&self, ctx: &egui::Context, acts: &mut Vec<Act>, busy: bool, search_left: bool) {
         let mut tab = None;
         ctx.input_mut(|i| {
-            for (n, key) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4].into_iter().enumerate() {
-                if i.consume_key(Modifiers::COMMAND, key) && self.tab_shown(Tab::ALL[n]) {
-                    tab = Some(Tab::ALL[n]);
+            for (t, key) in self.visible_tabs().zip([Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5]) {
+                if i.consume_key(Modifiers::COMMAND, key) {
+                    tab = Some(t);
                 }
             }
         });
@@ -4072,7 +4085,8 @@ fn tab_button(ui: &mut egui::Ui, name: &str, active: bool) -> egui::Response {
         text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, TextStyle::Button)
     };
     let width = galley(ui, TEXT).size().x;
-    let (rect, resp) = ui.allocate_exact_size(vec2(width + 2.0 * S2 + 4.0, TOP_BAR), Sense::click());
+    let pad = if ui.max_rect().width() < 1100.0 { S1 } else { S2 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(width + 2.0 * pad + 4.0, TOP_BAR), Sense::click());
     let hot = resp.hovered();
     let color = if active {
         TEXT
@@ -4083,7 +4097,7 @@ fn tab_button(ui: &mut egui::Ui, name: &str, active: bool) -> egui::Response {
     };
     let g = galley(ui, color);
     ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
-    let under = |height: f32| egui::Rect::from_min_max(egui::pos2(rect.left() + S2, rect.bottom() - height), egui::pos2(rect.right() - S2, rect.bottom()));
+    let under = |height: f32| egui::Rect::from_min_max(egui::pos2(rect.left() + pad, rect.bottom() - height), egui::pos2(rect.right() - pad, rect.bottom()));
     if active {
         ui.painter().rect_filled(under(4.0), 0.0, ACCENT);
     } else if hot {
@@ -4459,6 +4473,11 @@ impl eframe::App for App {
                         self.banner(ui);
                         match tab {
                             Tab::Play => self.play_tab(ui, &mut acts, busy),
+                            Tab::Addons => {
+                                if let Some(hub) = &self.hub {
+                                    self.addons.show(ui, &hub.url, &mut acts);
+                                }
+                            }
                             Tab::Supporter => self.supporter_tab(ui, &mut acts),
                             _ => self.settings_tab(ui, &mut acts, busy),
                         }
@@ -4492,6 +4511,14 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn addons_is_a_saved_tab() {
+        assert_eq!(Tab::from(Some("addons")), Tab::Addons);
+        for tab in Tab::ALL {
+            assert_eq!(Tab::from(Some(tab.name())), tab);
+        }
+    }
 
     #[test]
     fn a_payment_pages_long_address_is_a_web_page() {

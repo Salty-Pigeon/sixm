@@ -11,7 +11,7 @@ It lives in `apps/gameroo-hub`, a single binary. `crates/gameroo-channel` holds 
 
 ## Design principles for the Hub, Addons and launcher
 
-- Lead with the next action. On the homepage that is downloading the launcher. Keep browsing addons visible alongside it. On a phone, put the download first. In the launcher, keep Play primary and open Addons in the browser.
+- Lead with the next action. On the homepage that is downloading the launcher. Keep browsing addons visible alongside it. On a phone, put the download first. In the launcher, keep Play primary and give Addons its own tab.
 - Keep the same wordmark and order for Hub and Addons. Mark the active destination with an underline and `aria-current`. Keep search, requests and selling inside the marketplace.
 - Use gold for the primary action, selection and focus. Use text alongside status colors. Use an 8 px spacing scale and align section edges. The web uses Sora headings and Manrope body text. The launcher keeps its native type and control sizes.
 - Keep the unsigned download warning visible. Put the checksum, scan and source links under **Verify this download**. Keep the download and marketplace links usable without scripts.
@@ -624,6 +624,14 @@ With a hub:
 1. In the background, fetch and verify the manifest. Refuse a `seq` lower than the one remembered, and cache it under `%LOCALAPPDATA%\GameRooLauncher\channel\`.
 2. If the hub can't be reached, use the cache and show its age.
 
+### Addons tab
+
+With a hub, Ctrl+3 opens the Addons tab. It reads the newest 200 public listings
+from `/v1/market/addons` without sending account credentials. Search by name,
+summary, category or creator. Refresh retries a failed request and keeps the
+previous results visible. Listing details, requests, purchases and creator tools
+open in the browser. The launcher does not install marketplace files.
+
 ### Play tab
 
 - Lists the manifest's `servers`, merged with live listings.
@@ -688,7 +696,7 @@ With a hub, the top bar has an account chip that shows **Sign in** or the player
 
 ### Supporter tab
 
-The fourth tab (Ctrl+4), shown with a hub that has accounts unless the hub has said it takes no payments:
+The fifth tab (Ctrl+5), shown with a hub that has accounts unless the hub has said it takes no payments:
 - It says first where the money goes: more and bigger servers, more gamemodes and new features.
 - Then what the supporter gets: a higher tier, so a higher place in the queue for a full server, on every server and for good. It also says that the same tier goes in joining order, and that a tier bought while waiting counts from the next time the player joins a queue.
 - Signed in, it shows the account's tier, where it comes from (level, supporting, staff) and the tier after the payment, a quantity, and the **Support** button that opens the payment page in the browser.
