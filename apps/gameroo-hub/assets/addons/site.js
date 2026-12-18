@@ -582,20 +582,31 @@ PAGES.staff = async function () {
     h("p", { class: "hint", style: "margin-bottom:12px" }, "Settling means Stripe hasn't done its part yet (often: the creator's payouts aren't ready). It is tried again every 5 minutes."), doer("Try settlements now", async () => { await act("staff.tick"); render(); }, "ghost")];
 };
 
-PAGES.signin = async function () {
+PAGES.signin = async function (tab) {
   // A refused sign-in is an answer to show, not a session that ended.
   const post = (path, body) => api("POST", path, body).catch(e => { if (e.status === 401) e.status = 400; throw e; });
   const done = async r => { localStorage.setItem(KEY, r.token); await who(); const to = sessionStorage.getItem("gr-after") || "#/"; sessionStorage.removeItem("gr-after"); go(to.replace(/^#/, "") || "/"); };
-  const lost = h("div", {});
-  if (CFG.email) lost.append(h("button", { type: "button", class: "link", on: { click: () => { const f = form([{ k: "email", label: "Your account's email", type: "email", auto: "email", need: "Enter your email." }], "Send reset link",
-    async v => { await post("/v1/auth/forgot", { email: v.email }); lost.replaceChildren(h("div", { class: "ok", role: "status" }, "If that email has an account, a reset link is on its way.")); }); lost.replaceChildren(h("h3", { style: "margin-top:8px" }, "Reset your password"), f); f.querySelector("input").focus(); } } }, "Forgot your password?"));
-  const terms = CFG.legal ? h("p", { class: "hint", style: "margin-top:12px" }, "By making an account you agree to the ", h("a", { href: "#/help/terms" }, "terms"), " and the ", h("a", { href: "#/help/privacy" }, "privacy policy"), ".") : null;
-  return [h("h1", {}, "Sign in"), h("p", { class: "dim" }, "Your " + NAME() + " launcher account works here."),
-    h("div", { class: "duo" },
-      h("div", { class: "box" }, form([{ k: "login", label: "Email or name", auto: "username", need: "Enter your email or name." }, { k: "password", label: "Password", type: "password", auto: "current-password", need: "Enter your password." }], "Sign in",
-        async v => done(await post("/v1/auth/login", { login: v.login, password: v.password, label: "Addons site" }))), h("div", { style: "margin-top:16px" }, lost)),
-      CFG.registration_open ? h("div", { class: "box" }, h("h2", {}, "New account"), form([{ k: "display_name", label: "Name", auto: "nickname" }, { k: "email", label: "Email", type: "email", auto: "email" }, { k: "password", label: "Password", type: "password", auto: "new-password", hint: "At least 10 characters." }], "Make an account",
-        async v => done(await post("/v1/auth/register", { display_name: v.display_name, email: v.email, password: v.password, label: "Addons site" })), null, "ghost"), terms) : null)];
+  const title = h("h1", {}), body = h("div", {});
+  const tabs = CFG.registration_open ? [["in", "Sign in"], ["new", "New account"]].map(t => h("button", { type: "button", "data-t": t[0], on: { click: () => show(t[0], true) } }, t[1])) : [];
+  const swap = (label, to) => h("button", { type: "button", class: "link", on: { click: () => show(to, true) } }, label);
+  const FORMS = {
+    in: () => ["Sign in", form([{ k: "login", label: "Email or name", auto: "username", need: "Enter your email or name." }, { k: "password", label: "Password", type: "password", auto: "current-password", need: "Enter your password." }], "Sign in",
+      async v => done(await post("/v1/auth/login", { login: v.login, password: v.password, label: "Addons site" })), null, "wide"), CFG.email ? swap("Forgot your password?", "lost") : null],
+    new: () => ["New account", form([{ k: "display_name", label: "Name", auto: "nickname" }, { k: "email", label: "Email", type: "email", auto: "email" }, { k: "password", label: "Password", type: "password", auto: "new-password", hint: "At least 10 characters." }], "Create account",
+      async v => done(await post("/v1/auth/register", { display_name: v.display_name, email: v.email, password: v.password, label: "Addons site" })), null, "wide"),
+      CFG.legal ? h("p", { class: "hint" }, "By creating an account you agree to the ", h("a", { href: "#/help/terms" }, "terms"), " and the ", h("a", { href: "#/help/privacy" }, "privacy policy"), ".") : null],
+    lost: () => ["Reset password", form([{ k: "email", label: "Email", type: "email", auto: "email", need: "Enter your email." }], "Send reset link",
+      async v => { await post("/v1/auth/forgot", { email: v.email }); body.replaceChildren(h("div", { class: "ok", role: "status" }, "If that email has an account, a reset link is on its way."), swap("Back to sign in", "in")); }, null, "wide"), swap("Back to sign in", "in")],
+  };
+  function show(which, focus) {
+    const [name, ...kids] = FORMS[which]();
+    title.textContent = name;
+    for (const b of tabs) b.setAttribute("aria-pressed", String(b.dataset.t === which));
+    body.replaceChildren(...kids.filter(Boolean));
+    if (focus) body.querySelector("input").focus();
+  }
+  show(tab === "new" && CFG.registration_open ? "new" : "in");
+  return [h("div", { class: "box auth" }, title, tabs.length ? h("div", { class: "seg" }, tabs) : null, body)];
 };
 
 // ---- help ----
