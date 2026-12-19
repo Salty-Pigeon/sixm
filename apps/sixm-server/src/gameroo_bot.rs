@@ -13,7 +13,7 @@
 //! Nothing here talks to the server: each call says what to do ([`Do`]), and
 //! the bot's loop does it. That keeps the rules testable without one.
 
-use larp_net::{EntityRef, Impact};
+use larp_net::{EntityRef, Impact, NetObject, ObjectKind, PlayerState, flags};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -52,6 +52,7 @@ pub(super) struct Gameroo {
     hold: bool,
     /// The round's number, for `gameroo:loaded`.
     serial: Option<Value>,
+    vehicle: Option<u32>,
     said_hello: bool,
     attack: Option<Attack>,
 }
@@ -66,7 +67,7 @@ fn id(args: &[Value], i: usize) -> Option<u32> {
 
 impl Gameroo {
     pub(super) fn new(build: u32) -> Self {
-        Gameroo { build, hp: FULL, dead_since: None, hold: false, serial: None, said_hello: false, attack: None }
+        Gameroo { build, hp: FULL, dead_since: None, hold: false, serial: None, vehicle: None, said_hello: false, attack: None }
     }
 
     pub(super) fn is_dead(&self) -> bool {
@@ -75,6 +76,23 @@ impl Gameroo {
 
     pub(super) fn health(&self) -> i16 {
         self.hp.clamp(0, FULL) as i16
+    }
+
+    /// The assignment and the shared object can arrive in either order.
+    pub(super) fn drive<'a>(
+        &self, me: u32, lookup: impl FnOnce(u32) -> Option<&'a NetObject>, state: &mut PlayerState,
+    ) -> Option<PlayerState> {
+        let id = self.vehicle?;
+        let car = lookup(id)?;
+        if car.owner != me || car.kind != ObjectKind::Vehicle || self.is_dead() {
+            return None;
+        }
+        state.seat_parent = id;
+        state.seat = -1;
+        state.vehicle = car.model;
+        state.flags |= flags::DRIVER | flags::IN_VEHICLE | flags::ENGINE;
+        state.heading = car.heading;
+        Some(PlayerState { model: car.model, seat_parent: 0, health: 1000, ..*state })
     }
 
     fn hello(&self) -> Do {
@@ -90,6 +108,7 @@ impl Gameroo {
             return vec![];
         }
         self.hp = 0;
+        self.vehicle = None;
         self.dead_since = Some(now);
         vec![Do::Die(killer, weapon)]
     }
@@ -144,11 +163,21 @@ impl Gameroo {
     pub(super) fn on_event(&mut self, name: &str, args: &[Value], now: Instant) -> Vec<Do> {
         match name {
             // The resource started again: it has forgotten who we are.
-            "gameroo:reset" => vec![self.hello()],
+            "gameroo:reset" | "gameroo:idle" => {
+                self.vehicle = None;
+                self.serial = None;
+                if name == "gameroo:reset" { vec![self.hello()] } else { vec![] }
+            }
+            "gameroo:vehicle" => {
+                self.vehicle = args.first().and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok()).filter(|&id| id != 0);
+                vec![]
+            }
             // A round's start, or the whole picture: both carry its number.
             "gameroo:start" | "gameroo:sync" => {
                 let serial = args.first().and_then(|info| info.get("serial")).filter(|s| s.is_number()).cloned();
                 if serial.is_some() && serial != self.serial {
+                    self.vehicle = None;
                     self.serial = serial;
                     return self.loaded().into_iter().collect();
                 }
@@ -156,6 +185,7 @@ impl Gameroo {
             }
             "gameroo:spawn" => {
                 let (Some(x), Some(y), Some(z)) = (num(args, 0), num(args, 1), num(args, 2)) else { return vec![] };
+                self.vehicle = None;
                 // The server only places the living; one it places is alive.
                 let mut out = self.respawn();
                 self.hp = FULL;
@@ -231,6 +261,33 @@ mod tests {
         let t = Instant::now();
         assert_eq!(g.tick(t).len(), 1, "the hello");
         (g, t)
+    }
+
+    #[test]
+    fn drives_only_the_assigned_owned_vehicle_until_released() {
+        let (mut g, t) = bot();
+        let car: NetObject = serde_json::from_value(json!({
+            "id":8,"owner":2,"kind":ObjectKind::Vehicle,"model":456,"tag":0,
+            "pos":[1,2,3],"heading":45
+        })).unwrap();
+        let mut state = PlayerState::default();
+        g.on_event("gameroo:vehicle", &[json!(8), json!(false)], t);
+        assert!(g.drive(2, |_| None, &mut state).is_none());
+        assert!(g.drive(3, |_| Some(&car), &mut state).is_none());
+        let object = g.drive(2, |id| (id == 8).then_some(&car), &mut state).unwrap();
+        assert_eq!((state.vehicle, state.seat_parent, state.seat), (456, 8, -1));
+        assert_ne!(state.flags & flags::DRIVER, 0);
+        assert_eq!(object.seat_parent, 0);
+        for (event, args) in [
+            ("gameroo:vehicle", vec![json!(false)]),
+            ("gameroo:start", vec![json!({"serial": 2})]),
+            ("gameroo:idle", vec![]),
+            ("gameroo:ped", vec![json!("kill")]),
+        ] {
+            g.on_event("gameroo:vehicle", &[json!(8)], t);
+            g.on_event(event, &args, t);
+            assert_eq!(g.vehicle, None);
+        }
     }
 
     #[test]
