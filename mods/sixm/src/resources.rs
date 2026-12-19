@@ -203,6 +203,8 @@ struct Shared {
     /// `input.hide_pad`: the gamepad buttons (GameInput's bits) each
     /// resource keeps from the game, until it gives them back or stops.
     pad_hidden: BTreeMap<String, u32>,
+    /// Resources holding the stock focus ability off for the local player.
+    focus_disabled: BTreeSet<String>,
     /// `input.block`: the game's control actions each resource keeps from
     /// the game, until it gives them back or stops.
     blocked: BTreeMap<String, std::collections::BTreeSet<u32>>,
@@ -390,6 +392,7 @@ impl Shared {
         self.capture.remove(owner);
         self.text.remove(owner);
         self.pad_hidden.remove(owner);
+        self.focus_disabled.remove(owner);
         self.blocked.remove(owner);
         self.route_text(None);
         self.retyped(before);
@@ -606,6 +609,16 @@ fn input_claims(vm: &Vm, shared: &Rc<RefCell<Shared>>) -> Result<(), String> {
             Ok(())
         })?;
     }
+    let (focus_shared, owner) = (shared.clone(), vm.name().to_owned());
+    vm.function("input", "disable_focus", move |_, on: bool| {
+        let mut s = focus_shared.borrow_mut();
+        if on {
+            s.focus_disabled.insert(owner.clone());
+        } else {
+            s.focus_disabled.remove(&owner);
+        }
+        Ok(())
+    })?;
     let (hide_shared, owner) = (shared.clone(), vm.name().to_owned());
     vm.function("input", "hide_pad", move |_, (name, on): (String, bool)| {
         let bit = pad_button(&name).ok_or_else(|| mlua::Error::runtime(format!("no pad button `{name}`")))?;
@@ -2178,6 +2191,10 @@ fn stamina_override_is_local_to_the_vm_and_releasable() {
     assert_eq!(lua.app_data_ref::<StaminaDrain>().unwrap().0, 0.5);
     vm.load("clear", "SetStaminaDrainMultiplier(nil)").unwrap();
     assert!(lua.app_data_ref::<StaminaDrain>().is_none());
+}
+
+pub(crate) fn focus_disabled() -> bool {
+    with_rt(|rt| !rt.shared.borrow().focus_disabled.is_empty())
 }
 
 // Only live VMs participate. Stopping a script releases its override.
@@ -8224,6 +8241,25 @@ mod input_tests {
         assert!(s.holds_input(), "the other menu still holds the keys");
         s.release_input("menu");
         assert!(!s.holds_input());
+    }
+
+    #[test]
+    fn focus_is_disabled_until_every_resource_releases_it() {
+        let (vm, shared) = editor();
+        let other = Vm::new("round", Limits::CLIENT, |_| {}).unwrap();
+        input_claims(&other, &shared).unwrap();
+        assert!(shared.borrow().focus_disabled.is_empty());
+        vm.load(
+            "hold",
+            "input.disable_focus(true); input.disable_focus(true)",
+        )
+        .unwrap();
+        other.load("hold", "input.disable_focus(true)").unwrap();
+        assert_eq!(shared.borrow().focus_disabled.len(), 2);
+        vm.load("release", "input.disable_focus(false)").unwrap();
+        assert!(shared.borrow().focus_disabled.contains("round"));
+        shared.borrow_mut().release_input("round");
+        assert!(shared.borrow().focus_disabled.is_empty());
     }
 
     /// `input.hide_pad` keeps buttons per resource until given back or the
