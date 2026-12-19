@@ -56,7 +56,7 @@ pub(crate) const MODES: &[Mode] = &[
         ],
     },
     Mode { id: "ttt", name: "TTT", area: false, any_spawn: false, points: &[need(1, "Player spawn")] },
-    Mode { id: "br", name: "Battle Royale", area: true, any_spawn: false, points: &[need(1, "Player spawn")] },
+    Mode { id: "br", name: "Battle Royale", area: false, any_spawn: false, points: &[] },
     Mode { id: "ph", name: "Prop Hunt", area: false, any_spawn: true, points: &[] },
 ];
 
@@ -71,6 +71,19 @@ pub(crate) fn missing(map: &Value, mode: &str) -> Vec<String> {
     let Some(mode) = MODES.iter().find(|m| m.id == mode) else { return Vec::new() };
     let markers = map.get("markers").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
     let of = |kind: &'static str| markers.iter().filter(move |m| m.get("type").and_then(Value::as_str) == Some(kind));
+    if mode.id == "br" {
+        // GameRoo generates starts around a BR centre. Older maps can still
+        // use a player spawn with the default circle. Ignore malformed points
+        // just as the server's Forge importer does.
+        let placed = |m: &Value| (0..3).all(|i| m["p"][i].as_f64().is_some_and(|v| v.abs() < 1e6));
+        let start = |m: &Value| {
+            placed(m) && (m.get("team").is_none() || matches!(m["team"].as_u64(), Some(0 | 1)))
+        };
+        if of("br_centre").any(placed) || of("spawn").any(start) {
+            return Vec::new();
+        }
+        return vec!["a BR centre or a player spawn (team 1 or any team)".to_owned()];
+    }
     let spawns = |team: u64| of("spawn").filter(|m| m.get("team").and_then(Value::as_u64).unwrap_or(0) == team).count();
     let any = spawns(0);
     let mut out = Vec::new();
@@ -314,7 +327,7 @@ mod tests {
         let any = map(vec![spawn(0)]);
         assert!(missing(&any, "tdm").is_empty());
         assert!(missing(&any, "icm").is_empty(), "the finish line and checkpoint are optional");
-        assert_eq!(missing(&any, "br"), vec!["a play area (3 or more corners)"]);
+        assert!(missing(&any, "br").is_empty());
         // Prop Hunt plays any map with a spawn, whatever its team.
         assert_eq!(missing(&bare, "ph"), vec!["a player spawn (any team)"]);
         assert!(missing(&any, "ph").is_empty() && missing(&map(vec![spawn(2)]), "ph").is_empty());
@@ -326,6 +339,26 @@ mod tests {
         assert_eq!(missing(&map(vec![spawn(1)]), "tdm").len(), 1);
         assert!(missing(&map(vec![spawn(1), spawn(2)]), "tdm").is_empty());
         assert_eq!(needs_text(&[]), "Ready");
+    }
+
+    #[test]
+    fn battle_royale_accepts_a_centre_or_a_player_spawn() {
+        let map = |kind: &str, team: u32, p: Value| json!({ "markers": [{ "type": kind, "team": team, "p": p }] });
+        let centre = map("br_centre", 0, json!([-2250.5, 40, 25]));
+        assert!(missing(&centre, "br").is_empty());
+        assert!(!missing(&centre, "gg").is_empty());
+        assert!(missing(&map("spawn", 1, json!([0, 0, 0])), "br").is_empty());
+        for team in 2..=4 {
+            assert!(!missing(&map("spawn", team, json!([0, 0, 0])), "br").is_empty());
+        }
+        for p in [
+            json!(null),
+            json!([0, 1]),
+            json!([0, "one", 2]),
+            json!([0, 0, -1000000]),
+        ] {
+            assert!(!missing(&map("br_centre", 0, p), "br").is_empty());
+        }
     }
 
     #[test]
