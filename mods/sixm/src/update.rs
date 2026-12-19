@@ -30,7 +30,7 @@ pub mod server;
 pub const BUILD: u32 = 195;
 /// This fork's releases on that base: raised for every fork release, and set
 /// back to 1 when `BUILD` moves to a newer upstream base.
-pub const FORK_RELEASE: u32 = 4;
+pub const FORK_RELEASE: u32 = 5;
 /// What self-updates compare, and what a release's `update.json` holds as
 /// its `build`: only a higher one replaces this.
 pub const RELEASE: u32 = BUILD * 100 + FORK_RELEASE;
