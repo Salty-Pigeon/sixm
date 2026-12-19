@@ -1647,11 +1647,12 @@ fn set_health_keeps_the_cap_or_sets_nothing() {
 /// Every tick while connected: deaths, respawns, the world.
 pub fn tick(m: &Mod, client: &Client, view: &View, wanted: &mut crate::wanted::Sharing) -> Option<Guid> {
     use larp_net::proto::EmptyParts as P;
-    let empty = crate::net::empty_world(view) && crate::story::free(m);
+    let free = crate::story::free(m);
+    let empty = crate::net::empty_world(view) && free;
     let part = |bit| empty && crate::net::empty_part(view, bit);
     crate::door_probe::tick(m, empty, part(P::UNLOCK_DOORS));
     let stamina = part(P::UNLIMITED_STAMINA);
-    let no_focus = part(P::DISABLE_FOCUS);
+    let no_focus = part(P::DISABLE_FOCUS) || (free && crate::resources::focus_disabled());
     let drain = stamina.then(crate::resources::stamina_drain);
     crate::money_hud::update(m, crate::money_hud::Parts {
         cash: part(P::HIDE_CASH),
