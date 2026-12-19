@@ -1,9 +1,9 @@
 --!strict
 -- Puts the player back as the server keeps them: the saved place, then the
--- saved ped (with its look) or their own character's clothes, then says so.
--- From then on it tells the server what they look like whenever that
--- changes. A game too old to
--- be put somewhere (before build 22) is left alone and not saved.
+-- saved ped (with its look) or their own character's clothes. Restore
+-- silently so a delayed save notice cannot cover a round in progress.
+-- Then tell the server whenever the player's look changes. A game too
+-- old to move (before build 22) is left alone and not saved.
 
 local SETTLE = 4000
 -- Passes (2 s each) to have the clothes taken, then to have them all on.
@@ -14,8 +14,6 @@ local saved: any = nil
 local stage = "waiting"
 local tries = 0
 local sent = ""
--- The stage to go on to once the clothes are on.
-local after = "ready"
 -- The next look sent says the saved clothes are on again.
 local dressed = false
 
@@ -49,17 +47,12 @@ net.on("save:restore", function(s: any)
 	stage = "moving"
 end)
 
-local function welcome()
-	stage = "ready"
-	ui.notify("welcome back", 4000)
-end
-
 -- A death takes off what a script put on: the server sends the clothes again
 -- once the player is back on their feet.
 net.on("save:dress", function(outfit: any)
 	if type(outfit) == "table" and stage == "ready" then
 		saved = { outfit = outfit }
-		tries, after, stage = 0, "ready", "dressing"
+		tries, stage = 0, "dressing"
 	end
 end)
 
@@ -77,11 +70,11 @@ set_interval(2000, function()
 			skin.set(saved.ped, saved.preset)
 			-- The ped takes a moment: saving starts after it.
 			stage = "changing"
-			set_timeout(12000, welcome)
+			set_timeout(12000, function() stage = "ready" end)
 		elseif saved.outfit then
-			tries, after, stage = 0, "welcome", "dressing"
+			tries, stage = 0, "dressing"
 		else
-			welcome()
+			stage = "ready"
 		end
 	elseif stage == "dressing" then
 		-- Refused while the game can't read the clothes yet: tried again.
@@ -105,11 +98,7 @@ set_interval(2000, function()
 			stage = "done"
 		end
 	elseif stage == "done" then
-		if after == "welcome" then
-			welcome()
-		else
-			stage = "ready"
-		end
+		stage = "ready"
 	elseif stage == "ready" then
 		local now_look = look()
 		-- The server takes clothes again from the first look after dressing.

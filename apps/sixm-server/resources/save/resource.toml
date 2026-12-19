@@ -1,4 +1,4 @@
 description = "Restores a player's free-roam position, ped and look"
-version = "2.0"
+version = "2.1"
 client_scripts = ["client.luau"]
 server_scripts = ["server.luau"]
