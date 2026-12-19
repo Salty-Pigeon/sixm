@@ -2740,6 +2740,12 @@ fn bot(
             let mut state = moves.apply(state, start.elapsed().as_secs_f32());
             if let Some(g) = &gameroo {
                 state.health = g.health();
+                if dead_at.is_none()
+                    && let Some(me) = v.id
+                    && let Some(vehicle) = g.drive(me, |id| v.objects.get(&id), &mut state)
+                {
+                    client.send_object_state(state.seat_parent, vehicle);
+                }
             }
             if dead_at.is_some() || gameroo_dead {
                 state = dead(state, &mut held);
