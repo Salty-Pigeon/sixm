@@ -1795,6 +1795,10 @@ fn camera_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
     vm.function("camera", "clear", move |_, ms: Option<f64>| Ok(crate::script_cam::clear(&owner, ease(ms)?)))?;
     let owner = vm.name().to_owned();
     vm.function("camera", "held", move |_, ()| Ok(crate::script_cam::owner().is_some_and(|o| o == owner)))?;
+    let owner = vm.name().to_owned();
+    vm.function("camera", "perspective", move |_, mode: Option<String>| {
+        Ok(crate::perspective::request(&owner, mode.as_deref()))
+    })?;
     // Three native reads (place, rotation, field of view) and a table: cheap, and safe to call every frame.
     let mm = m.clone();
     vm.function("camera", "get", move |lua: &Lua, ()| match crate::world::camera(&mm) {
@@ -1828,6 +1832,7 @@ fn end_scripts(vm: &Vm, name: &str) -> Vec<String> {
     crate::game_home::release(name);
     crate::game_text::release(name);
     crate::script_cam::release(name);
+    crate::perspective::release(name);
     crate::ped_hide::release(name);
     errors
 }
@@ -1858,6 +1863,7 @@ fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     crate::game_home::release(name);
     crate::game_text::release(name);
     crate::script_cam::release(name);
+    crate::perspective::release(name);
     crate::ped_hide::release(name);
     crate::car_tune::release(name);
     crate::map_objects::release(name);

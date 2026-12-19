@@ -222,6 +222,10 @@ fn quieten(data: &mut [u8]) {
     }
 }
 
+pub fn reads_runner_keys() -> bool {
+    ASYNC_KEY.load(Ordering::Acquire) != 0
+}
+
 /// Whether the game is kept from the input now.
 pub fn blocked() -> bool {
     BLOCKED.load(Ordering::Acquire)
@@ -541,6 +545,12 @@ mod win {
 
     unsafe extern "system" fn async_key(key: i32) -> i16 {
         let _call = Call::enter();
+        // Only the runner sees this. Never send keys to Windows or the host.
+        if key == 0x76
+            && let Some(down) = crate::perspective::runner_key()
+        {
+            return if down { i16::MIN } else { 0 };
+        }
         if BLOCKED.load(Ordering::Acquire) {
             return 0;
         }

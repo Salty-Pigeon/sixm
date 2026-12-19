@@ -211,6 +211,7 @@ mod world_markers;
 mod sky_cam;
 mod killer_cam;
 mod script_cam;
+mod perspective;
 mod screen_fx;
 mod fx_trace;
 mod switch_fx;
@@ -467,6 +468,7 @@ fn main(m: Mod, provider: *const ()) {
         noclip::tick(&ticker);
         sky_cam::tick(&ticker);
         killer_cam::tick(&ticker);
+        perspective::tick();
         props::view_tick(&ticker);
         script_cam::tick(&ticker);
         ped_hide::tick(&ticker);
