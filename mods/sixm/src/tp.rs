@@ -339,7 +339,7 @@ fn freeze(m: &Mod, g: Guid, on: bool) -> bool {
         && entity::is_entity_frozen(m, g) == Some(on)
 }
 
-fn altitude(m: &Mod, g: Guid) -> Option<f32> {
+pub(crate) fn altitude(m: &Mod, g: Guid) -> Option<f32> {
     if entity::has_collision_loaded_around_entity(m, g) != Some(true) { return None; }
     m.call(n::GET_ENTITY_HEIGHT_ABOVE_GROUND, &Args::new().guid(g).bool(false))
         .map(|r| r.float()).filter(|h| h.is_finite() && *h >= -0.25)

@@ -1716,12 +1716,15 @@ fn ped_set(vm: &Vm, shared: &Rc<RefCell<Shared>>) -> Result<(), String> {
     })
 }
 
+mod flight;
+
 /// `ped.ragdoll(ms, {push = {x, y, z}}?)`: knocks our own player over for
 /// `ms`, with a push. True, or false and why. It starts a fall and nothing
 /// else: no request is kept, so there is nothing to give back when the
 /// resource stops or fails to start. The numbers and the refusals are
 /// [`crate::ragdoll`]'s.
 fn ped_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
+    flight::register(vm, m)?;
     // `ped.face(heading)`: our own player on foot turns to `heading`, in
     // degrees as `player(id).heading` gives it. True, or false and why.
     let mm = m.clone();

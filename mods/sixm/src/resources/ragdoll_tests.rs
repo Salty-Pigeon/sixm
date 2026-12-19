@@ -19,6 +19,9 @@ use super::*;
 const ME: [u64; 2] = [10, 1];
 
 struct Game {
+    airborne: bool,
+    freefall: bool,
+    collision: bool,
     in_car: bool,
     dead: bool,
     down: bool,
@@ -33,6 +36,9 @@ struct Game {
 impl Default for Game {
     fn default() -> Self {
         Game {
+            airborne: false,
+            freefall: false,
+            collision: false,
             in_car: false,
             dead: false,
             down: false,
@@ -59,6 +65,12 @@ extern "C" fn invoke(hash: u64, _args: *const u64, _count: u32, out: *mut u64) -
             n::PLAYER_PED_ID => out[..2].copy_from_slice(&ME),
             n::IS_PED_IN_ANY_VEHICLE => out[0] = g.in_car.into(),
             n::IS_PED_DEAD_OR_DYING => out[0] = g.dead.into(),
+            n::IS_ENTITY_IN_AIR | n::IS_PED_FALLING => out[0] = g.airborne.into(),
+            n::IS_PED_IN_PARACHUTE_FREE_FALL => out[0] = g.freefall.into(),
+            n::GET_PED_PARACHUTE_STATE => out[0] = 7,
+            n::HAS_COLLISION_LOADED_AROUND_ENTITY => out[0] = g.collision.into(),
+            n::GET_ENTITY_HEIGHT_ABOVE_GROUND => out[0] = 85.5f32.to_bits().into(),
+            n::TASK_SKY_DIVE | n::FORCE_PED_TO_OPEN_PARACHUTE => g.changes.push(hash),
             n::IS_PED_RAGDOLL => out[0] = g.down.into(),
             n::IS_SCREEN_FADED_IN => out[0] = g.faded_in.into(),
             n::GET_ENTITY_VELOCITY => {
@@ -485,4 +497,45 @@ fn a_real_call_with_a_push_it_cannot_add_to_is_refused_before_the_fall() {
     );
     assert_eq!(r, Err("no native"));
     assert!(!fell.get(), "the fall started with no speed to push from");
+}
+
+#[test]
+fn skydive_and_open_are_separate_airborne_requests() {
+    let _roam = Roam::new("skydive", Some("free"));
+    let (vm, _m) = script();
+    assert_eq!(call(&vm, "ped.skydive()"), refused("on ground"));
+    assert_eq!(call(&vm, "ped.open_parachute()"), refused("on ground"));
+    assert_eq!(vm.eval("return ped.flight().height == nil").unwrap(), true);
+    GAME.with_borrow_mut(|g| {
+        g.airborne = true;
+        g.collision = true;
+        g.in_car = true;
+    });
+    assert_eq!(call(&vm, "ped.skydive()"), refused("in car"));
+    GAME.with_borrow_mut(|g| {
+        g.in_car = false;
+        g.dead = true;
+    });
+    assert_eq!(call(&vm, "ped.skydive()"), refused("dead"));
+    GAME.with_borrow_mut(|g| g.dead = false);
+    assert_eq!(
+        call(&vm, "ped.open_parachute()"),
+        refused("not in freefall")
+    );
+    assert!(changes().is_empty());
+    assert_eq!(call(&vm, "ped.skydive()"), (true, None));
+    assert_eq!(call(&vm, "ped.skydive()"), refused("busy"));
+    GAME.with_borrow_mut(|g| g.freefall = true);
+    let f = vm.eval("return ped.flight()").unwrap();
+    assert_eq!(f["state"], 7);
+    assert_eq!(f["height"], 85.5);
+    assert_eq!(f["airborne"], true);
+    assert_eq!(f["falling"], true);
+    assert_eq!(f["freefall"], true);
+    assert_eq!(call(&vm, "ped.open_parachute()"), (true, None));
+    assert_eq!(call(&vm, "ped.open_parachute()"), refused("busy"));
+    assert_eq!(
+        changes(),
+        vec![n::TASK_SKY_DIVE, n::FORCE_PED_TO_OPEN_PARACHUTE]
+    );
 }
